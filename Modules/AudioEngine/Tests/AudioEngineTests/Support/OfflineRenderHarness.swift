@@ -76,18 +76,35 @@ final class OfflineRenderHarness {
             let available = try await self.waitForScheduled(self.rendered.count + want, pump: pump)
             let count = min(want, available - self.rendered.count)
             guard count > 0 else { return }
-            let engine = self.engine
-            let clock = self.clock
-            let renderedAfter = self.rendered.count + count
-            let status = try await pump.runOnExecutor {
-                let status = try engine.renderOffline(AVAudioFrameCount(count), to: output)
-                clock.frames = renderedAfter
-                return status
-            }
-            try #require(status == .success, "offline render returned \(status.rawValue)")
-            try self.rendered.append(contentsOf: PCMBuffers.samples(output))
+            try await self.renderChunk(count, into: output, pump: pump)
             done += count
         }
+    }
+
+    /// Render `frames` frames without waiting for the pump: past the end of
+    /// what it scheduled, the node plays silence, as a starved device does.
+    func renderPastScheduled(_ frames: Int, from pump: BufferPump) async throws {
+        let output = try PCMBuffers.empty(capacity: Self.chunkFrames, format: self.engine.manualRenderingFormat)
+        var done = 0
+        while done < frames {
+            let count = min(Self.chunkFrames, frames - done)
+            try await self.renderChunk(count, into: output, pump: pump)
+            done += count
+        }
+    }
+
+    /// Render `count` frames on the pump's executor and keep them.
+    private func renderChunk(_ count: Int, into output: AVAudioPCMBuffer, pump: BufferPump) async throws {
+        let engine = self.engine
+        let clock = self.clock
+        let renderedAfter = self.rendered.count + count
+        let status = try await pump.runOnExecutor {
+            let status = try engine.renderOffline(AVAudioFrameCount(count), to: output)
+            clock.frames = renderedAfter
+            return status
+        }
+        try #require(status == .success, "offline render returned \(status.rawValue)")
+        try self.rendered.append(contentsOf: PCMBuffers.samples(output))
     }
 
     /// Render until the pump has ended and all it scheduled is out.

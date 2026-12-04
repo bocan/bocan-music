@@ -1,3 +1,4 @@
+import AudioEngineKernels
 @preconcurrency import AVFoundation
 import CoreAudio
 import Foundation
@@ -28,6 +29,8 @@ public final class EngineGraph: @unchecked Sendable {
 
     private let log = AppLogger.make(.audio)
     private var isRunning = false
+    /// The output device whose overloads are counted, if any (#739).
+    private var overloadWatchedDevice: AudioObjectID?
 
     // MARK: - Computed properties
 
@@ -111,6 +114,31 @@ public final class EngineGraph: @unchecked Sendable {
         } catch {
             throw AudioEngineError.engineStartFailed(underlying: error)
         }
+        self.watchOverloads(of: DeviceRouter.defaultOutputDevice()?.id)
+    }
+
+    // MARK: - Overload watch (#739)
+
+    /// Count the IO cycles `device` reports as overloaded, in place of the
+    /// device watched until now. `nil` stops the watch. The count is read by
+    /// the buffer pump, which logs a rise (`BocanOverloadCount`).
+    private func watchOverloads(of device: AudioObjectID?) {
+        guard device != self.overloadWatchedDevice else { return }
+        if let old = self.overloadWatchedDevice {
+            let status = BocanOverloadWatchStop(old)
+            if status != noErr {
+                self.log.warning("engine.overloadWatch.stopFailed", ["device": old, "status": status])
+            }
+        }
+        self.overloadWatchedDevice = nil
+        guard let device else { return }
+        let status = BocanOverloadWatchStart(device)
+        if status == noErr {
+            self.overloadWatchedDevice = device
+            self.log.debug("engine.overloadWatch.start", ["device": device])
+        } else {
+            self.log.warning("engine.overloadWatch.startFailed", ["device": device, "status": status])
+        }
     }
 
     // MARK: - I/O buffer configuration
@@ -163,6 +191,7 @@ public final class EngineGraph: @unchecked Sendable {
         guard self.isRunning else { return }
         self.engine.stop()
         self.isRunning = false
+        self.watchOverloads(of: nil)
         self.log.debug("engine.stopped")
     }
 
@@ -170,6 +199,13 @@ public final class EngineGraph: @unchecked Sendable {
     public func reset() {
         self.engine.reset()
         self.isRunning = false
+        self.watchOverloads(of: nil)
         self.log.debug("engine.reset")
+    }
+
+    deinit {
+        if let device = self.overloadWatchedDevice {
+            _ = BocanOverloadWatchStop(device)
+        }
     }
 }

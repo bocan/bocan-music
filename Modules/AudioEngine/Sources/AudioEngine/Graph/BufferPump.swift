@@ -127,6 +127,10 @@ actor BufferPump {
     /// generation. Equal to `scheduledCount` when nothing is queued.
     private(set) var lastCompletedSequence = 0
 
+    /// Starvation, slow reads, late completions and device overloads seen
+    /// by this pump (#739; `PumpHealth.swift`).
+    var health = PumpHealth()
+
     // MARK: - Init
 
     /// `maxDuration`, when set, ends the pump after that much source audio
@@ -249,6 +253,7 @@ actor BufferPump {
         self.slotContinuation = nil
         _ = await self.task?.result // drain
         self.task = nil
+        self.reportHealth()
         let heard = self.engineCrossfadeHeard
         await self.releaseOverlapOnStop(keepingOpen: keepingOpen)
         return heard
@@ -356,8 +361,11 @@ actor BufferPump {
     /// Fill `buffer` from `source`, reporting a failure to the engine.
     /// Returns `0` at end-of-stream.
     func read(_ source: PumpSource, into buffer: AVAudioPCMBuffer) async throws -> AVAudioFrameCount {
+        let started = ContinuousClock.now
         do {
-            return try await source.read(into: buffer)
+            let frames = try await source.read(into: buffer)
+            self.noteRead(took: started.duration(to: .now))
+            return frames
         } catch is CancellationError {
             // Normal teardown (load / seek / stop cancels the feed task). Not a
             // failure: stay quiet and let the cancellation propagate.
@@ -417,8 +425,12 @@ actor BufferPump {
         // keep a logically-stopped pump alive for the lifetime of the node. If
         // the pump is gone the slot bookkeeping is moot, so a nil self no-ops.
         self.playerNode.scheduleBuffer(buffer, completionCallbackType: self.completionCallbackType) { [weak self] _ in
-            Task { await self?.bufferCompleted(sequence: sequence, generation: generation) }
+            let firedAt = ContinuousClock.now
+            Task {
+                await self?.bufferCompleted(sequence: sequence, generation: generation, firedAt: firedAt)
+            }
         }
+        self.noteScheduled()
     }
 
     /// Suspends until a buffer slot is released by a `dataPlayedBack` callback.
@@ -446,10 +458,16 @@ actor BufferPump {
 
     /// Called by the completion callback when a buffer finishes playing: frees
     /// its slot, and fires a crossfade transition that was waiting on it.
-    private func bufferCompleted(sequence: Int, generation: Int) async {
+    private func bufferCompleted(sequence: Int, generation: Int, firedAt: ContinuousClock.Instant) async {
+        self.noteCompletion(firedAt: firedAt)
         self.releaseSlot()
         guard generation == self.generation else { return }
         self.lastCompletedSequence = max(self.lastCompletedSequence, sequence)
+        // Every buffer this generation scheduled is done and the feed has not
+        // ended: the node is playing silence until the next one arrives.
+        if self.lastCompletedSequence >= self.scheduledCount, !self.reachedEnd, self.task != nil {
+            self.noteStarved()
+        }
         if let after = self.overlap?.transitionAfter, sequence >= after {
             await self.fireTransition()
         }
