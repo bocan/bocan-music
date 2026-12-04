@@ -12,12 +12,15 @@ import Observability
 /// decoder's `processingFormat` (Float32, non-interleaved) and then up-
 /// or down-sampled to the canonical format by `FormatConverter` in `EngineGraph`.
 public actor AVFoundationDecoder: Decoder {
-    private static let _executor = DispatchSerialQueue(
+    /// This decoder's own queue (#739). One queue for every decoder let a
+    /// ReplayGain or provenance analysis, which reads 1.5 s a call, sit in
+    /// front of the playing track's reads. Internal for the tests.
+    nonisolated let executor = DispatchSerialQueue(
         label: "com.bocan.avf-decoder",
         qos: .userInitiated
     )
     public nonisolated var unownedExecutor: UnownedSerialExecutor {
-        Self._executor.asUnownedSerialExecutor()
+        self.executor.asUnownedSerialExecutor()
     }
 
     // MARK: - Private state

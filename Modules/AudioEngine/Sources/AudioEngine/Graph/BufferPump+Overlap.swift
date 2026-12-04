@@ -330,18 +330,28 @@ extension BufferPump {
 
     /// The listener now hears the incoming track: tell the engine.
     func fireTransition() async {
-        guard var overlap = self.overlap, !self.overlapHeard else { return }
+        if let outgoing = self.markTransitionHeard() {
+            await outgoing.close()
+        }
+    }
+
+    /// The state change of `fireTransition`, with no suspension point, so a
+    /// buffer completion can run it straight on the pump's queue. Returns
+    /// the decoder of a handed-over outgoing track, which nothing reads any
+    /// more, for the caller to close.
+    func markTransitionHeard() -> (any Decoder)? {
+        guard var overlap = self.overlap, !self.overlapHeard else { return nil }
         self.overlapHeard = true
         overlap.transitionAfter = nil
         self.log.debug("crossfade.heard", ["id": self.id])
         if case let .handedOver(outgoing) = overlap.phase {
             self.overlap = nil
             overlap.onTransition()
-            await outgoing.decoder.close()
-        } else {
-            self.overlap = overlap
-            overlap.onTransition()
+            return outgoing.decoder
         }
+        self.overlap = overlap
+        overlap.onTransition()
+        return nil
     }
 
     // MARK: - Seek and stop

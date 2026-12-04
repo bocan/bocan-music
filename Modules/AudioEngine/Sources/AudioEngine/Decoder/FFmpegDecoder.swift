@@ -25,12 +25,15 @@ private let eagainCode: Int32 = 35
 // MARK: - FFmpegDecoder
 
 public actor FFmpegDecoder: Decoder {
-    private static let _executor = DispatchSerialQueue(
+    /// This decoder's own queue (#739). One queue for every decoder let an
+    /// analysis read, or a stream read waiting on the network, sit in front
+    /// of the playing track's reads. Internal for the tests.
+    nonisolated let executor = DispatchSerialQueue(
         label: "com.bocan.ffmpeg-decoder",
         qos: .userInitiated
     )
     public nonisolated var unownedExecutor: UnownedSerialExecutor {
-        Self._executor.asUnownedSerialExecutor()
+        self.executor.asUnownedSerialExecutor()
     }
 
     /// RAII owner of every FFmpeg C allocation the decoder makes.

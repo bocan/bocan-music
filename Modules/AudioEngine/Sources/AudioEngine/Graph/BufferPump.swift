@@ -424,10 +424,18 @@ actor BufferPump {
         // buffer is played back (or the node is reset). A strong capture would
         // keep a logically-stopped pump alive for the lifetime of the node. If
         // the pump is gone the slot bookkeeping is moot, so a nil self no-ops.
+        //
+        // The completion goes straight onto the pump's own queue (#739). A
+        // `Task` here first needs a thread from Swift's shared pool, and when
+        // the app keeps that pool busy the refill waits behind it while the
+        // node plays out its last buffers.
         self.playerNode.scheduleBuffer(buffer, completionCallbackType: self.completionCallbackType) { [weak self] _ in
             let firedAt = ContinuousClock.now
-            Task {
-                await self?.bufferCompleted(sequence: sequence, generation: generation, firedAt: firedAt)
+            guard let self else { return }
+            BufferPump._executor.async {
+                self.assumeIsolated { pump in
+                    pump.bufferCompleted(sequence: sequence, generation: generation, firedAt: firedAt)
+                }
             }
         }
         self.noteScheduled()
@@ -458,7 +466,7 @@ actor BufferPump {
 
     /// Called by the completion callback when a buffer finishes playing: frees
     /// its slot, and fires a crossfade transition that was waiting on it.
-    private func bufferCompleted(sequence: Int, generation: Int, firedAt: ContinuousClock.Instant) async {
+    private func bufferCompleted(sequence: Int, generation: Int, firedAt: ContinuousClock.Instant) {
         self.noteCompletion(firedAt: firedAt)
         self.releaseSlot()
         guard generation == self.generation else { return }
@@ -468,8 +476,9 @@ actor BufferPump {
         if self.lastCompletedSequence >= self.scheduledCount, !self.reachedEnd, self.task != nil {
             self.noteStarved()
         }
-        if let after = self.overlap?.transitionAfter, sequence >= after {
-            await self.fireTransition()
+        if let after = self.overlap?.transitionAfter, sequence >= after,
+           let outgoing = self.markTransitionHeard() {
+            Task { await outgoing.close() }
         }
     }
 
