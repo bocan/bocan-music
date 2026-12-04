@@ -37,6 +37,27 @@ struct BufferPumpHealthTests {
         #expect(await pump.health.starved == 1)
     }
 
+    /// The engine stops the node before it stops the pump (a track change, a
+    /// stop, a reconnect). The node then reports every queued buffer done,
+    /// which must not read as a node that ran dry.
+    @Test("stopping the node with buffers queued is not starvation")
+    func stoppedNodeIsNotStarved() async throws {
+        let harness = try OfflineRenderHarness()
+        let decoder = ScriptedDecoder(format: harness.format, frames: nil, signal: .constant(0.25))
+        decoder.holdReads(after: 4)
+        let pump = try harness.makePump(decoder)
+        await pump.start {}
+        try await harness.waitForScheduled(Self.windowFrames, pump: pump)
+
+        let node = harness.node
+        await pump.runOnExecutor { node.stop() }
+        try await Self.waitUntil {
+            await pump.lastCompletedSequence == pump.scheduledBufferCount
+        }
+        await pump.stop()
+        #expect(await pump.health.starved == 0)
+    }
+
     @Test("a track played to its end without a stall is not starved")
     func cleanPlayIsNotStarved() async throws {
         let harness = try OfflineRenderHarness()

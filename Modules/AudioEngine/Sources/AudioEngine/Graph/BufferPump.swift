@@ -425,10 +425,8 @@ actor BufferPump {
         // keep a logically-stopped pump alive for the lifetime of the node. If
         // the pump is gone the slot bookkeeping is moot, so a nil self no-ops.
         //
-        // The completion goes straight onto the pump's own queue (#739). A
-        // `Task` here first needs a thread from Swift's shared pool, and when
-        // the app keeps that pool busy the refill waits behind it while the
-        // node plays out its last buffers.
+        // Straight onto the pump's queue (#739): a `Task` would first wait for
+        // a thread from Swift's shared pool, while the node plays out its queue.
         self.playerNode.scheduleBuffer(buffer, completionCallbackType: self.completionCallbackType) { [weak self] _ in
             let firedAt = ContinuousClock.now
             guard let self else { return }
@@ -471,9 +469,11 @@ actor BufferPump {
         self.releaseSlot()
         guard generation == self.generation else { return }
         self.lastCompletedSequence = max(self.lastCompletedSequence, sequence)
-        // Every buffer this generation scheduled is done and the feed has not
-        // ended: the node is playing silence until the next one arrives.
-        if self.lastCompletedSequence >= self.scheduledCount, !self.reachedEnd, self.task != nil {
+        // Every buffer this generation scheduled is done, the feed has not
+        // ended and the node still plays (a stopped node reports its queue
+        // done): it plays silence until the next buffer arrives.
+        if self.lastCompletedSequence >= self.scheduledCount, !self.reachedEnd, self.task != nil,
+           self.playerNode.isPlaying {
             self.noteStarved()
         }
         if let after = self.overlap?.transitionAfter, sequence >= after,
