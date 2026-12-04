@@ -50,7 +50,8 @@ public struct ReplayGainAnalyzer: Sendable {
         let start = Date()
         log.debug("rg.analyze.start", ["url": url.lastPathComponent])
 
-        let decoder = try DecoderFactory.make(for: url)
+        // Utility priority: a batch runs several of these while music plays.
+        let decoder = try DecoderFactory.make(for: url, qos: .utility)
         let leftSamples: [Float]
         let rightSamples: [Float]
         do {

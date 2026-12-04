@@ -15,10 +15,7 @@ public actor AVFoundationDecoder: Decoder {
     /// This decoder's own queue (#739). One queue for every decoder let a
     /// ReplayGain or provenance analysis, which reads 1.5 s a call, sit in
     /// front of the playing track's reads. Internal for the tests.
-    nonisolated let executor = DispatchSerialQueue(
-        label: "com.bocan.avf-decoder",
-        qos: .userInitiated
-    )
+    nonisolated let executor: DispatchSerialQueue
     public nonisolated var unownedExecutor: UnownedSerialExecutor {
         self.executor.asUnownedSerialExecutor()
     }
@@ -110,7 +107,15 @@ public actor AVFoundationDecoder: Decoder {
         }
     }
 
+    /// A decoder for playback, at user-initiated priority.
     public init(url: URL) throws {
+        try self.init(url: url, qos: .userInitiated)
+    }
+
+    /// A decoder whose reads run at `qos`: `.utility` for an analysis, so a
+    /// batch of them never competes with playback.
+    public init(url: URL, qos: DispatchQoS) throws {
+        self.executor = DispatchSerialQueue(label: "com.bocan.avf-decoder", qos: qos)
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw AudioEngineError.fileNotFound(url)
         }

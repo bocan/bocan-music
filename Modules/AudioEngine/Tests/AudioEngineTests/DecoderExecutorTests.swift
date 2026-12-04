@@ -27,6 +27,20 @@ struct DecoderExecutorTests {
         try await Self.expectRead(by: playing, whileBusy: busy.executor)
     }
 
+    @Test("a decoder made for analysis reads at utility priority, one for playback at user-initiated")
+    func decodersTakeTheirPriority() throws {
+        let wav = try Self.fixtureURL("sine-1s-44100-16-stereo.wav")
+        let ogg = try Self.fixtureURL("sine-1s-48000-stereo.ogg")
+        let avPlayback = try #require(DecoderFactory.make(for: wav) as? AVFoundationDecoder)
+        let avAnalysis = try #require(DecoderFactory.make(for: wav, qos: .utility) as? AVFoundationDecoder)
+        let ffPlayback = try #require(DecoderFactory.make(for: ogg) as? FFmpegDecoder)
+        let ffAnalysis = try #require(DecoderFactory.make(for: ogg, qos: .utility) as? FFmpegDecoder)
+        #expect(avPlayback.executor.qos == .userInitiated)
+        #expect(avAnalysis.executor.qos == .utility)
+        #expect(ffPlayback.executor.qos == .userInitiated)
+        #expect(ffAnalysis.executor.qos == .utility)
+    }
+
     // MARK: - Helpers
 
     /// Hold `busyQueue` and read from `reader`. The read must finish within
