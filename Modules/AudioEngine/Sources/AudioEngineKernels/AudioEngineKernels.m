@@ -1,6 +1,7 @@
 #import "AudioEngineKernels.h"
 
 #import <math.h>
+#import <stdatomic.h>
 #import <stdlib.h>
 
 /// Applies the parameter events of this cycle. Both units have one parameter,
@@ -159,3 +160,36 @@ static inline bool BocanStereoChannels(AudioBufferList *data, float *_Nullable *
 }
 
 @end
+
+// MARK: - Overload watch
+
+static _Atomic uint64_t BocanOverloads = 0;
+
+static const AudioObjectPropertyAddress BocanOverloadAddress = {
+    kAudioDeviceProcessorOverload,
+    kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyElementMain,
+};
+
+/// Runs on the real-time IO thread: count, nothing else.
+static OSStatus BocanOverloadListener(AudioObjectID device, UInt32 count, const AudioObjectPropertyAddress *addresses,
+                                      void *_Nullable context) {
+    (void)device;
+    (void)count;
+    (void)addresses;
+    (void)context;
+    atomic_fetch_add_explicit(&BocanOverloads, 1, memory_order_relaxed);
+    return noErr;
+}
+
+uint64_t BocanOverloadCount(void) {
+    return atomic_load_explicit(&BocanOverloads, memory_order_relaxed);
+}
+
+OSStatus BocanOverloadWatchStart(AudioObjectID device) {
+    return AudioObjectAddPropertyListener(device, &BocanOverloadAddress, BocanOverloadListener, NULL);
+}
+
+OSStatus BocanOverloadWatchStop(AudioObjectID device) {
+    return AudioObjectRemovePropertyListener(device, &BocanOverloadAddress, BocanOverloadListener, NULL);
+}

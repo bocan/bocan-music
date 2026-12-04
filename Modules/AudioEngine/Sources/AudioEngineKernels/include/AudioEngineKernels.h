@@ -47,4 +47,22 @@ typedef struct {
 @property(nonatomic, readonly) BocanCrossfeedState *renderState;
 @end
 
+// MARK: - Overload watch (#739)
+//
+// Core Audio reports an IO cycle that missed its deadline through the
+// device's `kAudioDeviceProcessorOverload` property, and calls the listener
+// synchronously on the real-time IO thread. The listener here is a C
+// function that only increments an atomic counter: no Swift, no allocation,
+// no lock. Swift reads the counter from a normal thread and logs the change.
+
+/// Overloaded IO cycles counted since the process started, across every
+/// device that was watched. Safe to read from any thread.
+uint64_t BocanOverloadCount(void);
+
+/// Start counting the overloads of `device`. Returns the Core Audio status.
+OSStatus BocanOverloadWatchStart(AudioObjectID device);
+
+/// Stop counting the overloads of `device`. Returns the Core Audio status.
+OSStatus BocanOverloadWatchStop(AudioObjectID device);
+
 NS_ASSUME_NONNULL_END

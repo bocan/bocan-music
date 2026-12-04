@@ -37,6 +37,7 @@ final class ScriptedDecoder: Decoder, @unchecked Sendable {
     private var closes = 0
     private var seeks: [TimeInterval] = []
     private var failSeeksWith: (any Error)?
+    private var holdAfter: Int?
 
     /// - Parameters:
     ///   - format: the source format the pump sees (`sourceFormat`).
@@ -85,6 +86,17 @@ final class ScriptedDecoder: Decoder, @unchecked Sendable {
         set { self.lock.withLock { self.failSeeksWith = newValue } }
     }
 
+    /// Let the first `count` reads through and hold every later one until
+    /// `releaseReads()`: a decoder that stalls, as a busy system makes it.
+    func holdReads(after count: Int) {
+        self.lock.withLock { self.holdAfter = count }
+    }
+
+    /// Let held reads go on.
+    func releaseReads() {
+        self.lock.withLock { self.holdAfter = nil }
+    }
+
     // MARK: - Decoder
 
     var position: TimeInterval {
@@ -94,6 +106,9 @@ final class ScriptedDecoder: Decoder, @unchecked Sendable {
     }
 
     func read(into buffer: AVAudioPCMBuffer) async throws -> AVAudioFrameCount {
+        while self.lock.withLock({ self.holdAfter.map { self.reads >= $0 } ?? false }) {
+            try await Task.sleep(for: .milliseconds(1))
+        }
         let (start, count) = self.lock.withLock { () -> (AVAudioFramePosition, AVAudioFrameCount) in
             self.reads += 1
             var count = AVAudioFramePosition(buffer.frameCapacity)
