@@ -87,7 +87,8 @@ public struct ProvenanceAnalyzer: Sendable {
         let start = Date()
         log.debug("provenance.analyze.start", ["url": url.lastPathComponent])
 
-        let decoder = try DecoderFactory.make(for: url)
+        // Utility priority: a batch runs several of these while music plays.
+        let decoder = try DecoderFactory.make(for: url, qos: .utility)
         let sampleRate = decoder.sourceFormat.sampleRate
         let segments: [[Float]]
         do {

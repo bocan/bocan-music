@@ -13,11 +13,12 @@ public struct DecoderFactory: Sendable {
 
     public init() {}
 
-    /// Instantiate the correct decoder for `url`.
+    /// Instantiate the correct decoder for `url`. Its reads run at `qos`:
+    /// user-initiated for playback, `.utility` for an analysis (#739).
     ///
     /// - Throws: `AudioEngineError.fileNotFound` if the file doesn't exist,
     ///   `AudioEngineError.unsupportedFormat` if no decoder handles the format.
-    public static func make(for url: URL) throws -> any Decoder {
+    public static func make(for url: URL, qos: DispatchQoS = .userInitiated) throws -> any Decoder {
         let decoder: any Decoder
         let sniffed: String
         // HTTP / HTTPS streams (e.g. Subsonic internet radio) go straight to
@@ -28,11 +29,11 @@ public struct DecoderFactory: Sendable {
         // like "/tmp/foo.flac") still go down the local-file branch so the
         // sniffer raises a proper "file not found" if the path is missing.
         if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
-            decoder = try FFmpegDecoder(url: url)
+            decoder = try FFmpegDecoder(url: url, qos: qos)
             sniffed = "stream"
         } else {
             let codec = try FormatSniffer().sniff(url: url)
-            decoder = try self.make(codec: codec, url: url)
+            decoder = try self.make(codec: codec, url: url, qos: qos)
             sniffed = String(describing: codec)
         }
         self.logSelected(decoder, sniffed: sniffed, url: url)
@@ -58,10 +59,10 @@ public struct DecoderFactory: Sendable {
         ])
     }
 
-    static func make(codec: Codec, url: URL) throws -> any Decoder {
+    static func make(codec: Codec, url: URL, qos: DispatchQoS = .userInitiated) throws -> any Decoder {
         switch codec {
         case .wav, .mp3:
-            return try AVFoundationDecoder(url: url)
+            return try AVFoundationDecoder(url: url, qos: qos)
 
         case .flac, .aiff, .m4a:
             // AVFoundation's FLAC decoder supports up to 24-bit / 384 kHz but
@@ -72,7 +73,7 @@ public struct DecoderFactory: Sendable {
             // container can carry a payload AudioToolbox has no decoder for
             // (Vorbis, DTS), so `.m4a` gets the same fallback (ADR-091).
             do {
-                return try AVFoundationDecoder(url: url)
+                return try AVFoundationDecoder(url: url, qos: qos)
             } catch let avError as AudioEngineError {
                 if case .accessDenied = avError {
                     throw avError
@@ -81,7 +82,7 @@ public struct DecoderFactory: Sendable {
                     throw avError
                 }
                 do {
-                    return try FFmpegDecoder(url: url)
+                    return try FFmpegDecoder(url: url, qos: qos)
                 } catch {
                     // The caller is told why AVFoundation refused the file,
                     // which is the more useful of the two, but FFmpeg's reason
@@ -97,12 +98,12 @@ public struct DecoderFactory: Sendable {
         case .ogg, .opus, .dsf, .dff, .ape, .wavpack,
              .mp2, .au, .wave64, .rf64, .matroska, .ac3, .dts, .wma,
              .musepack, .tta:
-            return try FFmpegDecoder(url: url)
+            return try FFmpegDecoder(url: url, qos: qos)
 
         case let .unknown(magic):
             // Last resort: try FFmpeg — it may recognise formats we don't.
             do {
-                return try FFmpegDecoder(url: url)
+                return try FFmpegDecoder(url: url, qos: qos)
             } catch {
                 // `unsupportedFormat` names the magic bytes, which is what the
                 // user needs; FFmpeg's reason says whether the file is damaged

@@ -268,6 +268,16 @@ When writing an E2E check for a context menu, wait on an item only that menu has
 
 **Canonical file:** `Modules/AudioEngine/Sources/AudioEngineKernels/AudioEngineKernels.m`; the proof is `Modules/AudioEngine/Tests/AudioEngineTests/DSP/RenderKernelTests.swift` with the probe in `Modules/AudioEngine/Tests/RenderProbe/RenderProbe.m`
 
+### A stopped player node reports every queued buffer done
+
+**Problem:** a pump check that reads "every scheduled buffer is done" as "the node ran dry" fires on every track change, stop and reconnect. #745 logged a false `pump.starved` on a skip in the first debug run.
+
+**Rule:** a check on the node's queue must also require `playerNode.isPlaying`, or run only for completions of the pump's current generation that arrive while the node plays. Do not count completions that `playerNode.stop()` flushed as audio that was heard.
+
+**Why:** the engine calls `graph.playerNode.stop()` before `pump.stop()` in `load`, `stop`, the reconnect paths and the anti-pop rebuild, and `AVAudioPlayerNode.stop()` fires the completion handler of every buffer still queued. Those completions reach the pump before its `stop()` bumps the generation. Also: the device overload signal (`kAudioDeviceProcessorOverload`) calls its listener synchronously on the real-time IO thread, so that listener is C in `AudioEngineKernels` and only bumps an atomic counter.
+
+**Canonical file:** `Modules/AudioEngine/Sources/AudioEngine/Graph/BufferPump.swift` (`bufferCompleted`); the proof is `Modules/AudioEngine/Tests/AudioEngineTests/BufferPumpHealthTests.swift`
+
 ## Scanning, TagLib and feed parsing
 
 ### TagLib reads must use a read-only `FileStream`

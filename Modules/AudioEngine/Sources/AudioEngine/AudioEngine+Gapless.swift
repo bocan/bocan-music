@@ -64,16 +64,19 @@ extension AudioEngine {
 
         // Start the deferred pump task; its buffers queue after the outgoing pump's tail.
         let newPumpID = next.id
-        // [weak self] on the stored onEnded closure: the swapped-in pump retains
-        // it, so a strong capture re-forms the same engine ⇄ pump cycle that
-        // play() avoids. (Kept on the inner closure, not the transient outer
-        // Task, so Swift 6 doesn't flag capturing an enclosing weak binding.)
+        // [weak self] on the stored closures: the swapped-in pump retains them,
+        // so a strong capture re-forms the same engine ⇄ pump cycle that play()
+        // avoids. They are built before the Task, so the Task captures only
+        // them and never `self` (a strong outer capture with a weak inner one
+        // is a compiler warning).
+        let onEnded: @Sendable () -> Void = { [weak self] in
+            Task { await self?.handleEnded(firedBy: newPumpID) }
+        }
+        let onError: @Sendable (Error) -> Void = { [weak self] error in
+            Task { await self?.handlePumpError(error, firedBy: newPumpID) }
+        }
         Task {
-            await next.start { [weak self] in
-                Task { await self?.handleEnded(firedBy: newPumpID) }
-            } onError: { [weak self] error in
-                Task { await self?.handlePumpError(error, firedBy: newPumpID) }
-            }
+            await next.start(onEnded: onEnded, onError: onError)
         }
 
         // Stop (clean up) the old pump; it has already finished scheduling.

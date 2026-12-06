@@ -25,12 +25,11 @@ private let eagainCode: Int32 = 35
 // MARK: - FFmpegDecoder
 
 public actor FFmpegDecoder: Decoder {
-    private static let _executor = DispatchSerialQueue(
-        label: "com.bocan.ffmpeg-decoder",
-        qos: .userInitiated
-    )
+    /// This decoder's own queue (#739), so another decoder's reads never sit
+    /// in front of the playing track's. Internal for the tests.
+    nonisolated let executor: DispatchSerialQueue
     public nonisolated var unownedExecutor: UnownedSerialExecutor {
-        Self._executor.asUnownedSerialExecutor()
+        self.executor.asUnownedSerialExecutor()
     }
 
     /// RAII owner of every FFmpeg C allocation the decoder makes.
@@ -133,7 +132,15 @@ public actor FFmpegDecoder: Decoder {
 
     // MARK: - Init
 
+    /// A decoder for playback, at user-initiated priority.
     public init(url: URL) throws {
+        try self.init(url: url, qos: .userInitiated)
+    }
+
+    /// A decoder whose reads run at `qos`: `.utility` for an analysis, so a
+    /// batch of them never competes with playback.
+    public init(url: URL, qos: DispatchQoS) throws {
+        self.executor = DispatchSerialQueue(label: "com.bocan.ffmpeg-decoder", qos: qos)
         // HTTP(S) URLs (internet radio) skip the file-exists check:
         // `avformat_open_input` handles network protocols directly. Local
         // and bare-path URLs still fail fast on a missing file.
