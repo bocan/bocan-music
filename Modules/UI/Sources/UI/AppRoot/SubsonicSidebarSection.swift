@@ -28,6 +28,16 @@ public struct SubsonicSidebarSection: View {
     public var extraHiddenMenuItems: AnyView?
     /// ADR-097: `true` when servers of another kind exist, so the empty-state button stays hidden.
     public var hasOtherServers: Bool
+    /// Hidden top-level sidebar sections for the header's restore submenu.
+    public var hiddenSections: [SidebarSection]
+    /// Called when the user hides the Sources section from its header menu.
+    public var onHideSection: (() -> Void)?
+    /// Called when the user restores a single hidden section from the header menu.
+    public var onShowSection: ((SidebarSection) -> Void)?
+    /// Called when the user chooses to restore every hidden sidebar section.
+    public var onShowAllSections: (() -> Void)?
+    /// Called when the user opens Sidebar Settings from the header menu.
+    public var onOpenSidebarSettings: (() -> Void)?
 
     public init(
         sectionExpanded: Binding<Bool>,
@@ -45,7 +55,12 @@ public struct SubsonicSidebarSection: View {
         onRemoveServer: ((SubsonicSidebarServer) -> Void)? = nil,
         extraServerRows: AnyView? = nil,
         extraHiddenMenuItems: AnyView? = nil,
-        hasOtherServers: Bool = false
+        hasOtherServers: Bool = false,
+        hiddenSections: [SidebarSection] = [],
+        onHideSection: (() -> Void)? = nil,
+        onShowSection: ((SidebarSection) -> Void)? = nil,
+        onShowAllSections: (() -> Void)? = nil,
+        onOpenSidebarSettings: (() -> Void)? = nil
     ) {
         self._sectionExpanded = sectionExpanded
         self._expandedServers = expandedServers
@@ -63,6 +78,11 @@ public struct SubsonicSidebarSection: View {
         self.extraServerRows = extraServerRows
         self.extraHiddenMenuItems = extraHiddenMenuItems
         self.hasOtherServers = hasOtherServers
+        self.hiddenSections = hiddenSections
+        self.onHideSection = onHideSection
+        self.onShowSection = onShowSection
+        self.onShowAllSections = onShowAllSections
+        self.onOpenSidebarSettings = onOpenSidebarSettings
     }
 
     public var body: some View {
@@ -135,23 +155,7 @@ public struct SubsonicSidebarSection: View {
         }
         .contentShape(Rectangle())
         .contextMenu {
-            if let onAddSource {
-                Button(L10n.string("Add Server")) { onAddSource() }
-            }
-            if let onManageSources {
-                Button(L10n.string("Manage Sources")) { onManageSources() }
-            }
-            if !self.hiddenServers.isEmpty || self.extraHiddenMenuItems != nil, let onEnableServerInSidebar {
-                Divider()
-                Menu(L10n.string("Hidden Sources")) {
-                    ForEach(self.hiddenServers, id: \.id) { server in
-                        Button(L10n.string("Show \"\(server.name)\"")) {
-                            onEnableServerInSidebar(server.id)
-                        }
-                    }
-                    self.extraHiddenMenuItems
-                }
-            }
+            self.sourcesContextMenu
         }
         .sidebarHeaderAccessibility(title: L10n.string("Sources"), isExpanded: self.sectionExpanded) {
             withAnimation(.easeInOut(duration: 0.2)) { self.sectionExpanded.toggle() }
@@ -161,6 +165,43 @@ public struct SubsonicSidebarSection: View {
             header.accessibilityAction(named: L10n.string("Add Source")) { onAddSource() }
         } else {
             header
+        }
+    }
+
+    @ViewBuilder
+    private var sourcesContextMenu: some View {
+        let hasHiddenSources = (!self.hiddenServers.isEmpty || self.extraHiddenMenuItems != nil)
+            && self.onEnableServerInSidebar != nil
+
+        if let onAddSource {
+            Button(L10n.string("Add Server")) { onAddSource() }
+        }
+        if let onManageSources {
+            Button(L10n.string("Manage Sources")) { onManageSources() }
+        }
+        if hasHiddenSources, let onEnableServerInSidebar {
+            Divider()
+            Menu(L10n.string("Hidden Sources")) {
+                ForEach(self.hiddenServers, id: \.id) { server in
+                    Button(L10n.string("Show \"\(server.name)\"")) {
+                        onEnableServerInSidebar(server.id)
+                    }
+                }
+                self.extraHiddenMenuItems
+            }
+        }
+        if let onHideSection {
+            if self.onAddSource != nil || self.onManageSources != nil || hasHiddenSources {
+                Divider()
+            }
+            SidebarSectionVisibilityMenu(
+                section: .sources,
+                hiddenSections: self.hiddenSections,
+                onHide: onHideSection,
+                onShow: { self.onShowSection?($0) },
+                onShowAll: { self.onShowAllSections?() },
+                onCustomize: self.onOpenSidebarSettings
+            )
         }
     }
 
@@ -282,6 +323,12 @@ struct SidebarSectionHeader: View {
     @Binding var isExpanded: Bool
     /// Optional trailing-action affordance.
     var action: Action?
+    var section: SidebarSection?
+    var hiddenSections: [SidebarSection]
+    var onHideSection: (() -> Void)?
+    var onShowSection: ((SidebarSection) -> Void)?
+    var onShowAllSections: (() -> Void)?
+    var onOpenSidebarSettings: (() -> Void)?
 
     /// A trailing "+" button plus its labels, shown when supplied.
     struct Action {
@@ -290,10 +337,26 @@ struct SidebarSectionHeader: View {
         let perform: () -> Void
     }
 
-    init(title: String, isExpanded: Binding<Bool>, action: Action? = nil) {
+    init(
+        title: String,
+        isExpanded: Binding<Bool>,
+        action: Action? = nil,
+        section: SidebarSection? = nil,
+        hiddenSections: [SidebarSection] = [],
+        onHideSection: (() -> Void)? = nil,
+        onShowSection: ((SidebarSection) -> Void)? = nil,
+        onShowAllSections: (() -> Void)? = nil,
+        onOpenSidebarSettings: (() -> Void)? = nil
+    ) {
         self.title = title
         self._isExpanded = isExpanded
         self.action = action
+        self.section = section
+        self.hiddenSections = hiddenSections
+        self.onHideSection = onHideSection
+        self.onShowSection = onShowSection
+        self.onShowAllSections = onShowAllSections
+        self.onOpenSidebarSettings = onOpenSidebarSettings
     }
 
     var body: some View {
@@ -332,142 +395,36 @@ struct SidebarSectionHeader: View {
             withAnimation(.easeInOut(duration: 0.2)) { self.isExpanded.toggle() }
         }
 
-        // Only attach the context menu when there's an action, so the
-        // action-less headers (Recents, Queue) don't get an empty right-click menu.
+        // Only attach the context menu when there's an action or visibility menu,
+        // so bare headers don't get an empty right-click menu.
         if let action {
             header
                 .accessibilityAction(named: action.title) { action.perform() }
                 .contextMenu {
                     Button(L10n.string("\(action.title)\u{2026}")) { action.perform() }
+                    if let section, let onHideSection {
+                        Divider()
+                        self.visibilityMenu(for: section, onHide: onHideSection)
+                    }
+                }
+        } else if let section, let onHideSection {
+            header
+                .contextMenu {
+                    self.visibilityMenu(for: section, onHide: onHideSection)
                 }
         } else {
             header
         }
     }
-}
 
-// MARK: - SubsonicStatusDot
-
-/// Compact connection-status indicator rendered next to each source-server
-/// row in the sidebar. The dot itself is `accessibilityHidden(true)`; the
-/// enclosing row carries the spoken label and value (ADR-035 step 17).
-struct SubsonicStatusDot: View {
-    let state: SubsonicSidebarConnectionState
-    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
-
-    var body: some View {
-        Group {
-            if case .connecting = self.state {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.6)
-                    .frame(width: 8, height: 8)
-            } else if self.differentiateWithoutColor {
-                // Per-status glyph so colourblind users can tell states apart by
-                // shape rather than the green/orange/red hue alone (WCAG 1.4.1).
-                Image(systemName: Self.glyph(for: self.state))
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(self.color)
-                    .frame(width: 10, height: 10)
-            } else {
-                Circle()
-                    .fill(self.color)
-                    .frame(width: 8, height: 8)
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    /// SF Symbol shown in place of the plain dot when "Differentiate Without
-    /// Color" is enabled. `.connecting` is handled separately by the spinner.
-    /// Each state maps to a distinct shape so the status is conveyed without
-    /// relying on hue.
-    static func glyph(for state: SubsonicSidebarConnectionState) -> String {
-        switch state {
-        case .online:
-            "checkmark.circle.fill"
-
-        case .connecting:
-            "circle.dotted"
-
-        case .authFailed:
-            "lock.fill"
-
-        case .unreachable, .serverError:
-            "exclamationmark.triangle.fill"
-
-        case .unknown:
-            "questionmark"
-        }
-    }
-
-    private var color: Color {
-        switch self.state {
-        case .online:
-            .green
-
-        case .connecting:
-            .yellow
-
-        case .authFailed:
-            .orange
-
-        case .unreachable, .serverError:
-            .red
-
-        case .unknown:
-            .secondary
-        }
-    }
-}
-
-// MARK: - SourceServerShortcut
-
-/// Binds `\u{2318}\u{21E7}1`–`\u{2318}\u{21E7}9` to the first nine source-server
-/// disclosure rows so keyboard users can jump straight to a server. Indices
-/// beyond 8 are silently skipped (the spec only reserves nine slots).
-private struct SourceServerShortcut: ViewModifier {
-    let index: Int
-
-    func body(content: Content) -> some View {
-        if let key = Self.key(for: self.index) {
-            content.keyboardShortcut(key, modifiers: [.command, .shift])
-        } else {
-            content
-        }
-    }
-
-    private static func key(for index: Int) -> KeyEquivalent? {
-        switch index {
-        case 0:
-            "1"
-
-        case 1:
-            "2"
-
-        case 2:
-            "3"
-
-        case 3:
-            "4"
-
-        case 4:
-            "5"
-
-        case 5:
-            "6"
-
-        case 6:
-            "7"
-
-        case 7:
-            "8"
-
-        case 8:
-            "9"
-
-        default:
-            nil
-        }
+    private func visibilityMenu(for section: SidebarSection, onHide: @escaping () -> Void) -> some View {
+        SidebarSectionVisibilityMenu(
+            section: section,
+            hiddenSections: self.hiddenSections,
+            onHide: onHide,
+            onShow: { self.onShowSection?($0) },
+            onShowAll: { self.onShowAllSections?() },
+            onCustomize: self.onOpenSidebarSettings
+        )
     }
 }

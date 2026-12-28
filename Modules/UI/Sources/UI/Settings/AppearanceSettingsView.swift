@@ -6,6 +6,7 @@ public struct AppearanceSettingsView: View {
     @AppStorage("appearance.colorScheme") private var colorScheme = "system"
     @AppStorage("appearance.accentColor") private var accentColor = "system"
     @AppStorage("appearance.rowDensity") private var rowDensity = "spacious"
+    private var sidebarVisibility = SidebarSectionVisibilityStorage()
 
     public init() {}
 
@@ -35,6 +36,24 @@ public struct AppearanceSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .help(L10n.string("Compact fits more tracks on screen; Spacious is easier to read at a distance."))
+            }
+
+            Section(L10n.string("Sidebar Sections")) {
+                Toggle(SidebarSection.localLibrary.title, isOn: self.sidebarVisibility.$localLibrary)
+                    .help(SidebarSection.localLibrary.toggleHelp)
+                    .accessibilityIdentifier(SidebarSection.localLibrary.settingsIdentifier)
+                Toggle(SidebarSection.sources.title, isOn: self.sidebarVisibility.$sources)
+                    .help(SidebarSection.sources.toggleHelp)
+                    .accessibilityIdentifier(SidebarSection.sources.settingsIdentifier)
+                Toggle(SidebarSection.recents.title, isOn: self.sidebarVisibility.$recents)
+                    .help(SidebarSection.recents.toggleHelp)
+                    .accessibilityIdentifier(SidebarSection.recents.settingsIdentifier)
+                Toggle(SidebarSection.queue.title, isOn: self.sidebarVisibility.$queue)
+                    .help(SidebarSection.queue.toggleHelp)
+                    .accessibilityIdentifier(SidebarSection.queue.settingsIdentifier)
+                Toggle(SidebarSection.playlists.title, isOn: self.sidebarVisibility.$playlists)
+                    .help(SidebarSection.playlists.toggleHelp)
+                    .accessibilityIdentifier(SidebarSection.playlists.settingsIdentifier)
             }
         }
         .formStyle(.grouped)
