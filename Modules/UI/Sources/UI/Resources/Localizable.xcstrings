@@ -416,6 +416,22 @@
         }
       }
     },
+    "%@ remaining" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ remaining"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ ŕéḿáíñíñĝ one"
+          }
+        }
+      }
+    },
     "%@ songs · %@" : {
       "localizations" : {
         "en-XA" : {
@@ -5972,6 +5988,38 @@
         }
       }
     },
+    "Clear all tracks from the queue (⌘⇧⌫)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear all tracks from the queue (⌘⇧⌫)"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Çĺéáŕ áĺĺ ţŕáçķš ƒŕóḿ ţĥé qúéúé (⌘⇧⌫) one two three"
+          }
+        }
+      }
+    },
+    "Clear queue" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear queue"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Çĺéáŕ qúéúé one"
+          }
+        }
+      }
+    },
     "Clear rating" : {
       "localizations" : {
         "en-XA" : {
@@ -6139,6 +6187,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Çĺóšé one"
+          }
+        }
+      }
+    },
+    "Close Up Next pane" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Close Up Next pane"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Çĺóšé Úƥ Ñéxţ ƥáñé one two"
           }
         }
       }
@@ -12215,6 +12279,22 @@
         }
       }
     },
+    "Hide Up Next" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide Up Next"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ĥíđé Úƥ Ñéxţ one"
+          }
+        }
+      }
+    },
     "Hide Visualizer" : {
       "localizations" : {
         "en-XA" : {
@@ -15268,6 +15348,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ḿóvé “%@” ţó Ţŕášĥ áñđ ŕéḿóvé ƒŕóḿ Ɓòçáñ? one two three"
+          }
+        }
+      }
+    },
+    "Moves Up Next out of the sidebar and opens it in the right-hand side pane alongside your library." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moves Up Next out of the sidebar and opens it in the right-hand side pane alongside your library."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ḿóvéš Úƥ Ñéxţ óúţ óƒ ţĥé šíđéƀáŕ áñđ óƥéñš íţ íñ ţĥé ŕíĝĥţ-ĥáñđ šíđé ƥáñé áĺóñĝšíđé ýóúŕ ĺíƀŕáŕý. one two three four five six seven"
           }
         }
       }
@@ -21582,6 +21678,23 @@
         }
       }
     },
+    "Right-click tracks and choose Add to Queue, or drag them onto the Up Next sidebar section. Open the queue in the right-hand side pane from the toolbar button, view it under Playback → Show Up Next (⌘⌥U), or move Up Next out of the sidebar under Bòcan → Settings… → Appearance." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Right-click tracks and choose Add to Queue, or drag them onto the Up Next sidebar section. Open the queue in the right-hand side pane from the toolbar button, view it under Playback → Show Up Next (⌘⌥U), or move Up Next out of the sidebar under Bòcan → Settings… → Appearance."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ŕíĝĥţ-çĺíçķ ţŕáçķš áñđ çĥóóšé Áđđ ţó Qúéúé, óŕ đŕáĝ ţĥéḿ óñţó ţĥé Úƥ Ñéxţ šíđéƀáŕ šéçţíóñ. Óƥéñ ţĥé qúéúé íñ ţĥé ŕíĝĥţ-ĥáñđ šíđé ƥáñé ƒŕóḿ ţĥé ţóóĺƀáŕ ƀúţţóñ, víéŵ íţ úñđéŕ Ƥĺáýƀáçķ → Šĥóŵ Úƥ Ñéxţ (⌘⌥Ú), óŕ ḿóvé Úƥ Ñéxţ óúţ óƒ ţĥé šíđéƀáŕ úñđéŕ Ɓòçáñ → Šéţţíñĝš… → Áƥƥéáŕáñçé. one two three four five six seven eight nine ten one two three four five six seven"
+          }
+        }
+      }
+    },
     "Right-click tracks and choose Add to Queue, or drag them onto the Up Next sidebar section. View the queue under Playback → Show Up Next (⌘⌥U)." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -23097,6 +23210,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Šĥóŵ Úƥ Ñéxţ one"
+          }
+        }
+      }
+    },
+    "Show Up Next in side pane" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Up Next in side pane"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Šĥóŵ Úƥ Ñéxţ íñ šíđé ƥáñé one two"
           }
         }
       }
@@ -26522,6 +26651,22 @@
         }
       }
     },
+    "Toggle Up Next side pane" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toggle Up Next side pane"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ţóĝĝĺé Úƥ Ñéxţ šíđé ƥáñé one two"
+          }
+        }
+      }
+    },
     "Toggle lyrics pane (⌥⌘L)" : {
       "localizations" : {
         "en-XA" : {
@@ -27328,6 +27473,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Úƥ Ñéxţ one"
+          }
+        }
+      }
+    },
+    "Up Next pane" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Up Next pane"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Úƥ Ñéxţ ƥáñé one"
           }
         }
       }

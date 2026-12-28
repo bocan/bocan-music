@@ -283,7 +283,17 @@ struct BocanCommands: Commands {
             .disabled(!self.vm.nowPlaying.hasCurrentItem)
 
             Button("Show Up Next") {
-                Task { await self.vm.selectDestination(.upNext) }
+                if UserDefaults.standard.bool(forKey: QueuePane.showInSidePaneKey) {
+                    let defaults = UserDefaults.standard
+                    let next = !defaults.bool(forKey: QueuePane.visibleKey)
+                    if next {
+                        self.lyricsPaneVisible = false
+                        self.visualizerPaneVisible = false
+                    }
+                    defaults.set(next, forKey: QueuePane.visibleKey)
+                } else {
+                    Task { await self.vm.selectDestination(.upNext) }
+                }
             }
             .keyboardShortcut(KeyBindings.showUpNext)
 
