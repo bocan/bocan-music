@@ -16,6 +16,7 @@ public struct VisualizerPane: View {
     // MARK: - State
 
     @AppStorage("visualizer.paneWidth") private var paneWidth: Double = 300
+    @AppStorage("visualizer.paneVisible") private var paneVisible = false
     @State private var resizeDragStart: Double?
     @State private var overlayTrigger = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -30,7 +31,7 @@ public struct VisualizerPane: View {
     // MARK: - Body
 
     public var body: some View {
-        if self.vm.paneVisible {
+        if self.paneVisible {
             VStack(spacing: 0) {
                 self.header
                 Divider()
@@ -124,10 +125,10 @@ public struct VisualizerPane: View {
 
             Button {
                 if self.reduceMotion {
-                    self.vm.paneVisible = false
+                    self.paneVisible = false
                 } else {
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        self.vm.paneVisible = false
+                        self.paneVisible = false
                     }
                 }
             } label: {

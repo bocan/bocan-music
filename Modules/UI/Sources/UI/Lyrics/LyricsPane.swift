@@ -6,7 +6,8 @@ import SwiftUI
 /// The right-side overlay pane for lyrics, toggled by `⌥⌘L` and a toolbar button.
 ///
 /// Embed this as a trailing overlay inside `BocanRootView`.  State is persisted
-/// via `@AppStorage` on ``LyricsViewModel/paneVisible``.
+/// via `@AppStorage("lyrics.paneVisible")`, shared with `BocanRootView`,
+/// `BocanCommands`, and ``LyricsViewModel/paneVisible``.
 public struct LyricsPane: View {
     // MARK: - Dependencies
 
@@ -24,6 +25,7 @@ public struct LyricsPane: View {
     // MARK: - State
 
     @AppStorage("lyrics.paneWidth") private var paneWidth: Double = 280
+    @AppStorage("lyrics.paneVisible") private var paneVisible = false
     @State private var searchText = ""
     @State private var showSearch = false
     @State private var resizeDragStart: Double?
@@ -45,7 +47,7 @@ public struct LyricsPane: View {
     // MARK: - Body
 
     public var body: some View {
-        if self.vm.paneVisible {
+        if self.paneVisible {
             VStack(spacing: 0) {
                 self.header
                 Divider()
@@ -127,10 +129,10 @@ public struct LyricsPane: View {
 
                 Button {
                     if self.reduceMotion {
-                        self.vm.paneVisible = false
+                        self.paneVisible = false
                     } else {
                         withAnimation(.easeInOut(duration: 0.2)) {
-                            self.vm.paneVisible = false
+                            self.paneVisible = false
                         }
                     }
                 } label: {

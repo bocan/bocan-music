@@ -59,6 +59,9 @@ public struct BocanRootView: View {
     /// re-renders when the pane opens or closes and not when a lyric line
     /// changes (#456). Both sides read and write one UserDefaults key.
     @AppStorage("lyrics.paneVisible") private var lyricsPaneVisible = false
+    /// Mirrors `VisualizerViewModel.paneVisible` so toolbar, menu, and pane
+    /// close actions share View-level `@AppStorage` updates cleanly.
+    @AppStorage("visualizer.paneVisible") private var visualizerPaneVisible = false
     @AppStorage(QueuePane.visibleKey) private var queuePaneVisible = false
     @AppStorage(QueuePane.showInSidePaneKey) private var showQueueInSidePane = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -117,7 +120,7 @@ public struct BocanRootView: View {
                         toggleMiniPlayer: { self.windowMode.toggleMiniPlayer() },
                         lyricsPaneVisible: self.$lyricsPaneVisible,
                         queuePaneVisible: self.$queuePaneVisible,
-                        visualizerPaneVisible: self.$visualizerVM.paneVisible,
+                        visualizerPaneVisible: self.$visualizerPaneVisible,
                         immersiveOpen: self.immersiveOpen,
                         toggleImmersive: {
                             if self.immersiveOpen {

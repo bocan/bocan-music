@@ -92,6 +92,20 @@ struct LyricsObservationConventionTests {
         let gate = try self.source("App/LaunchLoadingView.swift", from: self.repoRoot)
         #expect(!gate.contains(".environmentObject(graph.lyricsViewModel)"))
     }
+
+    @Test("trailing panes read and write visibility via View AppStorage instead of ObservableObject cache")
+    func panesUseViewAppStorageForVisibility() throws {
+        let lyrics = try self.source("Sources/UI/Lyrics/LyricsPane.swift", from: self.moduleRoot)
+        #expect(lyrics.contains("@AppStorage(\"lyrics.paneVisible\")"))
+        #expect(!lyrics.contains("self.vm.paneVisible"))
+
+        let visualizer = try self.source("Sources/UI/Visualizers/VisualizerPane.swift", from: self.moduleRoot)
+        #expect(visualizer.contains("@AppStorage(\"visualizer.paneVisible\")"))
+        #expect(!visualizer.contains("self.vm.paneVisible"))
+
+        let root = try self.source("Sources/UI/AppRoot/RootView.swift", from: self.moduleRoot)
+        #expect(root.contains("@AppStorage(\"visualizer.paneVisible\")"))
+    }
 }
 
 // MARK: - LyricsPaneVisibleMirrorTests
