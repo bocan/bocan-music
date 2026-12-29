@@ -50,12 +50,17 @@ public struct AlbumRepository: Sendable {
     /// the SQL layer what's being changed.
     public func setCoverArt(albumID: Int64, hash: String, path: String) async throws {
         try await self.database.write { db in
-            try db.execute(
-                sql: "UPDATE albums SET cover_art_hash = ?, cover_art_path = ? WHERE id = ?",
-                arguments: [hash, path, albumID]
-            )
+            try Self.setCoverArt(db, albumID: albumID, hash: hash, path: path)
         }
         self.log.debug("album.cover_art", ["id": albumID, "hash": hash])
+    }
+
+    /// Links an album row to cover art on an open connection.
+    public static func setCoverArt(_ db: GRDB.Database, albumID: Int64, hash: String, path: String) throws {
+        let stmt = try db.cachedStatement(
+            sql: "UPDATE albums SET cover_art_hash = ?, cover_art_path = ? WHERE id = ?"
+        )
+        try stmt.execute(arguments: [hash, path, albumID])
     }
 
     /// Rolls `total_tracks` / `total_discs` up from the album's tracks.
@@ -66,17 +71,20 @@ public struct AlbumRepository: Sendable {
     /// would hide missing tracks (issue #404).
     public func recomputeTotals(albumID: Int64) async throws {
         try await self.database.write { db in
-            try db.execute(
-                sql: """
-                UPDATE albums SET
-                    total_tracks = (SELECT MAX(track_total) FROM tracks WHERE album_id = albums.id),
-                    total_discs  = (SELECT MAX(disc_total)  FROM tracks WHERE album_id = albums.id)
-                WHERE id = ?
-                """,
-                arguments: [albumID]
-            )
+            try Self.recomputeTotals(db, albumID: albumID)
         }
         self.log.debug("album.recomputeTotals", ["id": albumID])
+    }
+
+    /// Rolls `total_tracks` / `total_discs` up from an album's tracks on an open connection.
+    public static func recomputeTotals(_ db: GRDB.Database, albumID: Int64) throws {
+        let stmt = try db.cachedStatement(sql: """
+            UPDATE albums SET
+                total_tracks = (SELECT MAX(track_total) FROM tracks WHERE album_id = albums.id),
+                total_discs  = (SELECT MAX(disc_total)  FROM tracks WHERE album_id = albums.id)
+            WHERE id = ?
+            """)
+        try stmt.execute(arguments: [albumID])
     }
 
     /// SQL that rolls the per-track MusicBrainz IDs up to one album row.
@@ -109,9 +117,16 @@ public struct AlbumRepository: Sendable {
     /// the album's tracks; see `musicBrainzRollupSQL` for the rule.
     public func recomputeMusicBrainzIDs(albumID: Int64) async throws {
         try await self.database.write { db in
-            try db.execute(sql: Self.musicBrainzRollupSQL + " WHERE id = ?", arguments: [albumID])
+            try Self.recomputeMusicBrainzIDs(db, albumID: albumID)
         }
         self.log.debug("album.recomputeMusicBrainzIDs", ["id": albumID])
+    }
+
+    /// Rolls `musicbrainz_release_id` / `musicbrainz_release_group_id` up from
+    /// an album's tracks on an open connection.
+    public static func recomputeMusicBrainzIDs(_ db: GRDB.Database, albumID: Int64) throws {
+        let stmt = try db.cachedStatement(sql: Self.musicBrainzRollupSQL + " WHERE id = ?")
+        try stmt.execute(arguments: [albumID])
     }
 
     /// Sets the `release_type` column (MusicBrainz primary type, lowercased:
@@ -119,12 +134,15 @@ public struct AlbumRepository: Sendable {
     /// compilation, live, soundtrack when a tagger put it first). Issue #403.
     public func setReleaseType(albumID: Int64, releaseType: String?) async throws {
         try await self.database.write { db in
-            try db.execute(
-                sql: "UPDATE albums SET release_type = ? WHERE id = ?",
-                arguments: [releaseType, albumID]
-            )
+            try Self.setReleaseType(db, albumID: albumID, releaseType: releaseType)
         }
         self.log.debug("album.setReleaseType", ["id": albumID, "type": releaseType as Any])
+    }
+
+    /// Sets the `release_type` column on an open connection.
+    public static func setReleaseType(_ db: GRDB.Database, albumID: Int64, releaseType: String?) throws {
+        let stmt = try db.cachedStatement(sql: "UPDATE albums SET release_type = ? WHERE id = ?")
+        try stmt.execute(arguments: [releaseType, albumID])
     }
 
     /// Sets the `year` column for an album.
@@ -134,12 +152,15 @@ public struct AlbumRepository: Sendable {
     /// only this column is touched.
     public func setYear(albumID: Int64, year: Int?) async throws {
         try await self.database.write { db in
-            try db.execute(
-                sql: "UPDATE albums SET year = ? WHERE id = ?",
-                arguments: [year, albumID]
-            )
+            try Self.setYear(db, albumID: albumID, year: year)
         }
         self.log.debug("album.setYear", ["id": albumID, "year": year as Any])
+    }
+
+    /// Sets the `year` column on an open connection.
+    public static func setYear(_ db: GRDB.Database, albumID: Int64, year: Int?) throws {
+        let stmt = try db.cachedStatement(sql: "UPDATE albums SET year = ? WHERE id = ?")
+        try stmt.execute(arguments: [year, albumID])
     }
 
     /// Toggles the `force_gapless` flag for an album.
@@ -180,16 +201,22 @@ public struct AlbumRepository: Sendable {
     /// Idempotent: concurrent calls with the same pair return the same row.
     public func findOrCreate(title: String, albumArtistID: Int64?) async throws -> Album {
         try await self.database.write { db in
-            let existing = try Album
-                .filter(Column("title") == title && Column("album_artist_id") == albumArtistID)
-                .fetchOne(db)
-            if let album = existing {
-                return album
-            }
-            var album = Album(title: title, albumArtistID: albumArtistID)
-            try album.insert(db)
+            try Self.findOrCreate(db, title: title, albumArtistID: albumArtistID)
+        }
+    }
+
+    /// Returns the album matching `(title, albumArtistID)` on an open
+    /// connection, inserting a new row if none exists.
+    public static func findOrCreate(_ db: GRDB.Database, title: String, albumArtistID: Int64?) throws -> Album {
+        let existing = try Album
+            .filter(Column("title") == title && Column("album_artist_id") == albumArtistID)
+            .fetchOne(db)
+        if let album = existing {
             return album
         }
+        var album = Album(title: title, albumArtistID: albumArtistID)
+        try album.insert(db)
+        return album
     }
 
     /// Deletes album rows no longer referenced by any track (enabled or
@@ -239,6 +266,26 @@ public struct AlbumRepository: Sendable {
                 }
             }
             return result
+        }
+    }
+
+    /// Returns lightweight maps of album ID to title and album ID to cover art path
+    /// without hydrating full `Album` records.
+    public func fetchTitleAndCoverArtMap() async throws -> (titles: [Int64: String], artPaths: [Int64: String]) {
+        try await self.database.read { db in
+            let rows = try Row.fetchCursor(db, sql: "SELECT id, title, cover_art_path FROM albums")
+            var titles: [Int64: String] = [:]
+            var artPaths: [Int64: String] = [:]
+            while let row = try rows.next() {
+                guard let id: Int64 = row[0] else { continue }
+                if let title: String = row[1] {
+                    titles[id] = title
+                }
+                if let artPath: String = row[2] {
+                    artPaths[id] = artPath
+                }
+            }
+            return (titles: titles, artPaths: artPaths)
         }
     }
 

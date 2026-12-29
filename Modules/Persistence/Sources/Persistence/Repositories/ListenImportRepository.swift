@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import Observability
+import SQLite3
 
 /// Store for backfilled listening history (ADR-076 slice 1): idempotent bulk
 /// insert, the library re-match pass, and honest coverage counts.
@@ -33,23 +34,21 @@ public struct ListenImportRepository: Sendable {
     public func insert(_ listens: [ImportedListen]) async throws -> Int {
         guard !listens.isEmpty else { return 0 }
         let inserted: Int = try await self.database.write { db in
+            let stmt = try db.cachedStatement(sql: """
+                INSERT OR IGNORE INTO imported_listens
+                    (source, played_at, artist, title, album, track_mbid)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """)
             var count = 0
             for listen in listens {
-                try db.execute(
-                    sql: """
-                    INSERT OR IGNORE INTO imported_listens
-                        (source, played_at, artist, title, album, track_mbid)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    arguments: [
-                        listen.source,
-                        listen.playedAt,
-                        listen.artist,
-                        listen.title,
-                        listen.album,
-                        listen.trackMbid,
-                    ]
-                )
+                try stmt.execute(arguments: [
+                    listen.source,
+                    listen.playedAt,
+                    listen.artist,
+                    listen.title,
+                    listen.album,
+                    listen.trackMbid,
+                ])
                 count += db.changesCount
             }
             return count
@@ -156,20 +155,52 @@ public struct ListenImportRepository: Sendable {
     }
 
     private static func normalised(_ value: String) -> String {
-        value.precomposedStringWithCanonicalMapping
+        let base = value.utf8.allSatisfy { $0 < 0x80 }
+            ? value
+            : value.precomposedStringWithCanonicalMapping
+        return base
             .lowercased()
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func folded(_ value: String) -> String {
-        var folded = self.normalised(value)
-        for (fancy, plain) in [("\u{2019}", "'"), ("\u{2018}", "'"), ("\u{201C}", "\""), ("\u{201D}", "\"")] {
-            folded = folded.replacingOccurrences(of: fancy, with: plain)
+    private static func foldFromNormalised(_ norm: String) -> String {
+        // Fast path: skip all replacements when no target character or double space exists.
+        var needsReplace = false
+        var prevSpace = false
+        for scalar in norm.unicodeScalars {
+            switch scalar.value {
+            case 0x2018, 0x2019, 0x201C, 0x201D, 0x2013, 0x2014, 0x26:
+                needsReplace = true
+            case 0x20:
+                if prevSpace { needsReplace = true }
+                prevSpace = true
+            default:
+                prevSpace = false
+            }
+            if needsReplace { break }
         }
-        folded = folded.replacingOccurrences(of: "\u{2013}", with: "-")
-        folded = folded.replacingOccurrences(of: "\u{2014}", with: "-")
-        folded = folded.replacingOccurrences(of: " & ", with: " and ")
+        if !needsReplace { return norm }
+
+        var folded = norm
+        for (fancy, plain) in [("\u{2019}", "'"), ("\u{2018}", "'"), ("\u{201C}", "\""), ("\u{201D}", "\"")] {
+            if folded.contains(fancy) {
+                folded = folded.replacingOccurrences(of: fancy, with: plain)
+            }
+        }
+        if folded.contains("\u{2013}") {
+            folded = folded.replacingOccurrences(of: "\u{2013}", with: "-")
+        }
+        if folded.contains("\u{2014}") {
+            folded = folded.replacingOccurrences(of: "\u{2014}", with: "-")
+        }
+        if folded.contains(" & ") {
+            folded = folded.replacingOccurrences(of: " & ", with: " and ")
+        }
         return folded.split(separator: " ").joined(separator: " ")
+    }
+
+    private static func folded(_ value: String) -> String {
+        self.foldFromNormalised(self.normalised(value))
     }
 
     /// Trailing edition qualifiers, stripped repeatedly so stacked suffixes
@@ -185,8 +216,12 @@ public struct ListenImportRepository: Sendable {
         ) \)? \s* $
     /#.ignoresCase()
 
-    private static func strippedTitle(_ value: String) -> String {
-        var title = self.folded(value)
+    private static func stripFromFolded(_ foldedTitle: String) -> String {
+        // Fast path: titleQualifier requires '-' or '('.
+        if !foldedTitle.utf8.contains(0x2D) && !foldedTitle.utf8.contains(0x28) {
+            return foldedTitle
+        }
+        var title = foldedTitle
         while true {
             let stripped = title.replacing(Self.titleQualifier, with: "").trimmingCharacters(in: .whitespaces)
             if stripped == title || stripped.isEmpty {
@@ -196,6 +231,10 @@ public struct ListenImportRepository: Sendable {
         }
     }
 
+    private static func strippedTitle(_ value: String) -> String {
+        self.stripFromFolded(self.folded(value))
+    }
+
     private struct LibraryKeys {
         var byMbid: [String: Int64] = [:]
         var exact: [String: Int64] = [:]
@@ -203,72 +242,242 @@ public struct ListenImportRepository: Sendable {
         var stripped: [String: Int64] = [:]
 
         /// Strictest tier first; a looser tier never overrides a stricter hit.
+        /// Fuses normalisation so each input string is normalised/folded at most once.
         func trackID(mbid: String?, artist: String, title: String) -> Int64? {
-            if let mbid, let hit = self.byMbid[mbid] {
+            if let mbid, !mbid.isEmpty, let hit = self.byMbid[mbid] {
                 return hit
             }
-            return self.exact[ListenImportRepository.matchKey(artist: artist, title: title)]
-                ?? self.folded[ListenImportRepository.foldedKey(artist: artist, title: title)]
-                ?? self.stripped[ListenImportRepository.strippedKey(artist: artist, title: title)]
+            let normArtist = ListenImportRepository.normalised(artist)
+            let normTitle = ListenImportRepository.normalised(title)
+            let exactKey = normArtist + "\n" + normTitle
+            if let hit = self.exact[exactKey] {
+                return hit
+            }
+            let foldedArtist = ListenImportRepository.foldFromNormalised(normArtist)
+            let foldedTitle = ListenImportRepository.foldFromNormalised(normTitle)
+            let foldedKey = foldedArtist + "\n" + foldedTitle
+            if let hit = self.folded[foldedKey] {
+                return hit
+            }
+            let strippedTitle = ListenImportRepository.stripFromFolded(foldedTitle)
+            let strippedKey = foldedArtist + "\n" + strippedTitle
+            return self.stripped[strippedKey]
         }
     }
 
+    private struct RawLookupKey: Hashable {
+        let mbid: String?
+        let artist: String
+        let title: String
+    }
+
     private static func libraryKeys(_ db: GRDB.Database) throws -> LibraryKeys {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT tracks.id AS id,
-                   tracks.title AS title,
-                   tracks.musicbrainz_track_id AS mbid,
-                   artists.name AS artist_name
+        let sql = """
+            SELECT tracks.id,
+                   tracks.title,
+                   tracks.musicbrainz_track_id,
+                   artists.name
             FROM tracks
             LEFT JOIN artists ON artists.id = tracks.artist_id
             WHERE tracks.disabled = 0
-        """)
+        """
         var keys = LibraryKeys()
-        for row in rows {
-            guard let id: Int64 = row["id"] else { continue }
-            if let mbid: String = row["mbid"], !mbid.isEmpty, keys.byMbid[mbid] == nil {
+        var normCache: [String: String] = [:]
+        var foldedCache: [String: String] = [:]
+
+        func indexRow(id: Int64, title: String, mbid: String?, artist: String) {
+            if let mbid, !mbid.isEmpty, keys.byMbid[mbid] == nil {
                 keys.byMbid[mbid] = id
             }
-            let title: String = row["title"] ?? ""
-            guard !title.isEmpty else { continue }
-            let artist: String = row["artist_name"] ?? ""
-            for (key, tier) in [
-                (self.matchKey(artist: artist, title: title), \LibraryKeys.exact),
-                (self.foldedKey(artist: artist, title: title), \LibraryKeys.folded),
-                (self.strippedKey(artist: artist, title: title), \LibraryKeys.stripped),
-            ] where keys[keyPath: tier][key] == nil {
-                keys[keyPath: tier][key] = id
+            guard !title.isEmpty else { return }
+
+            let normArtist: String
+            if let cached = normCache[artist] {
+                normArtist = cached
+            } else {
+                let n = self.normalised(artist)
+                normCache[artist] = n
+                normArtist = n
             }
+            let foldedArtist: String
+            if let cached = foldedCache[normArtist] {
+                foldedArtist = cached
+            } else {
+                let f = self.foldFromNormalised(normArtist)
+                foldedCache[normArtist] = f
+                foldedArtist = f
+            }
+
+            let normTitle = self.normalised(title)
+            let exactKey = normArtist + "\n" + normTitle
+            if keys.exact[exactKey] == nil {
+                keys.exact[exactKey] = id
+            }
+            let foldedTitle = self.foldFromNormalised(normTitle)
+            let foldedKey = foldedArtist + "\n" + foldedTitle
+            if keys.folded[foldedKey] == nil {
+                keys.folded[foldedKey] = id
+            }
+            let stripped = self.stripFromFolded(foldedTitle)
+            let strippedKey = foldedArtist + "\n" + stripped
+            if keys.stripped[strippedKey] == nil {
+                keys.stripped[strippedKey] = id
+            }
+        }
+
+        if let conn = db.sqliteConnection {
+            var stmt: OpaquePointer?
+            let rc = sqlite3_prepare_v2(conn, sql, -1, &stmt, nil)
+            guard rc == SQLITE_OK, let stmt else {
+                throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: String(cString: sqlite3_errmsg(conn)))
+            }
+            defer { sqlite3_finalize(stmt) }
+            while true {
+                let step = sqlite3_step(stmt)
+                if step == SQLITE_ROW {
+                    let id = sqlite3_column_int64(stmt, 0)
+                    let title = sqlite3_column_text(stmt, 1).map {
+                        String(decoding: UnsafeBufferPointer(start: $0, count: Int(sqlite3_column_bytes(stmt, 1))), as: UTF8.self)
+                    } ?? ""
+                    let mbid: String? = sqlite3_column_type(stmt, 2) == SQLITE_NULL ? nil : sqlite3_column_text(stmt, 2).map {
+                        String(decoding: UnsafeBufferPointer(start: $0, count: Int(sqlite3_column_bytes(stmt, 2))), as: UTF8.self)
+                    }
+                    let artist = sqlite3_column_text(stmt, 3).map {
+                        String(decoding: UnsafeBufferPointer(start: $0, count: Int(sqlite3_column_bytes(stmt, 3))), as: UTF8.self)
+                    } ?? ""
+                    indexRow(id: id, title: title, mbid: mbid, artist: artist)
+                } else if step == SQLITE_DONE {
+                    break
+                } else {
+                    throw DatabaseError(resultCode: ResultCode(rawValue: step), message: String(cString: sqlite3_errmsg(conn)))
+                }
+            }
+            return keys
+        }
+
+        let rows = try Row.fetchCursor(db, sql: sql)
+        while let row = try rows.next() {
+            guard let id: Int64 = row[0] else { continue }
+            indexRow(id: id, title: row[1] ?? "", mbid: row[2], artist: row[3] ?? "")
         }
         return keys
     }
 
     private static func applyMatches(_ db: GRDB.Database) throws -> Int {
         let keys = try self.libraryKeys(db)
-        let unmatched = try Row.fetchAll(
-            db,
-            sql: "SELECT id, artist, title, track_mbid FROM imported_listens WHERE track_id IS NULL"
-        )
-        var matched = 0
-        for row in unmatched {
-            guard let id: Int64 = row["id"] else { continue }
-            let trackID = keys.trackID(
-                mbid: row["track_mbid"],
-                artist: row["artist"] ?? "",
-                title: row["title"] ?? ""
-            )
-            guard let trackID else { continue }
-            try db.execute(
-                sql: "UPDATE imported_listens SET track_id = ? WHERE id = ?",
-                arguments: [trackID, id]
-            )
-            matched += 1
+        var memo: [RawLookupKey: Int64?] = [:]
+        memo.reserveCapacity(4096)
+        // Keep updates in rowid scan order for sequential B-tree locality.
+        var pending: [(id: Int64, trackID: Int64)] = []
+        pending.reserveCapacity(4096)
+
+        let selectSQL = "SELECT id, artist, title, track_mbid FROM imported_listens WHERE track_id IS NULL ORDER BY id"
+
+        if let conn = db.sqliteConnection {
+            var stmt: OpaquePointer?
+            let rc = sqlite3_prepare_v2(conn, selectSQL, -1, &stmt, nil)
+            guard rc == SQLITE_OK, let stmt else {
+                throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: String(cString: sqlite3_errmsg(conn)))
+            }
+            defer { sqlite3_finalize(stmt) }
+            while true {
+                let step = sqlite3_step(stmt)
+                if step == SQLITE_ROW {
+                    let id = sqlite3_column_int64(stmt, 0)
+                    let artist = sqlite3_column_text(stmt, 1).map {
+                        String(decoding: UnsafeBufferPointer(start: $0, count: Int(sqlite3_column_bytes(stmt, 1))), as: UTF8.self)
+                    } ?? ""
+                    let title = sqlite3_column_text(stmt, 2).map {
+                        String(decoding: UnsafeBufferPointer(start: $0, count: Int(sqlite3_column_bytes(stmt, 2))), as: UTF8.self)
+                    } ?? ""
+                    let mbid: String? = sqlite3_column_type(stmt, 3) == SQLITE_NULL ? nil : sqlite3_column_text(stmt, 3).map {
+                        String(decoding: UnsafeBufferPointer(start: $0, count: Int(sqlite3_column_bytes(stmt, 3))), as: UTF8.self)
+                    }
+
+                    let cacheKey = RawLookupKey(mbid: mbid, artist: artist, title: title)
+                    let trackID: Int64?
+                    if let cached = memo[cacheKey] {
+                        trackID = cached
+                    } else {
+                        let resolved = keys.trackID(mbid: mbid, artist: artist, title: title)
+                        memo[cacheKey] = resolved
+                        trackID = resolved
+                    }
+                    if let trackID {
+                        pending.append((id: id, trackID: trackID))
+                    }
+                } else if step == SQLITE_DONE {
+                    break
+                } else {
+                    throw DatabaseError(resultCode: ResultCode(rawValue: step), message: String(cString: sqlite3_errmsg(conn)))
+                }
+            }
+        } else {
+            let cursor = try Row.fetchCursor(db, sql: selectSQL)
+            while let row = try cursor.next() {
+                guard let id: Int64 = row[0] else { continue }
+                let artist: String = row[1] ?? ""
+                let title: String = row[2] ?? ""
+                let mbid: String? = row[3]
+
+                let cacheKey = RawLookupKey(mbid: mbid, artist: artist, title: title)
+                let trackID: Int64?
+                if let cached = memo[cacheKey] {
+                    trackID = cached
+                } else {
+                    let resolved = keys.trackID(mbid: mbid, artist: artist, title: title)
+                    memo[cacheKey] = resolved
+                    trackID = resolved
+                }
+                if let trackID {
+                    pending.append((id: id, trackID: trackID))
+                }
+            }
         }
-        return matched
+
+        guard !pending.isEmpty else { return 0 }
+
+        if let conn = db.sqliteConnection {
+            var updateStmt: OpaquePointer?
+            let rc = sqlite3_prepare_v2(
+                conn,
+                "UPDATE imported_listens SET track_id = ? WHERE id = ?",
+                -1,
+                &updateStmt,
+                nil
+            )
+            guard rc == SQLITE_OK, let updateStmt else {
+                throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: String(cString: sqlite3_errmsg(conn)))
+            }
+            defer { sqlite3_finalize(updateStmt) }
+
+            for match in pending {
+                sqlite3_reset(updateStmt)
+                sqlite3_bind_int64(updateStmt, 1, match.trackID)
+                sqlite3_bind_int64(updateStmt, 2, match.id)
+                let step = sqlite3_step(updateStmt)
+                guard step == SQLITE_DONE else {
+                    throw DatabaseError(resultCode: ResultCode(rawValue: step), message: String(cString: sqlite3_errmsg(conn)))
+                }
+            }
+            return pending.count
+        }
+
+        let updateStmt = try db.cachedStatement(
+            sql: "UPDATE imported_listens SET track_id = ? WHERE id = ?"
+        )
+        for match in pending {
+            try updateStmt.execute(arguments: [match.trackID, match.id])
+        }
+        return pending.count
     }
 
     /// `overlapWindowSeconds` is a trusted numeric constant, never user input.
     private static func removeLocalOverlaps(_ db: GRDB.Database) throws -> Int {
+        // Fast path: when play_history is empty, skip scanning all matched listens.
+        guard try Int.fetchOne(db, sql: "SELECT 1 FROM play_history LIMIT 1") != nil else {
+            return 0
+        }
         try db.execute(sql: """
             DELETE FROM imported_listens
             WHERE track_id IS NOT NULL AND EXISTS (
