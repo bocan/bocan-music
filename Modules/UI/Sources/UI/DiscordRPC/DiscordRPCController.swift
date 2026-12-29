@@ -47,10 +47,9 @@ public final class DiscordRPCController {
         }
 
         self.workerTask = Task { [weak self] in
-            guard let self else { return }
-            await self.pushCurrentState()
+            await self?.pushCurrentState()
             for await _ in stream {
-                guard !Task.isCancelled else { break }
+                guard !Task.isCancelled, let self else { break }
                 await self.pushCurrentState()
             }
         }
