@@ -10,7 +10,7 @@ final class SubsonicSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
 
     // Row data
     var rows: [SubsonicSongTableRow] = []
-    var rowsByID: [String: SubsonicSongTableRow] = [:]
+    var rowIndexByID: [String: Int32] = [:]
 
     // Snapshot-tracking
     /// What the last `updateNSView` applied: rows version and the ID list in
@@ -34,7 +34,18 @@ final class SubsonicSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
 
     func updateRows(_ newRows: [SubsonicSongTableRow]) {
         self.rows = newRows
-        self.rowsByID = Dictionary(newRows.map { ($0.id, $0) }) { _, new in new }
+        var index: [String: Int32] = [:]
+        index.reserveCapacity(newRows.count)
+        for (i, row) in newRows.enumerated() {
+            index[row.id] = Int32(i)
+        }
+        self.rowIndexByID = index
+    }
+
+    @inline(__always)
+    func row(forID id: String) -> SubsonicSongTableRow? {
+        guard let idx = self.rowIndexByID[id], Int(idx) < self.rows.count else { return nil }
+        return self.rows[Int(idx)]
     }
 
     /// Moves the table selection onto the now-playing row, but only when the
@@ -54,7 +65,7 @@ final class SubsonicSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
 
     /// Drag payload for a row, used to drag a streamed song into the queue (#332).
     func dragPayload(forID id: String) -> SubsonicSongDragPayload? {
-        guard let row = self.rowsByID[id] else { return nil }
+        guard let row = self.row(forID: id) else { return nil }
         return SubsonicSongDragPayload(
             serverID: row.serverID,
             songID: row.song.id,
@@ -73,7 +84,7 @@ final class SubsonicSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
         songID: String,
         in tableView: NSTableView
     ) -> NSView? {
-        guard let row = self.rowsByID[songID] else { return nil }
+        guard let row = self.row(forID: songID) else { return nil }
         let colID = column.identifier.rawValue
 
         if colID == "scol.art" {

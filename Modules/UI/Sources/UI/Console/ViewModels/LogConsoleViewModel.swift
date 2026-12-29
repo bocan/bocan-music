@@ -190,16 +190,14 @@ public final class LogConsoleViewModel {
         self.flushTask = nil
     }
 
-    /// Stop streaming and flush any remaining pending entries.
-    ///
-    /// Call from the view's `onDisappear` so a closed window does not keep draining.
+    /// Stop streaming and release cached log rows so a closed console window
+    /// does not retain up to 10,000 duplicate `LogEntry` copies on `AppGraph`.
+    /// Re-opening calls `start()`, which re-backfills from `LogStore`.
     public func stop() {
         self.cancelTasks()
-        // Drain any entries that arrived before the tasks were cancelled.
-        if !self.pending.isEmpty {
-            self.applyBatch(self.pending)
-            self.pending.removeAll()
-        }
+        self.pending.removeAll(keepingCapacity: false)
+        self.allEntries.removeAll(keepingCapacity: false)
+        self.visible.removeAll(keepingCapacity: false)
     }
 
     // MARK: - Actions

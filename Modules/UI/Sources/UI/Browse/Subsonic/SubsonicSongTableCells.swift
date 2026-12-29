@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import Foundation
 import Subsonic
 
@@ -87,25 +88,58 @@ final class SubsonicStarButtonCell: NSTableCellView {
 
 // MARK: - SubsonicImageCache
 
-/// Thread-safe NSImage cache for Subsonic cover art URLs.
+/// Thread-safe NSImage cache for Subsonic/Jellyfin cover art table thumbnails.
+///
+/// Downsamples downloaded images at decode time via `CGImageSource` (max 128px)
+/// and enforces an explicit decoded-byte `totalCostLimit` so a server ignoring
+/// `size=64` cannot inflate RAM to gigabytes.
 actor SubsonicImageCache {
     static let shared = SubsonicImageCache()
+
+    private static let maxThumbnailPixels = 128
+
+    private let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: cfg)
+    }()
 
     private let cache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
         c.countLimit = 300
+        // 16 MB ceiling (300 × 128×128×4 = ~19.6 MB max)
+        c.totalCostLimit = 16 * 1024 * 1024
         return c
     }()
 
-    /// Returns a decoded `NSImage` for `url`, downloading it if not cached.
+    /// Returns a downsampled decoded `NSImage` for `url`, downloading it if not cached.
     func image(url: URL) async -> NSImage? {
         let key = url.absoluteString as NSString
         if let cached = cache.object(forKey: key) {
             return cached
         }
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
-              let img = NSImage(data: data) else { return nil }
-        self.cache.setObject(img, forKey: key)
+        guard let (data, _) = try? await self.session.data(from: url),
+              let cg = Self.downsampledCGImage(from: data, maxPixels: Self.maxThumbnailPixels) else {
+            return nil
+        }
+        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        self.cache.setObject(img, forKey: key, cost: cg.width * cg.height * 4)
         return img
+    }
+
+    private static func downsampledCGImage(from data: Data, maxPixels: Int) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(
+            data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary
+        ) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }

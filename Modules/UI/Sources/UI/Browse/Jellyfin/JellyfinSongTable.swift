@@ -73,36 +73,50 @@ struct JellyfinSongTable: NSViewRepresentable {
         tableView.autosaveName = autosaveName
         Self.buildHeaderMenu(for: tableView, coordinator: context.coordinator)
 
-        let dataSource = JellyfinSongDiffableDataSource(tableView: tableView) { tv, col, _, id in
-            context.coordinator.cellView(for: col, songID: id, in: tv) ?? NSTableCellView()
+        let coordinator = context.coordinator
+        let dataSource = JellyfinSongDiffableDataSource(tableView: tableView) { [weak coordinator] tv, col, _, id in
+            coordinator?.cellView(for: col, songID: id, in: tv) ?? NSTableCellView()
         }
-        dataSource.coordinator = context.coordinator
+        dataSource.coordinator = coordinator
         tableView.dataSource = dataSource
-        tableView.delegate = context.coordinator
+        tableView.delegate = coordinator
         // Streamed rows can be dragged out, into the Up Next queue.
         tableView.setDraggingSourceOperationMask(.copy, forLocal: true)
 
-        tableView.target = context.coordinator
+        tableView.target = coordinator
         tableView.doubleAction = #selector(JellyfinSongTableCoordinator.doubleClickAction(_:))
 
         let contextMenu = NSMenu()
-        contextMenu.delegate = context.coordinator
+        contextMenu.delegate = coordinator
         tableView.menu = contextMenu
 
         scrollView.documentView = tableView
-        context.coordinator.tableView = tableView
-        context.coordinator.dataSource = dataSource
+        coordinator.tableView = tableView
+        coordinator.dataSource = dataSource
 
         // Watch the scroll position to trigger pagination.
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(
-            context.coordinator,
+            coordinator,
             selector: #selector(JellyfinSongTableCoordinator.scrollViewBoundsChanged(_:)),
             name: NSView.boundsDidChangeNotification,
             object: scrollView.contentView
         )
 
         return scrollView
+    }
+
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: JellyfinSongTableCoordinator) {
+        NotificationCenter.default.removeObserver(coordinator)
+        coordinator.tableView?.delegate = nil
+        coordinator.tableView?.dataSource = nil
+        coordinator.tableView?.menu?.delegate = nil
+        coordinator.dataSource?.coordinator = nil
+        coordinator.dataSource = nil
+        coordinator.tableView = nil
+        coordinator.rows = []
+        coordinator.rowIndexByID = [:]
+        coordinator.applied = JellyfinSongTableUpdatePlan.Applied()
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
@@ -128,7 +142,11 @@ struct JellyfinSongTable: NSViewRepresentable {
         case .reconfigure:
             // Same rows, new content: refresh the lookup the cells read from,
             // then reload the rows whose rendered values actually moved (#476).
-            let changed = Self.changedRowIDs(from: coordinator.rowsByID, to: self.rows)
+            let changed = Self.changedRowIDs(
+                from: coordinator.rows,
+                index: coordinator.rowIndexByID,
+                to: self.rows
+            )
             coordinator.updateRows(self.rows)
             Self.reload(rows: changed, dataSource: dataSource, tableView: coordinator.tableView)
 
@@ -160,6 +178,18 @@ struct JellyfinSongTable: NSViewRepresentable {
     /// IDs of the rows whose rendered values differ from the ones the
     /// coordinator still holds. A row the coordinator does not know is not a
     /// content change: the structural path owns new rows.
+    static func changedRowIDs(
+        from oldRows: [JellyfinSongTableRow],
+        index oldIndexByID: [String: Int32],
+        to rows: [JellyfinSongTableRow]
+    ) -> [String] {
+        rows.compactMap { row in
+            guard let idx = oldIndexByID[row.id], Int(idx) < oldRows.count,
+                  !oldRows[Int(idx)].hasSameContent(as: row) else { return nil }
+            return row.id
+        }
+    }
+
     static func changedRowIDs(
         from oldRowsByID: [String: JellyfinSongTableRow],
         to rows: [JellyfinSongTableRow]

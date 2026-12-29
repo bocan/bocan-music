@@ -203,7 +203,7 @@ public struct AlbumDetailView: View {
                 }.flatMap(\.self)
                 if let artRec {
                     self.coverPath = artRec.path
-                    self.artwork = await ArtworkLoader.shared.image(at: artRec.path)
+                    self.artwork = await ArtworkLoader.shared.image(at: artRec.path, maxDimensionPoints: 180)
                 }
             }
         } catch {

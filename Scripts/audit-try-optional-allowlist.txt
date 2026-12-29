@@ -26,7 +26,7 @@ Modules/Podcasts/Sources/Podcasts/PodcastService.swift|let feedURL = await (try?
 # Per-cell artwork in a table: the placeholder is the recovery, and a log line
 # per visible cell would flood the console on every scroll.
 Modules/UI/Sources/UI/Browse/Subsonic/SubsonicSongTableCells.swift|guard let url = try? await provider.coverArtURL(  # per-cell art; placeholder shown, a log per cell would flood
-Modules/UI/Sources/UI/Browse/Subsonic/SubsonicSongTableCells.swift|guard let (data, _) = try? await URLSession.shared.data(from: url),  # per-cell art; placeholder shown, a log per cell would flood
+Modules/UI/Sources/UI/Browse/Subsonic/SubsonicSongTableCells.swift|guard let (data, _) = try? await self.session.data(from: url),  # per-cell art; placeholder shown, a log per cell would flood
 
 # Surfaces that already show the failure to the person looking at them.
 Modules/UI/Sources/UI/Settings/DiagnosticsSettingsView.swift|self.expandedContent = (try? String(contentsOf: url, encoding: .utf8))  # fallback text '(unreadable)' is shown to the user

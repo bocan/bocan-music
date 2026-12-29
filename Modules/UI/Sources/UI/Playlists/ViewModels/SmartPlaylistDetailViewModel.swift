@@ -105,21 +105,18 @@ public final class SmartPlaylistDetailViewModel: ObservableObject {
     // MARK: - Private
 
     private func startObservation(playlistID: Int64) {
+        let service = self.service
+        let log = self.log
         self.observationTask = Task { [weak self] in
-            guard let self else { return }
             do {
-                for try await newTracks in await self.service.observe(playlistID) {
-                    await MainActor.run {
-                        self.tracks = newTracks
-                    }
+                for try await newTracks in await service.observe(playlistID) {
+                    guard let self else { return }
+                    self.tracks = newTracks
                 }
             } catch {
-                await MainActor.run {
-                    // Task cancellation is normal when the view dismisses — don't report it as an error.
-                    guard !(error is CancellationError) else { return }
-                    self.log.error("smartPlaylist.observe.failed", ["error": String(reflecting: error)])
-                    self.lastError = L10n.string("Live updates unavailable.")
-                }
+                guard !(error is CancellationError) else { return }
+                log.error("smartPlaylist.observe.failed", ["error": String(reflecting: error)])
+                self?.lastError = L10n.string("Live updates unavailable.")
             }
         }
     }

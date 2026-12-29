@@ -427,10 +427,11 @@ public final class NowPlayingViewModel {
     }
 
     private func startObservingState() {
+        let stateStream = self.engine.state
+        let engine = self.engine
         self.stateTask = Task { [weak self] in
-            guard let self else { return }
-            for await state in self.engine.state {
-                guard !Task.isCancelled else { break }
+            for await state in stateStream {
+                guard !Task.isCancelled, let self else { break }
                 switch state {
                 case .playing:
                     self.log.info("transport.state", ["state": "playing"])
@@ -447,7 +448,7 @@ public final class NowPlayingViewModel {
                     // still at zero for a quick play/pause). Capture the engine's
                     // banked pause position so the scrubber freezes exactly where
                     // playback will resume.
-                    self.position = await self.engine.currentTime
+                    self.position = await engine.currentTime
 
                 // `.failed` shares the not-playing teardown; the engine has already
                 // stopped and frozen the position, so we only add the user-facing alert.
@@ -998,8 +999,8 @@ private extension NowPlayingViewModel {
 private extension NowPlayingViewModel {
     func startObservingCurrentTrack(_ qp: QueuePlayer) {
         self.currentTrackTask = Task { [weak self] in
-            guard let self else { return }
             for await track in qp.currentTrackChanges {
+                guard let self else { return }
                 if let track {
                     self.setCurrentTrack(track)
                     await self.refreshSourceFacts()
@@ -1020,7 +1021,6 @@ private extension NowPlayingViewModel {
         self.startObservingStreamExtras(qp)
         // Observe queue changes to keep UI state (shuffle, repeat, stop-after-current) in sync.
         self.queueChangesTask = Task { [weak self] in
-            guard let self else { return }
             // Subscribe before any other read. The queue registers the
             // subscriber synchronously, so nothing emitted after this line
             // can be missed; the three reads below each hop to the queue
@@ -1030,14 +1030,16 @@ private extension NowPlayingViewModel {
             let initialRepeat = await qp.queue.repeatMode
             let initialShuffle = await qp.queue.shuffleState
             let initialStopAfter = await qp.queue.stopAfterCurrent
-            self.repeatMode = initialRepeat
-            self.shuffleOn = initialShuffle != .off
-            self.stopAfterCurrent = initialStopAfter
+            guard let initialSelf = self else { return }
+            initialSelf.repeatMode = initialRepeat
+            initialSelf.shuffleOn = initialShuffle != .off
+            initialSelf.stopAfterCurrent = initialStopAfter
             // Whatever the queue held before the subscription is not on the
             // stream: derive the display from it once, then follow the stream.
-            await self.syncDisplayWithQueueIfIdle(qp)
+            await initialSelf.syncDisplayWithQueueIfIdle(qp)
 
             for await change in changes {
+                guard let self else { return }
                 switch change {
                 case let .stopAfterCurrentChanged(enabled):
                     self.stopAfterCurrent = enabled
@@ -1111,8 +1113,8 @@ private extension NowPlayingViewModel {
     /// strip's ticks and marker line follow the current track.
     func startObservingStreamExtras(_ qp: QueuePlayer) {
         self.streamTitleTask = Task { [weak self] in
-            guard let self else { return }
             for await streamTitle in qp.streamTitleUpdates {
+                guard let self else { return }
                 guard self.nowPlayingRadioStreamURL != nil else { continue }
                 self.title = streamTitle
                 if let station = self.nowPlayingRadioStationName, !station.isEmpty {
@@ -1121,8 +1123,8 @@ private extension NowPlayingViewModel {
             }
         }
         self.markerTask = Task { [weak self] in
-            guard let self else { return }
             for await markers in qp.markerUpdates {
+                guard let self else { return }
                 self.markers = markers
             }
         }

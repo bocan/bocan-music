@@ -50,7 +50,7 @@ extension TrackTableCoordinator {
     /// same pass, so `parent.selection` still showed the pre-click selection.
     private func selectedTracks(in tv: NSTableView) -> [Track] {
         tv.selectedRowIndexes.compactMap { idx in
-            self.dataSource?.itemIdentifier(forRow: idx).flatMap { self.rowsByID[$0]?.track }
+            self.dataSource?.itemIdentifier(forRow: idx).flatMap { self.row(forID: $0)?.track }
         }
     }
 
@@ -59,7 +59,7 @@ extension TrackTableCoordinator {
         guard let tableView = self.tableView,
               let firstIndex = tableView.selectedRowIndexes.first,
               let id = self.dataSource?.itemIdentifier(forRow: firstIndex),
-              let trackRow = self.rowsByID[id] else { return }
+              let trackRow = self.row(forID: id) else { return }
         self.parent.actions.playNow(trackRow.track)
     }
 
@@ -75,7 +75,7 @@ extension TrackTableCoordinator {
             guard let id = self.dataSource?.itemIdentifier(forRow: index) else {
                 return nil
             }
-            return self.rowsByID[id]?.track
+            return self.row(forID: id)?.track
         }
         guard !selected.isEmpty else {
             return false
@@ -249,7 +249,7 @@ extension TrackTableCoordinator {
         deleteItem.isEnabled = !selected.isEmpty
         menu.addItem(deleteItem)
         menu.addItem(.separator())
-        let selectedRows = self.parent.selection.compactMap { id in id.flatMap { self.rowsByID[$0] } }
+        let selectedRows = self.parent.selection.compactMap { id in id.flatMap { self.row(forID: $0) } }
         let copyItem = ActionMenuItem(L10n.string("Copy")) { acts.copy(selectedRows) }
         copyItem.isEnabled = !selectedRows.isEmpty
         menu.addItem(copyItem)

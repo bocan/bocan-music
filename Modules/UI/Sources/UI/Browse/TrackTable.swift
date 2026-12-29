@@ -152,13 +152,12 @@ public struct TrackTable: NSViewRepresentable {
         Self.applySavedVisibility(to: tableView, autosaveName: autosaveName)
         Self.buildHeaderMenu(for: tableView, coordinator: coordinator)
 
-        // nonisolated(unsafe) lets the cell-provider closure capture the coordinator
-        // without triggering Swift 6 concurrency warnings.  Safe because AppKit
-        // always calls the cell-provider on the main thread.
-        let cellCoord = coordinator
-        let dataSource = TrackDiffableDataSource(tableView: tableView) { tv, column, _, itemID in
+        // Weak coordinator capture breaks the coordinator -> dataSource -> cellProvider
+        // -> coordinator strong retain cycle that otherwise leaks the entire table and
+        // its rows on every navigation away from Songs.
+        let dataSource = TrackDiffableDataSource(tableView: tableView) { [weak coordinator] tv, column, _, itemID in
             MainActor.assumeIsolated {
-                cellCoord.cellView(for: column, trackID: itemID, in: tv) ?? NSTableCellView()
+                coordinator?.cellView(for: column, trackID: itemID, in: tv) ?? NSTableCellView()
             }
         }
         coordinator.dataSource = dataSource
@@ -168,6 +167,17 @@ public struct TrackTable: NSViewRepresentable {
         coordinator.tableView = tableView
 
         return self.makeScrollView(wrapping: tableView)
+    }
+
+    public static func dismantleNSView(_ scrollView: NSScrollView, coordinator: TrackTableCoordinator) {
+        coordinator.tableView?.delegate = nil
+        coordinator.tableView?.dataSource = nil
+        coordinator.dataSource?.coordinator = nil
+        coordinator.dataSource = nil
+        coordinator.tableView = nil
+        coordinator.rows = []
+        coordinator.rowIndexByID = [:]
+        coordinator.applied = TrackTableUpdatePlan.Applied()
     }
 
     private func makeScrollView(wrapping tableView: NSTableView) -> NSScrollView {
@@ -306,11 +316,12 @@ public struct TrackTable: NSViewRepresentable {
         coordinator: TrackTableCoordinator,
         dataSource: TrackDiffableDataSource
     ) {
-        let oldRowsByID = coordinator.rowsByID
+        let oldRows = coordinator.rows
+        let oldIndexByID = coordinator.rowIndexByID
         var changed: [Int64] = []
         for row in self.rows {
             guard let id = row.id else { continue }
-            if let old = oldRowsByID[id], !old.hasSameContent(as: row) {
+            if let oldIdx = oldIndexByID[id], !oldRows[Int(oldIdx)].hasSameContent(as: row) {
                 changed.append(id)
             }
         }

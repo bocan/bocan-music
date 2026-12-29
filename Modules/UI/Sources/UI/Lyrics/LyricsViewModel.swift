@@ -376,25 +376,25 @@ public final class LyricsViewModel: ObservableObject {
     }
 
     private func startObserving(trackID: Int64) {
+        let service = self.service
+        let log = self.log
         self.observeTask = Task { [weak self] in
-            guard let self else { return }
-            let stream = await self.service.observeWithSource(trackID)
+            let stream = await service.observeWithSource(trackID)
             do {
                 for try await (doc, source) in stream {
                     try Task.checkCancellation()
-                    await MainActor.run {
-                        self.document = doc
-                        self.documentSource = source
-                        self.currentLineIndex = nil
-                        if doc != nil, self.autoShowPane {
-                            self.paneVisible = true
-                        }
+                    guard let self else { return }
+                    self.document = doc
+                    self.documentSource = source
+                    self.currentLineIndex = nil
+                    if doc != nil, self.autoShowPane {
+                        self.paneVisible = true
                     }
                 }
             } catch is CancellationError {
                 // Expected on track change.
             } catch {
-                self.log.error("lyrics.observe.failed", ["error": String(reflecting: error)])
+                log.error("lyrics.observe.failed", ["error": String(reflecting: error)])
             }
         }
     }
