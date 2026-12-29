@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import SQLite3
 
 // MARK: - LibraryPodcastReport
 
@@ -80,10 +81,11 @@ public extension LibraryStatsRepository {
     func fetchReapableEpisodes() async throws -> [ReapableEpisode] {
         let cutoff = Date().timeIntervalSince1970 - Double(Self.podcastReapableAgeDays) * 86400
         return try await self.database.read { db in
-            let rows = try Row.fetchAll(
+            var result: [ReapableEpisode] = []
+            try Self.forEachRow(
                 db,
                 sql: """
-                SELECT state.podcast_id AS pid, state.guid AS guid
+                SELECT state.podcast_id, state.guid
                 FROM podcast_episode_state AS state
                 JOIN podcasts ON podcasts.id = state.podcast_id
                 WHERE state.play_state = 'played'
@@ -92,175 +94,209 @@ public extension LibraryStatsRepository {
                   AND COALESCE(state.completed_at, state.last_played_at, 0) < ?
                   AND COALESCE(state.completed_at, state.last_played_at, 0) > 0
                 """,
-                arguments: [cutoff]
-            )
-            return rows.compactMap { row in
-                guard let pid: Int64 = row["pid"], let guid: String = row["guid"] else { return nil }
-                return ReapableEpisode(podcastID: pid, guid: guid)
+                bind: { stmt in sqlite3_bind_double(stmt, 1, cutoff) }
+            ) { stmt in
+                result.append(ReapableEpisode(
+                    podcastID: sqlite3_column_int64(stmt, 0),
+                    guid: Self.columnString(stmt, 1)
+                ))
             }
+            return result
         }
     }
 
-    /// Runs every podcast-accounting query in one read transaction.
+    /// Runs every podcast-accounting query in one read transaction with a
+    /// single scan of `podcasts`, `podcast_episodes`, and
+    /// `podcast_episode_state`.
     func fetchPodcastReport() async throws -> LibraryPodcastReport {
         let now = Date().timeIntervalSince1970
         let deadCutoff = now - Double(Self.podcastDeadFeedDays) * 86400
         let reapCutoff = now - Double(Self.podcastReapableAgeDays) * 86400
         let rateCutoff = now - Double(Self.podcastRateWindowWeeks) * 7 * 86400
         return try await self.database.read { db in
-            let dead = try Self.deadFeeds(db, cutoff: deadCutoff)
-            let unplayed = try Self.unplayedDownloads(db)
-            let downloaded = try Self.downloaded(db)
-            let reapable = try Self.reapable(db, cutoff: reapCutoff)
-            return try LibraryPodcastReport(
-                subscribedShowCount: Self.subscribedShowCount(db),
-                backlogSeconds: Self.backlogSeconds(db),
-                weeklyListeningSeconds: Self.recentListeningSeconds(db, since: rateCutoff)
-                    / Double(Self.podcastRateWindowWeeks),
-                deadFeedCount: dead.total,
-                deadFeeds: dead.examples,
-                downloadedEpisodeCount: downloaded.count,
-                downloadedBytes: downloaded.bytes,
-                unplayedDownloadShowCount: unplayed.count,
-                unplayedDownloadEpisodeCount: unplayed.reduce(0) { $0 + $1.episodeCount },
-                unplayedDownloadBytes: unplayed.reduce(0) { $0 + $1.bytes },
-                unplayedDownloads: Array(unplayed.prefix(LibraryHygieneReport.maxExamples)),
-                reapableEpisodeCount: reapable.count,
-                reapableBytes: reapable.bytes
+            try Self.computePodcastReport(
+                db,
+                deadCutoff: deadCutoff,
+                reapCutoff: reapCutoff,
+                rateCutoff: rateCutoff
             )
         }
     }
 }
 
 private extension LibraryStatsRepository {
-    static func subscribedShowCount(_ db: GRDB.Database) throws -> Int {
-        try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM podcasts") ?? 0
+    struct EpisodeKey: Hashable {
+        let podcastID: Int64
+        let guid: String
     }
 
-    /// Unplayed episodes at full duration, in-progress at the remainder.
-    /// Episodes with no state row are unplayed by definition.
-    static func backlogSeconds(_ db: GRDB.Database) throws -> Double {
-        try Double.fetchOne(db, sql: """
-            SELECT COALESCE(SUM(
-                CASE
-                    WHEN state.play_state = 'played' THEN 0
-                    WHEN state.play_state = 'inProgress'
-                        THEN MAX(0, COALESCE(episodes.duration, 0) - COALESCE(state.play_position, 0))
-                    ELSE COALESCE(episodes.duration, 0)
-                END), 0)
-            FROM podcast_episodes AS episodes
-            JOIN podcasts ON podcasts.id = episodes.podcast_id
-            LEFT JOIN podcast_episode_state AS state
-                ON state.podcast_id = episodes.podcast_id AND state.guid = episodes.guid
-        """) ?? 0
-    }
-
-    /// Consumed seconds whose last touch falls inside the rate window:
-    /// played episodes at full duration, in-progress at their position.
-    static func recentListeningSeconds(_ db: GRDB.Database, since cutoff: Double) throws -> Double {
-        try Double.fetchOne(
-            db,
-            sql: """
-            SELECT COALESCE(SUM(
-                CASE WHEN state.play_state = 'played' THEN COALESCE(episodes.duration, 0)
-                     ELSE COALESCE(state.play_position, 0) END), 0)
-            FROM podcast_episode_state AS state
-            JOIN podcasts ON podcasts.id = state.podcast_id
-            JOIN podcast_episodes AS episodes
-                ON episodes.podcast_id = state.podcast_id AND episodes.guid = state.guid
-            WHERE state.play_state IN ('played', 'inProgress')
-              AND COALESCE(state.completed_at, state.last_played_at) >= ?
-            """,
-            arguments: [cutoff]
-        ) ?? 0
-    }
-
-    static func deadFeeds(
+    // swiftlint:disable function_body_length
+    static func computePodcastReport(
         _ db: GRDB.Database,
-        cutoff: Double
-    ) throws -> (total: Int, examples: [LibraryPodcastReport.DeadFeed]) {
-        let rows = try Row.fetchAll(
-            db,
-            sql: """
-            SELECT podcasts.id AS id,
-                   podcasts.title AS title,
-                   MAX(episodes.published_at) AS latest
-            FROM podcasts
-            JOIN podcast_episodes AS episodes ON episodes.podcast_id = podcasts.id
-            GROUP BY podcasts.id
-            HAVING latest IS NOT NULL AND latest < ?
-            ORDER BY latest ASC
-            """,
-            arguments: [cutoff]
-        )
-        let examples: [LibraryPodcastReport.DeadFeed] = rows
-            .prefix(LibraryHygieneReport.maxExamples)
-            .compactMap { row in
-                guard let id: Int64 = row["id"] else { return nil }
-                return LibraryPodcastReport.DeadFeed(
-                    id: id,
-                    title: row["title"] ?? "",
-                    lastPublishedAt: row["latest"] ?? 0
-                )
-            }
-        return (rows.count, examples)
-    }
-
-    /// Every download the Downloaded view can list. The join to
-    /// `podcast_episodes` drops a state row whose episode left the feed: no
-    /// list can show it, so no count may include it (#653).
-    static func downloaded(_ db: GRDB.Database) throws -> (count: Int, bytes: Int64) {
-        let row = try Row.fetchOne(db, sql: """
-            SELECT COUNT(*) AS cnt, COALESCE(SUM(state.download_bytes), 0) AS bytes
-            FROM podcast_episode_state AS state
-            JOIN podcasts ON podcasts.id = state.podcast_id
-            JOIN podcast_episodes AS episodes
-                ON episodes.podcast_id = state.podcast_id AND episodes.guid = state.guid
-            WHERE state.download_state = 'downloaded'
-        """)
-        return (row?["cnt"] ?? 0, row?["bytes"] ?? 0)
-    }
-
-    static func unplayedDownloads(_ db: GRDB.Database) throws -> [LibraryPodcastReport.UnplayedDownloads] {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT podcasts.id AS id,
-                   podcasts.title AS title,
-                   COUNT(*) AS cnt,
-                   COALESCE(SUM(state.download_bytes), 0) AS bytes
-            FROM podcast_episode_state AS state
-            JOIN podcasts ON podcasts.id = state.podcast_id
-            JOIN podcast_episodes AS episodes
-                ON episodes.podcast_id = state.podcast_id AND episodes.guid = state.guid
-            WHERE state.download_state = 'downloaded' AND state.play_state = 'unplayed'
-            GROUP BY podcasts.id
-            ORDER BY bytes DESC, podcasts.title ASC
-        """)
-        return rows.compactMap { row in
-            guard let id: Int64 = row["id"] else { return nil }
-            return LibraryPodcastReport.UnplayedDownloads(
-                id: id,
-                title: row["title"] ?? "",
-                episodeCount: row["cnt"] ?? 0,
-                bytes: row["bytes"] ?? 0
+        deadCutoff: Double,
+        reapCutoff: Double,
+        rateCutoff: Double
+    ) throws -> LibraryPodcastReport {
+        // 1. Subscribed podcasts.
+        var titlesByID: [Int64: String] = [:]
+        try Self.forEachRow(db, sql: "SELECT id, title FROM podcasts") { stmt in
+            titlesByID[sqlite3_column_int64(stmt, 0)] = Self.columnString(stmt, 1)
+        }
+        let showCount = titlesByID.count
+        guard showCount > 0 else {
+            return LibraryPodcastReport(
+                subscribedShowCount: 0,
+                backlogSeconds: 0,
+                weeklyListeningSeconds: 0,
+                deadFeedCount: 0,
+                deadFeeds: [],
+                downloadedEpisodeCount: 0,
+                downloadedBytes: 0,
+                unplayedDownloadShowCount: 0,
+                unplayedDownloadEpisodeCount: 0,
+                unplayedDownloadBytes: 0,
+                unplayedDownloads: [],
+                reapableEpisodeCount: 0,
+                reapableBytes: 0
             )
         }
-    }
 
-    static func reapable(_ db: GRDB.Database, cutoff: Double) throws -> (count: Int, bytes: Int64) {
-        let row = try Row.fetchOne(
+        // 2. Single scan of podcast_episodes: dead feeds + duration lookup.
+        var latestPubByShow: [Int64: Double] = [:]
+        var episodeDuration: [EpisodeKey: Double] = [:]
+        episodeDuration.reserveCapacity(2048)
+
+        try Self.forEachRow(
+            db,
+            sql: "SELECT podcast_id, guid, duration, published_at FROM podcast_episodes"
+        ) { stmt in
+            let pid = sqlite3_column_int64(stmt, 0)
+            guard titlesByID[pid] != nil else { return }
+            let guid = Self.columnString(stmt, 1)
+            let dur = sqlite3_column_type(stmt, 2) != SQLITE_NULL ? sqlite3_column_double(stmt, 2) : 0.0
+            episodeDuration[EpisodeKey(podcastID: pid, guid: guid)] = dur
+            if sqlite3_column_type(stmt, 3) != SQLITE_NULL {
+                let pub = sqlite3_column_double(stmt, 3)
+                if let cur = latestPubByShow[pid] {
+                    if pub > cur { latestPubByShow[pid] = pub }
+                } else {
+                    latestPubByShow[pid] = pub
+                }
+            }
+        }
+
+        // 3. Single scan of podcast_episode_state.
+        var recentListeningSeconds = 0.0
+        var downloadedCount = 0
+        var downloadedBytes: Int64 = 0
+        var unplayedByShow: [Int64: (count: Int, bytes: Int64)] = [:]
+        var reapableCount = 0
+        var reapableBytes: Int64 = 0
+        var backlogSeconds = 0.0
+
+        try Self.forEachRow(
             db,
             sql: """
-            SELECT COUNT(*) AS cnt, COALESCE(SUM(state.download_bytes), 0) AS bytes
-            FROM podcast_episode_state AS state
-            JOIN podcasts ON podcasts.id = state.podcast_id
-            WHERE state.play_state = 'played'
-              AND state.download_state = 'downloaded'
-              AND state.download_path IS NOT NULL
-              AND COALESCE(state.completed_at, state.last_played_at, 0) < ?
-              AND COALESCE(state.completed_at, state.last_played_at, 0) > 0
-            """,
-            arguments: [cutoff]
+            SELECT podcast_id, guid, play_state, play_position, completed_at,
+                   last_played_at, download_state, download_path, download_bytes
+            FROM podcast_episode_state
+            """
+        ) { stmt in
+            let pid = sqlite3_column_int64(stmt, 0)
+            guard titlesByID[pid] != nil else { return }
+            let guid = Self.columnString(stmt, 1)
+            let playState = Self.columnString(stmt, 2)
+            let playPos = sqlite3_column_type(stmt, 3) != SQLITE_NULL ? sqlite3_column_double(stmt, 3) : 0.0
+            let completedAt = Self.columnOptionalDouble(stmt, 4)
+            let lastPlayedAt = Self.columnOptionalDouble(stmt, 5)
+            let downloadState = Self.columnString(stmt, 6)
+            let hasDownloadPath = sqlite3_column_type(stmt, 7) != SQLITE_NULL
+            let dlBytes = sqlite3_column_type(stmt, 8) != SQLITE_NULL ? sqlite3_column_int64(stmt, 8) : 0
+
+            let isPlayed = playState == "played"
+            let isInProgress = playState == "inProgress"
+            let isUnplayed = playState == "unplayed"
+            let isDownloaded = downloadState == "downloaded"
+
+            if isPlayed, isDownloaded, hasDownloadPath {
+                let touch = completedAt ?? lastPlayedAt ?? 0
+                if touch > 0, touch < reapCutoff {
+                    reapableCount &+= 1
+                    reapableBytes &+= dlBytes
+                }
+            }
+
+            let key = EpisodeKey(podcastID: pid, guid: guid)
+            if let dur = episodeDuration.removeValue(forKey: key) {
+                if isInProgress {
+                    backlogSeconds += max(0, dur - playPos)
+                } else if !isPlayed {
+                    backlogSeconds += dur
+                }
+
+                if isPlayed || isInProgress, let touch = completedAt ?? lastPlayedAt, touch >= rateCutoff {
+                    recentListeningSeconds += isPlayed ? dur : playPos
+                }
+
+                if isDownloaded {
+                    downloadedCount &+= 1
+                    downloadedBytes &+= dlBytes
+                    if isUnplayed {
+                        var cur = unplayedByShow[pid] ?? (0, 0)
+                        cur.count &+= 1
+                        cur.bytes &+= dlBytes
+                        unplayedByShow[pid] = cur
+                    }
+                }
+            }
+        }
+
+        // Episodes with no state row are unplayed by definition.
+        for remainingDur in episodeDuration.values {
+            backlogSeconds += remainingDur
+        }
+
+        // 4. Dead feeds.
+        var deadFeeds: [LibraryPodcastReport.DeadFeed] = []
+        for (pid, latest) in latestPubByShow where latest < deadCutoff {
+            deadFeeds.append(.init(id: pid, title: titlesByID[pid] ?? "", lastPublishedAt: latest))
+        }
+        deadFeeds.sort {
+            if $0.lastPublishedAt != $1.lastPublishedAt { return $0.lastPublishedAt < $1.lastPublishedAt }
+            return $0.id < $1.id
+        }
+        let deadTotal = deadFeeds.count
+        if deadFeeds.count > LibraryHygieneReport.maxExamples {
+            deadFeeds.removeSubrange(LibraryHygieneReport.maxExamples...)
+        }
+
+        // 5. Unplayed downloads.
+        var unplayed: [LibraryPodcastReport.UnplayedDownloads] = unplayedByShow.map { pid, agg in
+            .init(id: pid, title: titlesByID[pid] ?? "", episodeCount: agg.count, bytes: agg.bytes)
+        }
+        unplayed.sort {
+            if $0.bytes != $1.bytes { return $0.bytes > $1.bytes }
+            return Self.binaryPrecedes($0.title, $1.title)
+        }
+        let unplayedEpisodeTotal = unplayed.reduce(0) { $0 + $1.episodeCount }
+        let unplayedBytesTotal = unplayed.reduce(0) { $0 + $1.bytes }
+
+        return LibraryPodcastReport(
+            subscribedShowCount: showCount,
+            backlogSeconds: backlogSeconds,
+            weeklyListeningSeconds: recentListeningSeconds / Double(Self.podcastRateWindowWeeks),
+            deadFeedCount: deadTotal,
+            deadFeeds: deadFeeds,
+            downloadedEpisodeCount: downloadedCount,
+            downloadedBytes: downloadedBytes,
+            unplayedDownloadShowCount: unplayed.count,
+            unplayedDownloadEpisodeCount: unplayedEpisodeTotal,
+            unplayedDownloadBytes: unplayedBytesTotal,
+            unplayedDownloads: Array(unplayed.prefix(LibraryHygieneReport.maxExamples)),
+            reapableEpisodeCount: reapableCount,
+            reapableBytes: reapableBytes
         )
-        return (row?["cnt"] ?? 0, row?["bytes"] ?? 0)
     }
+
+    // swiftlint:enable function_body_length
 }
