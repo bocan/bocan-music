@@ -1,0 +1,212 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import Metadata
+import Persistence
+import Testing
+import UniformTypeIdentifiers
+@testable import Library
+
+@Suite("Performance equivalence and edge cases")
+struct PerfEquivalenceTests {
+    private func makeDB() async throws -> Database {
+        try await Database(location: .inMemory)
+    }
+
+    @Test("TrackResolver batch resolve matches single-entry resolveEntry on all steps and edge cases")
+    func trackResolverDifferential() async throws {
+        let db = try await makeDB()
+        let artistRepo = ArtistRepository(database: db)
+        let trackRepo = TrackRepository(database: db)
+
+        let a1 = try await artistRepo.findOrCreate(name: "The Beatles")
+        let a2 = try await artistRepo.findOrCreate(name: "Café Tacvba")
+
+        let tExact = try await trackRepo.insert(Track(
+            fileURL: "file:///music/My%20Song.flac", fileFormat: "flac", duration: 200,
+            title: "My Song", artistID: a1.id, disabled: false, addedAt: 1, updatedAt: 1
+        ))
+        let tDisabled = try await trackRepo.insert(Track(
+            fileURL: "file:///music/gone.flac", fileFormat: "flac", duration: 150,
+            title: "Gone", artistID: a1.id, disabled: true, addedAt: 1, updatedAt: 1
+        ))
+        let tMoved = try await trackRepo.insert(Track(
+            fileURL: "file:///music/sub/unique_name.flac", fileFormat: "flac", duration: 180,
+            title: "Unique", artistID: a1.id, disabled: false, addedAt: 1, updatedAt: 1
+        ))
+        let tDur1 = try await trackRepo.insert(Track(
+            fileURL: "file:///music/d1.flac", fileFormat: "flac", duration: 100.0,
+            title: "Dup Title", artistID: a1.id, disabled: false, addedAt: 1, updatedAt: 1
+        ))
+        let tDur2 = try await trackRepo.insert(Track(
+            fileURL: "file:///music/d2.flac", fileFormat: "flac", duration: 101.2,
+            title: "Dup Title", artistID: a1.id, disabled: false, addedAt: 1, updatedAt: 1
+        ))
+        let tUnicode = try await trackRepo.insert(Track(
+            fileURL: "file:///music/cafe.flac", fileFormat: "flac", duration: 210.0,
+            title: "Ingrata", artistID: a2.id, disabled: false, addedAt: 1, updatedAt: 1
+        ))
+        let tWildcard = try await trackRepo.insert(Track(
+            fileURL: "file:///music/100%_test.flac", fileFormat: "flac", duration: 120.0,
+            title: "Wild", artistID: a1.id, disabled: false, addedAt: 1, updatedAt: 1
+        ))
+
+        let entries: [PlaylistPayload.Entry] = [
+            // Step 1 exact URL (percent encoded)
+            .init(path: "/music/My Song.flac", absoluteURL: URL(string: "file:///music/My%20Song.flac")),
+            // Step 1 exact URL on disabled row (still matches fetchOne)
+            .init(path: "/music/gone.flac", absoluteURL: URL(string: "file:///music/gone.flac")),
+            // Step 3 moved filename (case-insensitive ASCII)
+            .init(path: "/elsewhere/UNIQUE_NAME.FLAC", absoluteURL: URL(fileURLWithPath: "/elsewhere/UNIQUE_NAME.FLAC")),
+            // Step 3 should NOT match disabled track
+            .init(path: "/elsewhere/gone.flac", absoluteURL: URL(fileURLWithPath: "/elsewhere/gone.flac")),
+            // Step 3 wildcard chars % and _ must match literally
+            .init(path: "/elsewhere/100%_test.flac", absoluteURL: URL(fileURLWithPath: "/elsewhere/100%_test.flac")),
+            // Step 4 metadata tie-breaking by duration within tolerance
+            .init(path: "", absoluteURL: nil, durationHint: 101.0, titleHint: "dup title", artistHint: "the beatles"),
+            // Step 4 metadata outside tolerance -> miss
+            .init(path: "", absoluteURL: nil, durationHint: 110.0, titleHint: "dup title", artistHint: "the beatles"),
+            // Step 4 metadata without artist hint
+            .init(path: "", absoluteURL: nil, durationHint: 100.1, titleHint: "dup title", artistHint: nil),
+            // Step 4 Unicode NFC/NFD artist
+            .init(path: "", absoluteURL: nil, durationHint: 210.0, titleHint: "ingrata", artistHint: "cafe\u{0301} tacvba"),
+            // Complete miss
+            .init(path: "/nope/nothing.flac", absoluteURL: URL(fileURLWithPath: "/nope/nothing.flac"), titleHint: "No Such Song"),
+        ]
+
+        let resolver = TrackResolver(trackRepo: trackRepo)
+        let batch = await resolver.resolve(PlaylistPayload(name: "Diff", entries: entries), tolerance: 2.0)
+
+        var batchByIdx: [Int: Int64] = [:]
+        for m in batch.matches { batchByIdx[m.entryIndex] = m.trackID }
+
+        for (idx, entry) in entries.enumerated() {
+            let expected = await resolver.resolveEntry(entry, tolerance: 2.0)
+            #expect(batchByIdx[idx] == expected, "Differential mismatch at entry \(idx)")
+        }
+
+        #expect(batchByIdx[0] == tExact)
+        #expect(batchByIdx[1] == tDisabled)
+        #expect(batchByIdx[2] == tMoved)
+        #expect(batchByIdx[3] == nil)
+        #expect(batchByIdx[4] == tWildcard)
+        #expect(batchByIdx[5] == tDur2)
+        #expect(batchByIdx[6] == nil)
+        #expect(batchByIdx[7] == tDur1)
+        #expect(batchByIdx[8] == tUnicode)
+        #expect(batchByIdx[9] == nil)
+    }
+
+    @Test("LastFMExportParser UTF-8 scanner matches edge cases (CRLF, escaped quotes, blanks, unicode, overflow)")
+    func lastFMScannerEdgeCases() throws {
+        let csv = "\r\n\n" +
+            "uts,utc_time,artist,album,track,track_mbid\r\n" +
+            "\r\n" +
+            "\"1000\",\"01 Jan 2024, 12:00\",\"A, \"\"B\"\" & C\",\"Alb\u{00E9}\",\"Track 1\",\"mb-1\"\r" +
+            "2000,plain,\"  Trimmed  \",,  Unquoted Track  ,\n" +
+            "9999999999999999999999999,x,Overflow,A,T,\n" +
+            "0,x,Zero,A,T,\n" +
+            "-5,x,Neg,A,T,\n" +
+            "3000,x,Last,Alb,Title"
+
+        let result = try LastFMExportParser.parse(csv)
+        #expect(result.malformedRows == 3)
+        #expect(result.listens.count == 3)
+        #expect(result.listens[0] == ImportedListen(playedAt: 1000, artist: "A, \"B\" & C", title: "Track 1", album: "Alb\u{00E9}", trackMbid: "mb-1"))
+        #expect(result.listens[1] == ImportedListen(playedAt: 2000, artist: "Trimmed", title: "Unquoted Track", album: nil, trackMbid: nil))
+        #expect(result.listens[2] == ImportedListen(playedAt: 3000, artist: "Last", title: "Title", album: "Alb", trackMbid: nil))
+
+        let rows = LastFMExportParser.csvRows(csv)
+        #expect(rows.count == 7)
+        #expect(rows[1][2] == "A, \"B\" & C")
+    }
+
+    @Test("ExtendedTagsJSON matches JSONEncoder sortedKeys output byte-for-byte")
+    func extendedTagsJSONParity() throws {
+        let maps: [[String: [String]]] = [
+            [:],
+            ["Z": ["z"], "A": ["a", "b"]],
+            ["COMMENT": ["quote \"here\", slash \\, nl\n, tab\t, ctrl\u{0007}, utf8 café 日本語"]],
+        ]
+        let ref = JSONEncoder()
+        ref.outputFormatting = [.sortedKeys]
+        for map in maps {
+            let expected = String(data: try ref.encode(map), encoding: .utf8)!
+            let actual = try ExtendedTagsJSON.encode(map)
+            #expect(actual == expected)
+        }
+    }
+
+    @Test("CoverArtCache rebuilds file when deleted externally after caching")
+    func coverArtRebuildsIfDeleted() async throws {
+        let db = try await makeDB()
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cover-art-rebuild-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = try #require(CGContext(
+            data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        let img = try #require(ctx.makeImage())
+        let data = NSMutableData()
+        let dest = try #require(CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, img, nil)
+        #expect(CGImageDestinationFinalize(dest))
+        let art = try #require(CoverArtExtractor.extract(from: [RawCoverArt(data: data as Data, mimeType: "image/png", pictureType: 3)]).first)
+
+        let cache = CoverArtCache(cacheRoot: root, repo: CoverArtRepository(database: db))
+        let first = try #require(try await cache.persist([art], source: "embedded"))
+        #expect(FileManager.default.fileExists(atPath: first.path))
+
+        // Delete on disk externally; next persist must rebuild it.
+        try FileManager.default.removeItem(atPath: first.path)
+        #expect(!FileManager.default.fileExists(atPath: first.path))
+
+        let second = try #require(try await cache.persist([art], source: "embedded"))
+        #expect(second.path == first.path)
+        #expect(FileManager.default.fileExists(atPath: second.path))
+    }
+
+    @Test("TrackImporter.importBatch matches importTrack semantics for shared album, lyrics, and rollups")
+    func importBatchEquivalence() async throws {
+        let db = try await makeDB()
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("batch-import-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let cache = CoverArtCache(cacheRoot: root, repo: CoverArtRepository(database: db))
+        let importer = TrackImporter(
+            artistRepo: ArtistRepository(database: db),
+            albumRepo: AlbumRepository(database: db),
+            trackRepo: TrackRepository(database: db),
+            lyricsRepo: LyricsRepository(database: db),
+            coverArtCache: cache
+        )
+
+        var t1 = TrackTags(title: "T1", artist: "Art", album: "Alb", year: 2020, trackNumber: 1, trackTotal: 2, discNumber: 1, discTotal: 1, lyrics: "[00:01.00]Hello", musicbrainzReleaseID: "rel-1", musicbrainzReleaseGroupID: "rg-1", duration: 100)
+        t1.extendedTags = ["ARTIST": ["Art"]]
+        var t2 = TrackTags(title: "T2", artist: "Art", album: "Alb", year: 2020, trackNumber: 2, trackTotal: 2, discNumber: 1, discTotal: 1, lyrics: "Plain lyrics", musicbrainzReleaseID: "rel-1", musicbrainzReleaseGroupID: "rg-1", duration: 120)
+        t2.extendedTags = ["ARTIST": ["Art"]]
+
+        let ids = try await importer.importBatch([
+            .init(url: URL(fileURLWithPath: "/m/1.flac"), bookmark: nil, tags: t1, fileMtime: 10, fileSize: 1000, existing: .known(nil)),
+            .init(url: URL(fileURLWithPath: "/m/2.flac"), bookmark: nil, tags: t2, fileMtime: 20, fileSize: 2000, existing: .known(nil)),
+        ])
+        #expect(ids.count == 2)
+        let albums = try await AlbumRepository(database: db).fetchAll()
+        #expect(albums.count == 1)
+        #expect(albums[0].totalTracks == 2)
+        #expect(albums[0].musicbrainzReleaseID == "rel-1")
+        #expect(albums[0].musicbrainzReleaseGroupID == "rg-1")
+        let l1 = try await LyricsRepository(database: db).fetch(trackID: ids[0])
+        let l2 = try await LyricsRepository(database: db).fetch(trackID: ids[1])
+        #expect(l1?.isSynced == true)
+        #expect(l2?.isSynced == false)
+    }
+}
