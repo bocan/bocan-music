@@ -27,21 +27,22 @@ vertex VertexOut cascade_vertex(uint vid [[vertex_id]]) {
     return out;
 }
 
-fragment float4 cascade_fragment(
+fragment half4 cascade_fragment(
     VertexOut in [[stage_in]],
-    texture2d<float> history [[texture(0)]],
+    texture2d<half> history [[texture(0)]],
     sampler historySampler [[sampler(0)]],
     constant CascadeUniforms &u [[buffer(0)]]
 ) {
     // Screen-left samples the oldest column (the ring cursor), screen-right the
     // newest (cursor - 1). The .repeat address mode wraps the ring; the
     // sub-column offset slides everything left between column writes.
-    float texU = (in.uv.x * 256.0 + u.cursorPlusOffset) / 256.0;
-    float4 color = history.sample(historySampler, float2(texU, in.uv.y));
+    float texU = (in.uv.x * 256.0 + u.cursorPlusOffset) * (1.0 / 256.0);
+    half4 color = history.sample(historySampler, float2(texU, in.uv.y));
 
     if (u.showNowLine > 0.5 && in.uv.x > 1.0 - u.nowLineWidthUV) {
-        color = mix(color, u.nowColor, u.nowColor.a);
-        color = mix(color, float4(1.0, 1.0, 1.0, 1.0), u.glowAlpha);
+        half4 nowColor = half4(u.nowColor);
+        color = mix(color, nowColor, nowColor.a);
+        color = mix(color, half4(1.0h, 1.0h, 1.0h, 1.0h), half(u.glowAlpha));
     }
     return color;
 }

@@ -21,7 +21,7 @@ struct HaloShapeInstance {
 
 struct GeometryOut {
     float4 position [[position]];
-    float4 color;
+    half4 color;
 };
 
 struct ShapeOut {
@@ -31,7 +31,7 @@ struct ShapeOut {
     float radius;
     float halfWidth;
     float kind;
-    float4 color;
+    half4 color;
 };
 
 // Pixel (y down) to NDC (y up): the single y-flip for the whole pipeline.
@@ -55,11 +55,11 @@ vertex GeometryOut halo_geometry_vertex(
     HaloVertex v = vertices[vid];
     GeometryOut out;
     out.position = float4(pixelToNDC(v.position, drawableSize), 0.0, 1.0);
-    out.color = v.color;
+    out.color = half4(v.color);
     return out;
 }
 
-fragment float4 halo_geometry_fragment(GeometryOut in [[stage_in]]) {
+fragment half4 halo_geometry_fragment(GeometryOut in [[stage_in]]) {
     // Alpha is pre-applied on the CPU; the fragment just passes the colour.
     return in.color;
 }
@@ -93,11 +93,11 @@ vertex ShapeOut halo_shape_vertex(
     out.radius = inst.radius;
     out.halfWidth = inst.halfWidth;
     out.kind = inst.kind;
-    out.color = inst.color;
+    out.color = half4(inst.color);
     return out;
 }
 
-fragment float4 halo_shape_fragment(ShapeOut in [[stage_in]]) {
+fragment half4 halo_shape_fragment(ShapeOut in [[stage_in]]) {
     float dist = length(in.pixelPos - in.center);
 
     if (in.kind < 0.5) {
@@ -105,21 +105,21 @@ fragment float4 halo_shape_fragment(ShapeOut in [[stage_in]]) {
         // width, with one pixel of analytic antialiasing.
         float ring = abs(dist - in.radius) - in.halfWidth;
         float aa = max(fwidth(ring), 1e-4);
-        float coverage = 1.0 - smoothstep(-aa, aa, ring);
-        return float4(in.color.rgb, in.color.a * coverage);
+        half coverage = half(1.0 - smoothstep(-aa, aa, ring));
+        return half4(in.color.rgb, in.color.a * coverage);
     }
 
     if (in.kind < 1.5) {
         // Gradient glow: radial falloff from full alpha at the centre to clear at
         // the radius, matching the Canvas `radialGradient`.
-        float t = 1.0 - smoothstep(0.0, in.radius, dist);
-        return float4(in.color.rgb, in.color.a * t);
+        half t = half(1.0 - smoothstep(0.0, in.radius, dist));
+        return half4(in.color.rgb, in.color.a * t);
     }
 
     // Flat glow disc (reduce transparency): solid inside the radius, antialiased
     // at the rim.
     float edge = dist - in.radius;
     float aa = max(fwidth(edge), 1e-4);
-    float coverage = 1.0 - smoothstep(-aa, aa, edge);
-    return float4(in.color.rgb, in.color.a * coverage);
+    half coverage = half(1.0 - smoothstep(-aa, aa, edge));
+    return half4(in.color.rgb, in.color.a * coverage);
 }

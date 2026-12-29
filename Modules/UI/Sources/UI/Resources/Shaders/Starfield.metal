@@ -21,7 +21,7 @@ struct VertexOut {
     float2 endB;
     float radius;
     float shape;
-    float4 color;
+    half4 color;
 };
 
 // Capsule (rounded line segment) signed distance. With endA == endB this is a
@@ -66,22 +66,22 @@ vertex VertexOut starfield_vertex(
     out.endB = inst.endB;
     out.radius = inst.radius;
     out.shape = inst.shape;
-    out.color = inst.color;
+    out.color = half4(inst.color);
     return out;
 }
 
-fragment float4 starfield_fragment(VertexOut in [[stage_in]]) {
+fragment half4 starfield_fragment(VertexOut in [[stage_in]]) {
     if (in.shape > 0.5) {
         // Core glow: a soft radial disc whose alpha falls linearly to the edge,
         // matching the Canvas radial gradient (centre alpha -> clear at radius).
         float dist = length(in.pixelPos - in.endA);
-        float t = clamp(1.0 - dist / max(in.radius, 1e-4), 0.0, 1.0);
-        return float4(in.color.rgb, in.color.a * t);
+        half t = half(clamp(1.0 - dist / max(in.radius, 1e-4), 0.0, 1.0));
+        return half4(in.color.rgb, in.color.a * t);
     }
     // Star: one capsule SDF for both circles (endA == endB) and streaks.
     float dist = sd_capsule(in.pixelPos, in.endA, in.endB, in.radius);
     // One pixel of analytic anti-aliasing, matching Core Graphics' soft edges.
     float aa = max(fwidth(dist), 1e-4);
-    float coverage = 1.0 - smoothstep(-aa, aa, dist);
-    return float4(in.color.rgb, in.color.a * coverage);
+    half coverage = half(1.0 - smoothstep(-aa, aa, dist));
+    return half4(in.color.rgb, in.color.a * coverage);
 }

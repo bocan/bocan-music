@@ -8,6 +8,7 @@ extension MTLDevice {
     /// configuration every blended visualizer renderer (spectrum bars,
     /// oscilloscope, halo, starfield) sets up. A build failure is mapped to
     /// ``MetalRendererError/pipelineCreationFailed(reason:)``.
+    @MainActor
     func makeAlphaBlendedPipeline(
         vertexFunction: MTLFunction,
         fragmentFunction: MTLFunction,
@@ -26,7 +27,7 @@ extension MTLDevice {
         attachment?.destinationRGBBlendFactor = .oneMinusSourceAlpha
         attachment?.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         do {
-            return try self.makeRenderPipelineState(descriptor: descriptor)
+            return try MetalShaderLibrary.makePipelineState(device: self, descriptor: descriptor)
         } catch {
             throw MetalRendererError.pipelineCreationFailed(reason: String(reflecting: error))
         }
