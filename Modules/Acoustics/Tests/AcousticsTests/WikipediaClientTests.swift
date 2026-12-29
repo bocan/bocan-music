@@ -30,7 +30,7 @@ struct WikipediaClientTests {
     @Test("a Wikidata id resolves to the English summary with extract, page URL and thumbnail")
     func wikidataToSummary() async throws {
         let http = RoutingHTTPClient()
-        http.routes["wikidata.org/wiki/Special:EntityData/Q1299.json"] = Bundle.fixtureData(named: "Fixtures/wikidata_entity.json")
+        http.routes["wikidata.org/w/api.php"] = Bundle.fixtureData(named: "Fixtures/wikidata_entity.json")
         http.routes["en.wikipedia.org/api/rest_v1/page/summary/The_Beatles"] = Bundle.fixtureData(named: "Fixtures/wikipedia_summary.json")
         let summary = try #require(try await self.makeClient(http).summary(wikidataID: "Q1299"))
         #expect(summary.title == "The Beatles")
@@ -44,7 +44,7 @@ struct WikipediaClientTests {
     func noEnglishArticle() async throws {
         let http = RoutingHTTPClient()
         http
-            .routes["Special:EntityData/Q999.json"] = Data(
+            .routes["ids=Q999"] = Data(
                 #"{"entities":{"Q999":{"id":"Q999","sitelinks":{"dewiki":{"site":"dewiki","title":"X"}}}}}"#
                     .utf8
             )

@@ -8,7 +8,9 @@ import Observability
 /// Wikipedia sitelink, whose REST summary supplies the extract, page URL and
 /// thumbnail. Text is CC BY-SA; callers must show attribution.
 public actor WikipediaClient {
-    private static let wikidataBase = "https://www.wikidata.org/wiki/Special:EntityData/"
+    /// Uses Wikidata's `wbgetentities` API filtered to `enwiki` sitelinks (~300 B
+    /// instead of 2–10 MB for full `Special:EntityData/<QID>.json`).
+    private static let wikidataAPI = "https://www.wikidata.org/w/api.php?action=wbgetentities&props=sitelinks&sitefilter=enwiki&format=json&ids="
     private static let summaryBase = "https://en.wikipedia.org/api/rest_v1/page/summary/"
 
     /// Wikimedia asks for a descriptive User-Agent and modest rates.
@@ -34,7 +36,7 @@ public actor WikipediaClient {
     /// The English Wikipedia summary for a Wikidata item, or nil when the
     /// item has no English article.
     public func summary(wikidataID: String) async throws -> WikipediaSummary? {
-        guard let entityURL = URL(string: Self.wikidataBase + wikidataID + ".json") else {
+        guard let entityURL = URL(string: Self.wikidataAPI + wikidataID) else {
             throw AcousticsError.invalidInput(reason: "Invalid Wikidata id: \(wikidataID)")
         }
         let entity = try await self.get(entityURL, as: WikidataEntityResponse.self, op: "wikidata.entity")

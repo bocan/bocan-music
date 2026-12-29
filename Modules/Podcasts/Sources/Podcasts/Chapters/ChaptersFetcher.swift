@@ -9,6 +9,14 @@ import Observability
 /// document within a session. The durable cache is `podcast_episode_chapters`,
 /// which `PodcastService` fills from the body `fetch(_:)` hands back (#608).
 public actor ChaptersFetcher {
+    private static let cacheCap = 64
+    private static let defaultSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: cfg)
+    }()
+
     private let http: any HTTPClient
     private let maxBytes: Int
     private let log = AppLogger.make(.podcasts)
@@ -16,8 +24,8 @@ public actor ChaptersFetcher {
 
     /// Creates a fetcher with an empty in-memory cache. `maxBytes` is the
     /// size cap for a chapters document, 1 MB by default.
-    public init(http: any HTTPClient = URLSession.shared, maxBytes: Int = 1024 * 1024) {
-        self.http = http
+    public init(http: (any HTTPClient)? = nil, maxBytes: Int = 1024 * 1024) {
+        self.http = http ?? Self.defaultSession
         self.maxBytes = maxBytes
     }
 
@@ -77,6 +85,9 @@ public actor ChaptersFetcher {
         }
 
         let chapters = Self.parse(data)
+        if self.cache.count >= Self.cacheCap {
+            self.cache.removeAll(keepingCapacity: false)
+        }
         self.cache[url] = chapters
         self.log.debug("chapters.fetch.end", ["url": url.absoluteString, "count": chapters.count])
         return Fetched(chapters: chapters, body: data)

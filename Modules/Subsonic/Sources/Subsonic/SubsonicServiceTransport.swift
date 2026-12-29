@@ -76,6 +76,10 @@ final class TrustBypassTransport: HTTPTransport, @unchecked Sendable {
         )
     }
 
+    deinit {
+        self.session.finishTasksAndInvalidate()
+    }
+
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await self.session.data(for: request)
         guard let http = response as? HTTPURLResponse else {

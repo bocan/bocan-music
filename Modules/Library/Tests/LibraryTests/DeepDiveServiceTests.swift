@@ -123,7 +123,7 @@ private func makeBed(ttl: TimeInterval = 3600) async throws -> Bed {
         ("/ws/2/release/rel-a?", releaseJSON),
         ("/ws/2/release-group/rg-abbey?", groupLookupJSON),
         ("/ws/2/work/w-1?", workJSON),
-        ("Special:EntityData/Q1299.json", wikidataJSON),
+        ("ids=Q1299", wikidataJSON),
         ("page/summary/The_Beatles", summaryJSON),
     ]
     let limiter = RateLimiter(maxRequests: 1000, per: 1.0)
