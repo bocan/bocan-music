@@ -49,15 +49,21 @@ typedef struct {
 
 // MARK: - Vectorized DSP compute kernels
 
-/// Precomputed K-weighting 2-stage biquad coefficients and 2-sample state-space
+/// Precomputed K-weighting 2-stage biquad coefficients and 4-sample state-space
 /// lookahead matrices for `BocanEBUR128ProcessChunk`.
 typedef struct {
     double b0_1, b1_1, b2_1, a1_1, a2_1;
     double b0_2, b1_2, b2_2, a1_2, a2_2;
-    double g1_1, g2_1, h1_0, h1_1;
-    double a1_00, a12_00, a12_01, a12_10, a12_11;
-    double g1_2, g2_2, h2_0, h2_1;
-    double a2_00, a22_00, a22_01, a22_10, a22_11;
+    double g1_1, g2_1, h1_0, h1_1, q1_0, q1_1, p1_0, p1_1;
+    double a1_00;
+    double a12_00, a12_01, a12_10, a12_11;
+    double a13_00, a13_01, a13_10, a13_11;
+    double a14_00, a14_01, a14_10, a14_11;
+    double g1_2, g2_2, h2_0, h2_1, q2_0, q2_1, p2_0, p2_1;
+    double a2_00;
+    double a22_00, a22_01, a22_10, a22_11;
+    double a23_00, a23_01, a23_10, a23_11;
+    double a24_00, a24_01, a24_10, a24_11;
 } BocanEBUR128Coeffs;
 
 /// Precompute the state-space lookahead matrices for a pair of DF2T biquads.
@@ -99,6 +105,22 @@ void BocanCrossfadeFadeInStereoF64(
     const float *inL, const float *inR,
     float *dstL, float *dstR,
     int64_t startFrame, int64_t length, uint32_t count
+);
+
+/// Single-pass NEON audio tap analysis for stereo non-interleaved Float32 PCM:
+/// computes `monoOut[i] = 0.5f * (left[i] + right[i])`, RMS, and peak absolute
+/// amplitude in one L1-resident pass (replacing 4 separate vDSP sweeps).
+void BocanTapAnalyzeStereoF32(
+    const float *left, const float *right,
+    float *monoOut, uint32_t count,
+    float *rmsOut, float *peakOut
+);
+
+/// Single-pass NEON audio tap analysis for mono Float32 PCM: computes RMS and
+/// peak absolute amplitude in one pass.
+void BocanTapAnalyzeMonoF32(
+    const float *src, uint32_t count,
+    float *rmsOut, float *peakOut
 );
 
 // MARK: - Overload watch (#739)

@@ -1,4 +1,15 @@
 import Foundation
+import Synchronization
+
+/// 128-byte padding matching Apple Silicon's L1/L2 cache line size
+/// (`hw.cachelinesize = 128` on arm64 Macs) to keep SPSC producer and consumer
+/// atomics on separate cache lines and avoid false sharing.
+private struct CacheLinePad {
+    let p0: UInt64 = 0; let p1: UInt64 = 0; let p2: UInt64 = 0; let p3: UInt64 = 0
+    let p4: UInt64 = 0; let p5: UInt64 = 0; let p6: UInt64 = 0; let p7: UInt64 = 0
+    let p8: UInt64 = 0; let p9: UInt64 = 0; let p10: UInt64 = 0; let p11: UInt64 = 0
+    let p12: UInt64 = 0; let p13: UInt64 = 0; let p14: UInt64 = 0; let p15: UInt64 = 0
+}
 
 /// A lock-free, single-producer / single-consumer ring buffer of `Float` samples.
 ///
@@ -6,22 +17,27 @@ import Foundation
 /// async `read(into:)` interface without extra allocations per frame.
 ///
 /// Thread-safety: safe for one writer and one reader operating concurrently.
-/// Both the write head and read head are `nonisolated(unsafe)` to allow
-/// unsynchronised reads from the other thread — this is intentional and correct
-/// for an SPSC ring buffer.
+/// `writeHead` and `readHead` use acquire/release `Synchronization.Atomic`
+/// (`ldar`/`stlr` via ARMv8.3/9.2 `FEAT_LRCPC2`) separated by a 128-byte
+/// cache-line pad, and bulk transfers copy in at most two contiguous `memcpy`
+/// segments instead of an element-by-element masked loop.
 public final class RingBuffer: @unchecked Sendable {
     // MARK: - Properties
 
     private let capacity: Int
     private let storage: UnsafeMutableBufferPointer<Float>
-    private var writeHead = 0
-    private var readHead = 0
+    private let padBeforeWrite = CacheLinePad()
+    private let writeHead = Atomic<Int>(0)
+    private let padBetweenHeads = CacheLinePad()
+    private let readHead = Atomic<Int>(0)
 
     // MARK: - Computed properties
 
     /// Number of samples currently available to read.
     public var availableToRead: Int {
-        (self.writeHead - self.readHead + self.capacity) & (self.capacity - 1)
+        let w = self.writeHead.load(ordering: .acquiring)
+        let r = self.readHead.load(ordering: .acquiring)
+        return (w - r + self.capacity) & (self.capacity - 1)
     }
 
     /// Number of additional samples that can be written.
@@ -52,33 +68,51 @@ public final class RingBuffer: @unchecked Sendable {
     /// Write `count` floats from `source`. Returns number actually written.
     @discardableResult
     public func write(_ source: UnsafeBufferPointer<Float>, count: Int) -> Int {
-        let toWrite = min(count, availableToWrite)
-        guard toWrite > 0 else { return 0 }
-
+        let w = self.writeHead.load(ordering: .relaxed)
+        let r = self.readHead.load(ordering: .acquiring)
         let mask = self.capacity - 1
-        for i in 0 ..< toWrite {
-            self.storage[(self.writeHead + i) & mask] = source[i]
+        let used = (w - r + self.capacity) & mask
+        let free = self.capacity - 1 - used
+        let toWrite = min(count, free)
+        guard toWrite > 0,
+              let src = source.baseAddress,
+              let dst = self.storage.baseAddress else { return 0 }
+
+        let first = min(toWrite, self.capacity - w)
+        dst.advanced(by: w).update(from: src, count: first)
+        let second = toWrite - first
+        if second > 0 {
+            dst.update(from: src.advanced(by: first), count: second)
         }
-        self.writeHead = (self.writeHead + toWrite) & mask
+        self.writeHead.store((w + toWrite) & mask, ordering: .releasing)
         return toWrite
     }
 
     /// Read `count` floats into `dest`. Returns number actually read.
     @discardableResult
     public func read(_ dest: UnsafeMutableBufferPointer<Float>, count: Int) -> Int {
-        let toRead = min(count, availableToRead)
-        guard toRead > 0 else { return 0 }
-
+        let r = self.readHead.load(ordering: .relaxed)
+        let w = self.writeHead.load(ordering: .acquiring)
         let mask = self.capacity - 1
-        for i in 0 ..< toRead {
-            dest[i] = self.storage[(self.readHead + i) & mask]
+        let available = (w - r + self.capacity) & mask
+        let toRead = min(count, available)
+        guard toRead > 0,
+              let src = self.storage.baseAddress,
+              let dst = dest.baseAddress else { return 0 }
+
+        let first = min(toRead, self.capacity - r)
+        dst.update(from: src.advanced(by: r), count: first)
+        let second = toRead - first
+        if second > 0 {
+            dst.advanced(by: first).update(from: src, count: second)
         }
-        self.readHead = (self.readHead + toRead) & mask
+        self.readHead.store((r + toRead) & mask, ordering: .releasing)
         return toRead
     }
 
     /// Remove all pending samples.
     public func clear() {
-        self.readHead = self.writeHead
+        let w = self.writeHead.load(ordering: .acquiring)
+        self.readHead.store(w, ordering: .releasing)
     }
 }

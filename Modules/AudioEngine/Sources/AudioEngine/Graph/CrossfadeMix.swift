@@ -156,11 +156,14 @@ public enum CrossfadeMix {
             return
         }
 
-        // General N-channel path using a stack-allocated 256-sample gain chunk.
+        // General N-channel path using a stack-allocated 256-sample gain chunk
+        // vectorized via Accelerate (`vDSP_vramp` + `vForce.cos`/`vForce.sin`).
         let chunkSize = 256
-        withUnsafeTemporaryAllocation(of: Float.self, capacity: chunkSize * 2) { tmp in
+        withUnsafeTemporaryAllocation(of: Float.self, capacity: chunkSize * 3) { tmp in
             guard let gOut = tmp.baseAddress else { return }
             let gIn = gOut.advanced(by: chunkSize)
+            let angles = gIn.advanced(by: chunkSize)
+            let dt = Float((Double.pi * 0.5) / Double(length))
             var idx = 0
             while idx < frames {
                 let count = min(chunkSize, frames - idx)
@@ -172,10 +175,19 @@ public enum CrossfadeMix {
                     }
                     break
                 }
-                for offset in 0 ..< count {
-                    let pair = self.gains(atFrame: baseFrame + offset, of: length)
-                    gOut[offset] = pair.outgoing
-                    gIn[offset] = pair.incoming
+                if baseFrame > 0, baseFrame + count <= length {
+                    var startAngle = Float(baseFrame) * dt
+                    var step = dt
+                    vDSP_vramp(&startAngle, &step, angles, 1, vDSP_Length(count))
+                    var n = Int32(count)
+                    vvcosf(gOut, angles, &n)
+                    vvsinf(gIn, angles, &n)
+                } else {
+                    for offset in 0 ..< count {
+                        let pair = self.gains(atFrame: baseFrame + offset, of: length)
+                        gOut[offset] = pair.outgoing
+                        gIn[offset] = pair.incoming
+                    }
                 }
                 for channel in 0 ..< channels {
                     let dst = outputData[channel].advanced(by: idx)
