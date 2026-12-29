@@ -13,53 +13,88 @@ import Foundation
 ///   −2.0 if played in the last 24 hours
 ///   Minimum weight: 0.001 (ensures all non-excluded tracks can appear)
 ///
-/// Excluded tracks are stripped from the result entirely.
+/// Algorithm (O(N) expected and word-RAM worst case):
+/// 1. Filter excluded items and precompute each weight ONCE in O(N).
+/// 2. Compute Efraimidis-Spirakis exponential race keys `k_i = -ln(U_i) / w_i`
+///    (strictly positive finite `Double`). Sorting ascending produces the exact
+///    Plackett-Luce weighted-sampling-without-replacement distribution.
+/// 3. Sort `(keyBits, srcIndex)` pairs without moving `QueueItem` structs:
+///    standard sort for small queues (`N <= 256`), and an L1-resident LSD radix
+///    sort over order-preserving non-negative IEEE-754 `UInt64` bit patterns
+///    (8-bit, 2 KB histogram for `256 < N <= 2048`; 11-bit, 16 KB histogram
+///    for `N > 2048`).
+/// 4. Run a single O(N) bounded-lookahead pass to separate adjacent same-album
+///    tracks, then gather `QueueItem` values in final order.
 ///
-/// Same-album spacing: after sampling a track, the next draw raises
-/// the weight of other albums so clusters are diluted.
+/// Excluded tracks are stripped from the result entirely.
 public struct SmartShuffle: ShuffleStrategy {
     public init() {}
 
     public func shuffled(_ items: [QueueItem], seed: UInt64) -> [QueueItem] {
-        // Strip excluded tracks.
-        let eligible = items.filter { !$0.excludedFromShuffle }
-        guard !eligible.isEmpty else { return [] }
-        guard eligible.count > 1 else { return eligible }
+        self.shuffled(items, seed: seed, now: Int64(Date().timeIntervalSince1970))
+    }
+
+    /// Deterministic overload with an explicit `now` timestamp (epoch seconds)
+    /// for repeatable tests and benchmarks.
+    func shuffled(_ items: [QueueItem], seed: UInt64, now: Int64) -> [QueueItem] {
+        var eligibleIndices: [UInt32] = []
+        eligibleIndices.reserveCapacity(items.count)
+        for index in items.indices where !items[index].excludedFromShuffle {
+            eligibleIndices.append(UInt32(index))
+        }
+
+        let count = eligibleIndices.count
+        guard count > 0 else { return [] }
+        guard count > 1 else { return [items[Int(eligibleIndices[0])]] }
 
         var rng = Xoshiro256StarStar(seed: seed)
-        var remaining = eligible
-        var result: [QueueItem] = []
-        result.reserveCapacity(eligible.count)
-
-        let now = Int64(Date().timeIntervalSince1970)
         let daySeconds: Int64 = 86400
+        // Scale top 53 bits + 1 into (0, 1] so `log(u)` is always finite and <= 0.
+        let invScale = 1.0 / Double(1 << 53)
 
-        while !remaining.isEmpty {
-            let weights = remaining.map { self.weight(for: $0, now: now, daySeconds: daySeconds) }
-            // `remaining` is not empty here, so there is always a sample.
-            guard let selected = self.weightedSample(from: remaining, weights: weights, using: &rng) else { break }
-            result.append(selected)
-            remaining.removeAll { $0.id == selected.id }
-
-            // Same-album spacing: if we just placed an album track, temporarily
-            // de-prioritise remaining tracks from the same album by removing and
-            // re-inserting at the back. This is a simple effective heuristic.
-            if let albumID = selected.albumID {
-                let sameAlbum = remaining.filter { $0.albumID == albumID }
-                if sameAlbum.count >= 2 {
-                    remaining = remaining.filter { $0.albumID != albumID } + sameAlbum
+        var keysA = [UInt64](repeating: 0, count: count)
+        var indicesA = [UInt32](repeating: 0, count: count)
+        keysA.withUnsafeMutableBufferPointer { kp in
+            indicesA.withUnsafeMutableBufferPointer { ip in
+                guard let keyPtr = kp.baseAddress, let idxPtr = ip.baseAddress else { return }
+                for i in 0 ..< count {
+                    let srcIdx = eligibleIndices[i]
+                    let w = Self.weight(for: items[Int(srcIdx)], now: now, daySeconds: daySeconds)
+                    let u = Double((rng.next() >> 11) &+ 1) * invScale
+                    // -ln(u) / w >= 0.0; IEEE-754 non-negative Doubles preserve
+                    // total numeric order under unsigned UInt64 bit comparison.
+                    let key = -log(u) / w
+                    keyPtr[i] = key.bitPattern
+                    idxPtr[i] = srcIdx
                 }
             }
         }
 
-        return result
+        if count <= 256 {
+            var order = Array(0 ..< count)
+            order.sort { keysA[$0] < keysA[$1] }
+            var sortedIndices = [UInt32](unsafeUninitializedCapacity: count) { buf, initialized in
+                for i in 0 ..< count {
+                    buf[i] = indicesA[order[i]]
+                }
+                initialized = count
+            }
+            Self.decluster(&sortedIndices, items: items)
+            return Self.gather(sortedIndices, from: items)
+        }
+
+        // L1-resident LSD radix sort: 8-bit (2 KB) up to 2048 items, 11-bit (16 KB) above.
+        let bits = count <= 2048 ? 8 : 11
+        Self.radixSort(keys: &keysA, indices: &indicesA, count: count, bits: bits)
+        Self.decluster(&indicesA, items: items)
+        return Self.gather(indicesA, from: items)
     }
 
     // MARK: - Private helpers
 
-    private func weight(for item: QueueItem, now: Int64, daySeconds: Int64) -> Double {
-        var weight = 1.0
-        weight += Double(item.rating) * 0.2 // rating 0-100 → +0..20
+    @inline(__always)
+    private static func weight(for item: QueueItem, now: Int64, daySeconds: Int64) -> Double {
+        var weight = 1.0 + Double(item.rating) * 0.2 // rating 0-100 -> +0..20
         if item.loved {
             weight += 3.0
         }
@@ -71,21 +106,98 @@ public struct SmartShuffle: ShuffleStrategy {
         return max(0.001, weight)
     }
 
-    private func weightedSample(
-        from items: [QueueItem],
-        weights: [Double],
-        using rng: inout Xoshiro256StarStar
-    ) -> QueueItem? {
-        let total = weights.reduce(0, +)
-        // Map the next random double onto [0, total)
-        let pick = (Double(rng.next()) / Double(UInt64.max)) * total
-        var cumulative = 0.0
-        for (item, weight) in zip(items, weights) {
-            cumulative += weight
-            if pick < cumulative {
-                return item
+    /// Stable LSD radix sort over non-negative IEEE-754 `Double` bit patterns.
+    /// Skips any digit pass where all keys share the same bucket.
+    private static func radixSort(keys: inout [UInt64], indices: inout [UInt32], count: Int, bits: Int) {
+        let buckets = 1 << bits
+        let mask = UInt64(buckets - 1)
+        let passes = (64 + bits - 1) / bits
+
+        var keysScratch = [UInt64](repeating: 0, count: count)
+        var indicesScratch = [UInt32](repeating: 0, count: count)
+
+        withUnsafeTemporaryAllocation(of: Int.self, capacity: buckets) { countBuf in
+            keys.withUnsafeMutableBufferPointer { ka in
+                keysScratch.withUnsafeMutableBufferPointer { kb in
+                    indices.withUnsafeMutableBufferPointer { ia in
+                        indicesScratch.withUnsafeMutableBufferPointer { ib in
+                            guard let cPtr = countBuf.baseAddress,
+                                  let kaBase = ka.baseAddress,
+                                  let kbBase = kb.baseAddress,
+                                  let iaBase = ia.baseAddress,
+                                  let ibBase = ib.baseAddress else { return }
+
+                            var srcK = kaBase
+                            var dstK = kbBase
+                            var srcI = iaBase
+                            var dstI = ibBase
+
+                            for pass in 0 ..< passes {
+                                let shift = pass * bits
+                                countBuf.initialize(repeating: 0)
+                                for i in 0 ..< count {
+                                    cPtr[Int((srcK[i] >> shift) & mask)] &+= 1
+                                }
+
+                                var sum = 0
+                                var trivial = false
+                                for b in 0 ..< buckets {
+                                    let c = cPtr[b]
+                                    if c == count {
+                                        trivial = true
+                                        break
+                                    }
+                                    cPtr[b] = sum
+                                    sum &+= c
+                                }
+                                if trivial { continue }
+
+                                for i in 0 ..< count {
+                                    let key = srcK[i]
+                                    let bucket = Int((key >> shift) & mask)
+                                    let pos = cPtr[bucket]
+                                    cPtr[bucket] = pos &+ 1
+                                    dstK[pos] = key
+                                    dstI[pos] = srcI[i]
+                                }
+                                swap(&srcK, &dstK)
+                                swap(&srcI, &dstI)
+                            }
+
+                            if srcI != iaBase {
+                                iaBase.update(from: srcI, count: count)
+                            }
+                        }
+                    }
+                }
             }
         }
-        return items.last // Fallback (floating-point rounding); nil only for no items
+    }
+
+    /// Single-pass O(N) album de-clustering with bounded lookahead.
+    /// Separates adjacent tracks from the same album without risking O(N^2)
+    /// degradation when a queue consists mostly of a single album.
+    private static func decluster(_ order: inout [UInt32], items: [QueueItem]) {
+        let count = order.count
+        guard count > 2 else { return }
+        let maxLookahead = 64
+        for i in 1 ..< count {
+            guard let prevAlbum = items[Int(order[i - 1])].albumID,
+                  items[Int(order[i])].albumID == prevAlbum else { continue }
+            let limit = min(count, i + 1 + maxLookahead)
+            for j in (i + 1) ..< limit where items[Int(order[j])].albumID != prevAlbum {
+                order.swapAt(i, j)
+                break
+            }
+        }
+    }
+
+    private static func gather(_ order: [UInt32], from items: [QueueItem]) -> [QueueItem] {
+        var result: [QueueItem] = []
+        result.reserveCapacity(order.count)
+        for idx in order {
+            result.append(items[Int(idx)])
+        }
+        return result
     }
 }

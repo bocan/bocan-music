@@ -163,6 +163,50 @@ struct ShuffleTests {
         // With a love bonus, should appear in first half significantly more than ~50%
         #expect(firstHalfCount > 50)
     }
+
+    @Test("SmartShuffle is deterministic for the same seed and timestamp")
+    func smartShuffleDeterministic() {
+        let shuffle = SmartShuffle()
+        let fixedNow: Int64 = 1_750_000_000
+        for count in [2, 256, 257, 2048, 2049] {
+            let items = self.makeItems(count: count)
+            let a = shuffle.shuffled(items, seed: 1337, now: fixedNow)
+            let b = shuffle.shuffled(items, seed: 1337, now: fixedNow)
+            #expect(a.map(\.id) == b.map(\.id), "non-deterministic at count=\(count)")
+            #expect(Set(a.map(\.id)) == Set(items.map(\.id)), "lost/duplicated items at count=\(count)")
+        }
+    }
+
+    @Test("SmartShuffle declusters adjacent tracks from the same album")
+    func smartShuffleAlbumDeclustering() {
+        // 400 tracks evenly split across 20 albums (20 tracks each).
+        let items = (1 ... 400).map { i in
+            QueueItem(
+                trackID: Int64(i),
+                bookmark: nil,
+                fileURL: "/tmp/track\(i).flac",
+                duration: 200,
+                sourceFormat: AudioSourceFormat(
+                    sampleRate: 44100,
+                    bitDepth: 16,
+                    channelCount: 2,
+                    isInterleaved: false,
+                    codec: "flac"
+                ),
+                albumID: Int64((i - 1) / 20)
+            )
+        }
+        let result = SmartShuffle().shuffled(items, seed: 99, now: 1_750_000_000)
+        #expect(result.count == 400)
+        var adjacentSameAlbum = 0
+        for i in 1 ..< result.count {
+            if let a = result[i - 1].albumID, a == result[i].albumID {
+                adjacentSameAlbum += 1
+            }
+        }
+        // Single-pass bounded lookahead eliminates virtually all same-album adjacency.
+        #expect(adjacentSameAlbum <= 2, "too many adjacent same-album tracks: \(adjacentSameAlbum)")
+    }
 }
 
 // MARK: - Xoshiro256StarStar Tests
