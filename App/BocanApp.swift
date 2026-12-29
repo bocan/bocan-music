@@ -637,6 +637,7 @@ struct AppGraph {
     let miniPlayerViewModel: MiniPlayerViewModel
     let windowMode: WindowModeController
     let dockTile: DockTileController
+    let discordRPC: DiscordRPCController
     let lyricsService: LyricsService
     let lyricsViewModel: LyricsViewModel
     let visualizerViewModel: VisualizerViewModel
@@ -1074,6 +1075,8 @@ extension BocanApp {
         let miniPlayerViewModel = MiniPlayerViewModel(nowPlaying: lvm.nowPlaying)
         let windowMode = WindowModeController()
         let dockTile = DockTileController()
+        let discordRPC = DiscordRPCController()
+        appDelegate.quitWork.add { await discordRPC.stop() }
 
         // The edit service routes "Embed in file" writes through the full edit
         // pipeline (scoping, atomic write, backup ring, mtime stamping) instead
@@ -1175,6 +1178,7 @@ extension BocanApp {
             miniPlayerViewModel: miniPlayerViewModel,
             windowMode: windowMode,
             dockTile: dockTile,
+            discordRPC: discordRPC,
             lyricsService: lsvc,
             lyricsViewModel: lyricsViewModel,
             visualizerViewModel: visualizerViewModel,

@@ -29356,6 +29356,363 @@
           }
         }
       }
+    },
+    "Application ID" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Application ID"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Áƥƥĺíçáţíóñ ÍĎ"
+          }
+        }
+      }
+    },
+    "Connects only to the local Discord desktop app on this Mac. No data is sent over the internet by Bòcan." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connects only to the local Discord desktop app on this Mac. No data is sent over the internet by Bòcan."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Çóññéçţš óñĺý ţó ţĥé ĺóçáĺ Ďíšçóŕđ đéšķţóƥ áƥƥ óñ ţĥíš Ḿáç. Ñó đáţá íš šéñţ óvéŕ ţĥé íñţéŕñéţ ƀý Ɓòçáñ."
+          }
+        }
+      }
+    },
+    "Discord" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Discord"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ďíšçóŕđ"
+          }
+        }
+      }
+    },
+    "Displays the current track in your Discord profile using the local Discord desktop app." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Displays the current track in your Discord profile using the local Discord desktop app."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ďíšƥĺáýš ţĥé çúŕŕéñţ ţŕáçķ íñ ýóúŕ Ďíšçóŕđ ƥŕóƒíĺé úšíñĝ ţĥé ĺóçáĺ Ďíšçóŕđ đéšķţóƥ áƥƥ."
+          }
+        }
+      }
+    },
+    "Include podcasts and radio" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Include podcasts and radio"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Íñçĺúđé ƥóđçášţš áñđ ŕáđíó"
+          }
+        }
+      }
+    },
+    "Keep status visible while paused" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep status visible while paused"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ķééƥ šţáţúš víšíƀĺé ŵĥíĺé ƥáúšéđ"
+          }
+        }
+      }
+    },
+    "No Discord Application ID is configured yet. Paste your numeric ID above to start sharing." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Discord Application ID is configured yet. Paste your numeric ID above to start sharing."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ñó Ďíšçóŕđ Áƥƥĺíçáţíóñ ÍĎ íš çóñƒíĝúŕéđ ýéţ. Ƥášţé ýóúŕ ñúḿéŕíç ÍĎ áƀóvé ţó šţáŕţ šĥáŕíñĝ."
+          }
+        }
+      }
+    },
+    "Numeric Discord Application ID. Leave blank to use the built-in ID when provided." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Numeric Discord Application ID. Leave blank to use the built-in ID when provided."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ñúḿéŕíç Ďíšçóŕđ Áƥƥĺíçáţíóñ ÍĎ. Ĺéávé ƀĺáñķ ţó úšé ţĥé ƀúíĺţ-íñ ÍĎ ŵĥéñ ƥŕóvíđéđ."
+          }
+        }
+      }
+    },
+    "Paste Discord Application ID" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paste Discord Application ID"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ƥášţé Ďíšçóŕđ Áƥƥĺíçáţíóñ ÍĎ"
+          }
+        }
+      }
+    },
+    "Share listening status with Discord" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Share listening status with Discord"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Šĥáŕé ĺíšţéñíñĝ šţáţúš ŵíţĥ Ďíšçóŕđ"
+          }
+        }
+      }
+    },
+    "Shares podcast episodes and live radio stations with Discord." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shares podcast episodes and live radio stations with Discord."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Šĥáŕéš ƥóđçášţ éƥíšóđéš áñđ ĺívé ŕáđíó šţáţíóñš ŵíţĥ Ďíšçóŕđ."
+          }
+        }
+      }
+    },
+    "Shows the track with a paused badge instead of clearing your Discord status." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the track with a paused badge instead of clearing your Discord status."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Šĥóŵš ţĥé ţŕáçķ ŵíţĥ á ƥáúšéđ ƀáđĝé íñšţéáđ óƒ çĺéáŕíñĝ ýóúŕ Ďíšçóŕđ šţáţúš."
+          }
+        }
+      }
+    },
+    "Using built-in ID (optional override)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Using built-in ID (optional override)"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Úšíñĝ ƀúíĺţ-íñ ÍĎ (óƥţíóñáĺ óvéŕŕíđé)"
+          }
+        }
+      }
+    },
+    "Connects to the local Discord desktop app on this Mac and looks up album cover URLs via MusicBrainz and iTunes Search." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connects to the local Discord desktop app on this Mac and looks up album cover URLs via MusicBrainz and iTunes Search."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Çóññéçţš ţó ţĥé ĺóçáĺ Ďíšçóŕđ đéšķţóƥ áƥƥ óñ ţĥíš Ḿáç áñđ ĺóóķš úƥ áĺƀúḿ çóvéŕ ÚŔĹš víá ḾúšíçƁŕáiñẑ áñđ íŢúñéš Šéáŕçĥ."
+          }
+        }
+      }
+    },
+    "Looks up album cover URLs via MusicBrainz Cover Art Archive, falling back to iTunes Search." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Looks up album cover URLs via MusicBrainz Cover Art Archive, falling back to iTunes Search."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ĺóóķš úƥ áĺƀúḿ çóvéŕ ÚŔĹš víá ḾúšíçƁŕáiñẑ Çóvéŕ Áŕţ Áŕçĥívé, fáĺĺíñĝ ƀáçķ ţó íŢúñéš Šéáŕçĥ."
+          }
+        }
+      }
+    },
+    "Show album art" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show album art"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Šĥóŵ áĺƀúḿ áŕţ"
+          }
+        }
+      }
+    },
+    "App Name" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App Name"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Áƥƥ Ñáḿé"
+          }
+        }
+      }
+    },
+    "Choose what appears after \"Listening to\" in your Discord status." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose what appears after \"Listening to\" in your Discord status."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Çĥóóšé ŵĥáţ áƥƥéáŕš áƒţéŕ \"Ĺíšţéñíñĝ ţó\" íñ ýóúŕ Ďíšçóŕđ šţáţúš."
+          }
+        }
+      }
+    },
+    "Listening to" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Listening to"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ĺíšţéñíñĝ ţó"
+          }
+        }
+      }
+    },
+    "Song" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Song"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Šóñĝ"
+          }
+        }
+      }
+    },
+    "Song & Artist" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Song & Artist"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Šóñĝ & Áŕţíšţ"
+          }
+        }
+      }
     }
   },
   "version" : "1.1"

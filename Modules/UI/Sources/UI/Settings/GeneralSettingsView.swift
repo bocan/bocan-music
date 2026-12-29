@@ -10,6 +10,12 @@ public struct GeneralSettingsView: View {
     @AppStorage("general.showAlbumArtInDock") private var showAlbumArtInDock = true
     @AppStorage("general.showPlaybackBadge") private var showPlaybackBadge = true
     @AppStorage("general.showDockProgress") private var showDockProgress = true
+    @AppStorage(DiscordRPCConfig.enabledKey) private var discordRPCEnabled = false
+    @AppStorage(DiscordRPCConfig.showWhenPausedKey) private var discordRPCShowWhenPaused = false
+    @AppStorage(DiscordRPCConfig.showPodcastsAndRadioKey) private var discordRPCShowPodcastsAndRadio = true
+    @AppStorage(DiscordRPCConfig.fetchArtworkKey) private var discordFetchArtwork = true
+    @AppStorage(DiscordRPCConfig.statusDisplayKey) private var discordStatusDisplay = DiscordStatusDisplayMode.song.rawValue
+    @AppStorage(DiscordRPCConfig.customClientIDKey) private var discordCustomClientID = ""
     @Environment(\.menuBarExtraEnabled) private var showMenuBarExtra
 
     public init() {}
@@ -57,6 +63,59 @@ public struct GeneralSettingsView: View {
                 Text(localized: "Notifications only appear when Bòcan is not in the foreground.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            Section(L10n.string("Discord")) {
+                Toggle(L10n.string("Share listening status with Discord"), isOn: self.$discordRPCEnabled)
+                    .accessibilityIdentifier(A11y.SettingsIDs.discordRPCEnabled)
+                    .help(L10n.string("Displays the current track in your Discord profile using the local Discord desktop app."))
+
+                if self.discordRPCEnabled {
+                    Toggle(L10n.string("Keep status visible while paused"), isOn: self.$discordRPCShowWhenPaused)
+                        .accessibilityIdentifier(A11y.SettingsIDs.discordRPCShowWhenPaused)
+                        .help(L10n.string("Shows the track with a paused badge instead of clearing your Discord status."))
+                    Toggle(L10n.string("Include podcasts and radio"), isOn: self.$discordRPCShowPodcastsAndRadio)
+                        .accessibilityIdentifier(A11y.SettingsIDs.discordRPCShowPodcastsAndRadio)
+                        .help(L10n.string("Shares podcast episodes and live radio stations with Discord."))
+                    Toggle(L10n.string("Show album art"), isOn: self.$discordFetchArtwork)
+                        .accessibilityIdentifier(A11y.SettingsIDs.discordRPCFetchArtwork)
+                        .help(L10n.string("Looks up album cover URLs via MusicBrainz Cover Art Archive, falling back to iTunes Search."))
+                    Picker(L10n.string("Listening to"), selection: self.$discordStatusDisplay) {
+                        Text(localized: "Song").tag(DiscordStatusDisplayMode.song.rawValue)
+                        Text(localized: "Artist").tag(DiscordStatusDisplayMode.artist.rawValue)
+                        Text(localized: "Album").tag(DiscordStatusDisplayMode.album.rawValue)
+                        Text(localized: "Song & Artist").tag(DiscordStatusDisplayMode.songAndArtist.rawValue)
+                        Text(localized: "App Name").tag(DiscordStatusDisplayMode.appName.rawValue)
+                    }
+                    .accessibilityIdentifier(A11y.SettingsIDs.discordRPCStatusDisplay)
+                    .help(L10n.string("Choose what appears after \"Listening to\" in your Discord status."))
+                    TextField(
+                        L10n.string("Application ID"),
+                        text: self.$discordCustomClientID,
+                        prompt: Text(
+                            DiscordRPCConfig.bundledClientID() != nil
+                                ? L10n.string("Using built-in ID (optional override)")
+                                : L10n.string("Paste Discord Application ID")
+                        )
+                    )
+                    .accessibilityIdentifier(A11y.SettingsIDs.discordRPCCustomClientID)
+                    .help(L10n.string("Numeric Discord Application ID. Leave blank to use the built-in ID when provided."))
+                }
+
+                if self.discordRPCEnabled,
+                   DiscordRPCConfig.resolveClientID(customOverride: self.discordCustomClientID) == nil {
+                    Text(localized: "No Discord Application ID is configured yet. Paste your numeric ID above to start sharing.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if self.discordRPCEnabled, self.discordFetchArtwork {
+                    Text(localized: "Connects to the local Discord desktop app on this Mac and looks up album cover URLs via MusicBrainz and iTunes Search.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(localized: "Connects only to the local Discord desktop app on this Mac. No data is sent over the internet by Bòcan.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)

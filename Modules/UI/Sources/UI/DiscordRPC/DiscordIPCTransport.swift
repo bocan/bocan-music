@@ -1,0 +1,366 @@
+import Darwin
+import Foundation
+
+// MARK: - DiscordIPCError
+
+public enum DiscordIPCError: Error, Sendable, Equatable {
+    case socketNotFound
+    case permissionDenied(Int32)
+    case connectFailed(Int32)
+    case handshakeFailed(String)
+    case ioFailed(Int32)
+    case disconnected
+    case invalidFrame
+}
+
+// MARK: - DiscordIPCTransport
+
+public protocol DiscordIPCTransport: Sendable {
+    func connect(clientID: String) async throws
+    func sendFrame(opcode: DiscordIPCOpcode, payload: Data) async throws
+    func readFrame() async throws -> (opcode: DiscordIPCOpcode, payload: Data)
+    func disconnect() async
+}
+
+// MARK: - UnixDiscordIPCTransport
+
+/// POSIX Unix domain socket transport for Discord's local IPC endpoint
+/// (`discord-ipc-0` through `discord-ipc-9`).
+///
+/// All descriptor operations run serially on a dedicated `DispatchQueue` so
+/// blocking syscalls never stall Swift's cooperative thread pool.
+public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Sendable {
+    private let queue = DispatchQueue(label: "io.cloudcauldron.bocan.discord-rpc")
+    private let socketPathsProvider: @Sendable () -> [String]
+    private var fd: Int32 = -1
+
+    public init(
+        socketPathsProvider: @escaping @Sendable () -> [String] = { UnixDiscordIPCTransport.candidateSocketPaths() }
+    ) {
+        self.socketPathsProvider = socketPathsProvider
+    }
+
+    deinit {
+        if self.fd >= 0 {
+            Darwin.close(self.fd)
+            self.fd = -1
+        }
+    }
+
+    /// Returns deduplicated candidate socket paths across Darwin's user temp dir,
+    /// common environment variables, and `/tmp`.
+    public static func candidateSocketPaths(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String] {
+        var directories: [String] = []
+        var seen: Set<String> = []
+
+        func addDir(_ raw: String?) {
+            guard let raw else { return }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let normalized = trimmed.hasSuffix("/") && trimmed.count > 1
+                ? String(trimmed.dropLast())
+                : trimmed
+            if seen.insert(normalized).inserted {
+                directories.append(normalized)
+            }
+        }
+
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        let len = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
+        if len > 0, let terminator = buffer.firstIndex(of: 0) {
+            let bytes = buffer[..<terminator].map { UInt8(bitPattern: $0) }
+            addDir(String(decoding: bytes, as: UTF8.self))
+        }
+
+        addDir(environment["TMPDIR"])
+        for discovered in Self.discoverDarwinUserTempDirectories() {
+            addDir(discovered)
+        }
+        addDir(environment["XDG_RUNTIME_DIR"])
+        addDir(environment["TMP"])
+        addDir(environment["TEMP"])
+        addDir("/tmp")
+
+        var paths: [String] = []
+        for dir in directories {
+            for index in 0 ..< 10 {
+                paths.append("\(dir)/discord-ipc-\(index)")
+            }
+        }
+        return paths
+    }
+
+    /// Scans `/private/var/folders/<bucket>/<hash>/T` for temp directories owned
+    /// by the current user. Inside an App Sandbox, `TMPDIR` and `confstr` point
+    /// inside the app container, whereas Discord creates its IPC socket in the
+    /// unsandboxed Darwin user temp directory.
+    static func discoverDarwinUserTempDirectories(
+        uid: uid_t = getuid(),
+        root: String = "/private/var/folders"
+    ) -> [String] {
+        let fm = FileManager.default
+        let buckets: [String]
+        do {
+            buckets = try fm.contentsOfDirectory(atPath: root).sorted()
+        } catch {
+            return []
+        }
+
+        var found: [String] = []
+        for bucket in buckets {
+            let bucketPath = "\(root)/\(bucket)"
+            let hashes: [String]
+            do {
+                hashes = try fm.contentsOfDirectory(atPath: bucketPath).sorted()
+            } catch {
+                continue
+            }
+            for hash in hashes {
+                let candidate = "\(bucketPath)/\(hash)/T"
+                var info = stat()
+                guard Darwin.lstat(candidate, &info) == 0,
+                      info.st_uid == uid,
+                      (info.st_mode & S_IFMT) == S_IFDIR else {
+                    continue
+                }
+                found.append(candidate)
+            }
+        }
+        return found
+    }
+
+    public func connect(clientID: String) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            self.queue.async {
+                do {
+                    try self.connectSync(clientID: clientID)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    public func sendFrame(opcode: DiscordIPCOpcode, payload: Data) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            self.queue.async {
+                do {
+                    try self.sendFrameSync(opcode: opcode, payload: payload)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    public func readFrame() async throws -> (opcode: DiscordIPCOpcode, payload: Data) {
+        try await withCheckedThrowingContinuation { continuation in
+            self.queue.async {
+                do {
+                    let frame = try self.readFrameSync()
+                    continuation.resume(returning: frame)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    public func disconnect() async {
+        await withCheckedContinuation { continuation in
+            self.queue.async {
+                self.closeSync()
+                continuation.resume()
+            }
+        }
+    }
+
+    // MARK: - Queue-confined POSIX helpers
+
+    private func connectSync(clientID: String) throws {
+        self.closeSync()
+        let candidates = self.socketPathsProvider()
+        var lastError: DiscordIPCError = .socketNotFound
+        var sawPermissionDenied: Int32?
+
+        for path in candidates {
+            var fileStat = stat()
+            if Darwin.lstat(path, &fileStat) != 0 {
+                let err = errno
+                if err == EPERM || err == EACCES {
+                    sawPermissionDenied = err
+                } else if err != ENOENT {
+                    lastError = .connectFailed(err)
+                }
+                continue
+            }
+            guard (fileStat.st_mode & S_IFMT) == S_IFSOCK else {
+                continue
+            }
+
+            let sock = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            guard sock >= 0 else {
+                lastError = .connectFailed(errno)
+                continue
+            }
+
+            var noSigPipe: Int32 = 1
+            setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+
+            var timeout = timeval(tv_sec: 2, tv_usec: 0)
+            setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+
+            guard let addr = Self.makeUnixAddress(path: path) else {
+                Darwin.close(sock)
+                continue
+            }
+
+            var mutableAddr = addr
+            let connectResult = withUnsafePointer(to: &mutableAddr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                    Darwin.connect(sock, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+
+            if connectResult == 0 {
+                self.fd = sock
+                do {
+                    try self.performHandshakeSync(clientID: clientID)
+                    return
+                } catch {
+                    self.closeSync()
+                    throw error
+                }
+            }
+
+            let err = errno
+            Darwin.close(sock)
+            if err == EPERM || err == EACCES {
+                sawPermissionDenied = err
+            } else if err != ENOENT, err != ECONNREFUSED {
+                lastError = .connectFailed(err)
+            }
+        }
+
+        if let perm = sawPermissionDenied {
+            throw DiscordIPCError.permissionDenied(perm)
+        }
+        throw lastError
+    }
+
+    private func performHandshakeSync(clientID: String) throws {
+        let handshake: [String: Any] = ["v": 1, "client_id": clientID]
+        let payload = try JSONSerialization.data(withJSONObject: handshake)
+        try self.sendFrameSync(opcode: .handshake, payload: payload)
+
+        for _ in 0 ..< 4 {
+            let (opcode, responseData) = try self.readFrameSync()
+            switch opcode {
+            case .ping:
+                try self.sendFrameSync(opcode: .pong, payload: responseData)
+
+            case .frame:
+                if let json = try JSONSerialization.jsonObject(with: responseData) as? [String: Any],
+                   let event = json["evt"] as? String,
+                   event == "ERROR" {
+                    let message = (json["data"] as? [String: Any])?["message"] as? String ?? "handshake rejected"
+                    throw DiscordIPCError.handshakeFailed(message)
+                }
+                return
+
+            case .close:
+                throw DiscordIPCError.handshakeFailed("connection closed during handshake")
+
+            case .handshake, .pong:
+                continue
+            }
+        }
+        throw DiscordIPCError.handshakeFailed("unexpected handshake response")
+    }
+
+    private func sendFrameSync(opcode: DiscordIPCOpcode, payload: Data) throws {
+        guard self.fd >= 0 else { throw DiscordIPCError.disconnected }
+        let frame = DiscordIPCFrame.encode(opcode: opcode, payload: payload)
+        try frame.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            var sent = 0
+            while sent < rawBuffer.count {
+                let result = Darwin.send(self.fd, base.advanced(by: sent), rawBuffer.count - sent, 0)
+                if result > 0 {
+                    sent += result
+                } else if result < 0, errno == EINTR {
+                    continue
+                } else {
+                    let err = errno
+                    self.closeSync()
+                    if result == 0 || err == EPIPE || err == ECONNRESET {
+                        throw DiscordIPCError.disconnected
+                    }
+                    throw DiscordIPCError.ioFailed(err)
+                }
+            }
+        }
+    }
+
+    private func readFrameSync() throws -> (opcode: DiscordIPCOpcode, payload: Data) {
+        let headerData = try self.readExactSync(count: DiscordIPCFrame.headerBytes)
+        guard let (opcode, length) = DiscordIPCFrame.decodeHeader(headerData) else {
+            self.closeSync()
+            throw DiscordIPCError.invalidFrame
+        }
+        let payload = length > 0 ? try self.readExactSync(count: length) : Data()
+        return (opcode, payload)
+    }
+
+    private func readExactSync(count: Int) throws -> Data {
+        guard self.fd >= 0 else { throw DiscordIPCError.disconnected }
+        var data = Data(count: count)
+        var received = 0
+        try data.withUnsafeMutableBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            while received < count {
+                let result = Darwin.recv(self.fd, base.advanced(by: received), count - received, 0)
+                if result > 0 {
+                    received += result
+                } else if result < 0, errno == EINTR {
+                    continue
+                } else {
+                    let err = errno
+                    if result == 0 || err == ECONNRESET {
+                        self.closeSync()
+                        throw DiscordIPCError.disconnected
+                    }
+                    throw DiscordIPCError.ioFailed(err)
+                }
+            }
+        }
+        return data
+    }
+
+    private func closeSync() {
+        if self.fd >= 0 {
+            Darwin.close(self.fd)
+            self.fd = -1
+        }
+    }
+
+    private static func makeUnixAddress(path: String) -> sockaddr_un? {
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
+        guard bytes.count < maxLen else { return nil }
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            for (index, byte) in bytes.enumerated() {
+                raw[index] = byte
+            }
+            raw[bytes.count] = 0
+        }
+        return addr
+    }
+}
