@@ -162,7 +162,7 @@ enum SpectralShelf {
             var mean = self.totalMean
             var segmentScale = 1.0 / Float(self.completedSegments)
             vDSP_vsmul(mean, 1, &segmentScale, &mean, 1, vDSP_Length(SpectralShelf.binCount))
-            let decibels = mean.map { 10 * log10(max($0, SpectralShelf.powerFloor)) }
+            let decibels = SpectralShelf.powerToDecibels(mean)
             let freqPerBin = self.sampleRate / Double(SpectralShelf.fftSize)
             return SpectralShelf.smoothed(decibels, radius: max(1, Int(SpectralShelf.smoothingHalfWidthHz / freqPerBin)))
         }
@@ -220,9 +220,22 @@ enum SpectralShelf {
         var segmentScale = 1.0 / Float(segmentSpectra.count)
         vDSP_vsmul(mean, 1, &segmentScale, &mean, 1, vDSP_Length(self.binCount))
 
-        let decibels = mean.map { 10 * log10(max($0, self.powerFloor)) }
+        let decibels = Self.powerToDecibels(mean)
         let freqPerBin = sampleRate / Double(self.fftSize)
         return self.smoothed(decibels, radius: max(1, Int(self.smoothingHalfWidthHz / freqPerBin)))
+    }
+
+    /// Vectorized power-to-dB conversion: `10 * log10(max(x, powerFloor))` via
+    /// Accelerate (`vDSP_vthr` + `vDSP_vdbcon`), avoiding scalar Swift `log10`.
+    private static func powerToDecibels(_ power: [Float]) -> [Float] {
+        var clamped = [Float](repeating: 0, count: power.count)
+        var floor = self.powerFloor
+        vDSP_vthr(power, 1, &floor, &clamped, 1, vDSP_Length(power.count))
+        var decibels = [Float](repeating: 0, count: power.count)
+        var ref: Float = 1.0
+        // flag = 0 => power (10 * log10(x / ref)).
+        vDSP_vdbcon(clamped, 1, &ref, &decibels, 1, vDSP_Length(power.count), 0)
+        return decibels
     }
 
     /// Mean power spectrum of one segment over consecutive non-overlapping

@@ -1,3 +1,4 @@
+import Accelerate
 // @preconcurrency: AVAudioPCMBuffer lacks Sendable; the analyzer owns each
 // buffer exclusively for the duration of a read loop.
 // Remove once AVFoundation adopts Sendable annotations (FB13119463).
@@ -185,15 +186,18 @@ public struct ProvenanceAnalyzer: Sendable {
                 if channels == 1 {
                     accum.appendMono(UnsafeBufferPointer(start: channelData[0], count: usable))
                 } else {
-                    let scale = 1.0 / Float(channels)
+                    var scale = 1.0 / Float(channels)
                     monoScratch.withUnsafeMutableBufferPointer { dst in
                         guard let dstPtr = dst.baseAddress else { return }
-                        for frame in 0 ..< usable {
-                            var sum: Float = 0
-                            for channel in 0 ..< channels {
-                                sum += channelData[channel][frame]
+                        let len = vDSP_Length(usable)
+                        if channels == 2 {
+                            // Single-pass fused add-and-scale: dst[i] = (L[i] + R[i]) * 0.5.
+                            vDSP_vasm(channelData[0], 1, channelData[1], 1, &scale, dstPtr, 1, len)
+                        } else {
+                            vDSP_vsmul(channelData[0], 1, &scale, dstPtr, 1, len)
+                            for channel in 1 ..< channels {
+                                vDSP_vsma(channelData[channel], 1, &scale, dstPtr, 1, dstPtr, 1, len)
                             }
-                            dstPtr[frame] = sum * scale
                         }
                         accum.appendMono(UnsafeBufferPointer(start: dstPtr, count: usable))
                     }
