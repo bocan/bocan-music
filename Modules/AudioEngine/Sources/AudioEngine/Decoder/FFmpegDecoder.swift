@@ -50,14 +50,38 @@ public actor FFmpegDecoder: Decoder {
         var streamIndex: Int32 = -1
         var packet: UnsafeMutablePointer<AVPacket>?
         var frame: UnsafeMutablePointer<AVFrame>?
+        /// Reusable planar float scratch buffers for `swr_convert`, eliminating
+        /// per-frame `channels` heap allocations (~1.5–2 MB/s churn during playback).
+        var swrPlanes: [UnsafeMutableRawPointer] = []
+        var swrPlaneCapacityFrames: Int = 0
 
         init() {
             self.packet = av_packet_alloc()
             self.frame = av_frame_alloc()
         }
 
+        func ensureSwrPlanes(channels: Int, frames: Int) -> [UnsafeMutableRawPointer] {
+            if self.swrPlanes.count != channels || frames > self.swrPlaneCapacityFrames {
+                for p in self.swrPlanes { p.deallocate() }
+                let cap = max(frames, 4096)
+                let byteCount = cap * MemoryLayout<Float>.size
+                self.swrPlanes = (0 ..< channels).map { _ in
+                    UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 16)
+                }
+                self.swrPlaneCapacityFrames = cap
+            }
+            return self.swrPlanes
+        }
+
+        func releaseSwrPlanes() {
+            for p in self.swrPlanes { p.deallocate() }
+            self.swrPlanes.removeAll(keepingCapacity: false)
+            self.swrPlaneCapacityFrames = 0
+        }
+
         deinit {
             // Order not significant: every free is NULL-safe, so this covers partial-alloc state.
+            self.releaseSwrPlanes()
             av_packet_free(&packet)
             av_frame_free(&frame)
             var swr = swrCtx
@@ -202,6 +226,8 @@ public actor FFmpegDecoder: Decoder {
 
     public func close() async {
         self.titleContinuation.finish()
+        self.residualBuffer.removeAll(keepingCapacity: false)
+        self.ctx.releaseSwrPlanes()
         self.log.debug("ffmpeg.decoder.closed", ["url": self.url.lastPathComponent])
     }
 }
@@ -420,16 +446,8 @@ extension FFmpegDecoder {
         guard nbSamples > 0 else { return [] }
         let channels = Int(self.outChannels)
         let outCount = nbSamples + 256
-        let byteCount = outCount * MemoryLayout<Float>.size
-        // One planar output buffer per channel the resampler emits (#522).
-        let planes = (0 ..< channels).map { _ in
-            UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 16)
-        }
-        defer {
-            for plane in planes {
-                plane.deallocate()
-            }
-        }
+        // Reuse persistent planar buffers on FFContext instead of malloc/free per frame.
+        let planes = self.ctx.ensureSwrPlanes(channels: channels, frames: outCount)
         var outPtrs: [UnsafeMutablePointer<UInt8>?] = planes.map { $0.assumingMemoryBound(to: UInt8.self) }
         let totalFrames: Int32 = outPtrs.withUnsafeMutableBufferPointer { ptr in
             let inData = unsafeBitCast(
@@ -442,14 +460,18 @@ extension FFmpegDecoder {
             throw AudioEngineError.decoderFailure(codec: "FFmpeg/swr", underlying: ffError(totalFrames))
         }
         let n = Int(totalFrames)
+        guard n > 0 else { return [] }
         let floats = planes.map { $0.assumingMemoryBound(to: Float.self) }
-        var result = [Float](repeating: 0, count: n * channels)
-        for i in 0 ..< n {
-            for c in 0 ..< channels {
-                result[i * channels + c] = floats[c][i]
+        return [Float](unsafeUninitializedCapacity: n * channels) { dst, initialized in
+            guard let base = dst.baseAddress else { initialized = 0; return }
+            for i in 0 ..< n {
+                let row = i * channels
+                for c in 0 ..< channels {
+                    base[row + c] = floats[c][i]
+                }
             }
+            initialized = n * channels
         }
-        return result
     }
 
     func copyInterleaved(
