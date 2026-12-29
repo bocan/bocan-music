@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import SQLite3
 
 // MARK: - LibraryCollectionShapeReport
 
@@ -106,27 +107,15 @@ public extension LibraryStatsRepository {
     /// Albums need at least this many tracks to join the album-length means.
     static let minimumAlbumTracksForLength = 4
 
-    /// Runs every collection-shape query in one read transaction.
+    /// Runs every collection-shape query in one read transaction using a
+    /// single `sqlite3_step` scan over `tracks` and one lightweight scan over
+    /// `albums`.
     func fetchCollectionShape() async throws -> LibraryCollectionShapeReport {
         // Mirrors the hygiene detector's plausibility bounds so both tabs
         // agree on what a junk year is.
         let maxYear = Calendar.current.component(.year, from: Date()) + 1
         return try await self.database.read { db in
-            let depth = try Self.artistDepth(db)
-            let extremes = try Self.trackExtremes(db)
-            return try LibraryCollectionShapeReport(
-                years: Self.yearHistogram(db, maxYear: maxYear),
-                undatedTrackCount: Self.undatedCount(db, maxYear: maxYear),
-                decades: Self.decadeShares(db, maxYear: maxYear),
-                artistCount: depth.artistCount,
-                singleTrackArtistCount: depth.singleTrackCount,
-                deepArtistCount: depth.deepCount,
-                deepestArtists: Self.deepestArtists(db),
-                longestTrack: extremes.longest,
-                shortestTrack: extremes.shortest,
-                longestAlbum: Self.longestAlbum(db),
-                albumLengthByDecade: Self.albumLengthByDecade(db, maxYear: maxYear)
-            )
+            try Self.computeCollectionShape(db, maxYear: maxYear)
         }
     }
 }
@@ -135,214 +124,368 @@ private extension LibraryStatsRepository {
     /// Same bound as the hygiene detector's `earliestPlausibleYear`.
     static let earliestYear = 1900
 
-    static func yearHistogram(_ db: GRDB.Database, maxYear: Int) throws -> [LibraryCollectionShapeReport.YearCount] {
-        let rows = try Row.fetchAll(
-            db,
-            sql: """
-            SELECT year, COUNT(*) AS cnt FROM tracks
-            WHERE disabled = 0 AND year >= ? AND year <= ?
-            GROUP BY year ORDER BY year
-            """,
-            arguments: [self.earliestYear, maxYear]
-        )
-        return rows.compactMap { row in
-            guard let year: Int = row["year"] else { return nil }
-            return LibraryCollectionShapeReport.YearCount(year: year, count: row["cnt"] ?? 0)
-        }
+    struct AlbumInfo {
+        let id: Int64
+        let albumArtistID: Int64?
+        let year: Int?
+        var trackCount: Int = 0
+        var totalSeconds: Double = 0
     }
 
-    static func undatedCount(_ db: GRDB.Database, maxYear: Int) throws -> Int {
-        try Int.fetchOne(
-            db,
-            sql: """
-            SELECT COUNT(*) FROM tracks
-            WHERE disabled = 0 AND (year IS NULL OR year < ? OR year > ?)
-            """,
-            arguments: [self.earliestYear, maxYear]
-        ) ?? 0
+    struct DecadeAccumulator {
+        var trackCount: Int = 0
+        var ownedSeconds: Double = 0
+        var playedSeconds: Double = 0
     }
 
-    static func decadeShares(_ db: GRDB.Database, maxYear: Int) throws -> [LibraryCollectionShapeReport.DecadeShare] {
-        let rows = try Row.fetchAll(
-            db,
-            sql: """
-            SELECT (year / 10) * 10 AS decade,
-                   COUNT(*) AS cnt,
-                   COALESCE(SUM(duration), 0) AS owned,
-                   COALESCE(SUM(play_duration_total), 0) AS played
-            FROM tracks
-            WHERE disabled = 0 AND year >= ? AND year <= ?
-            GROUP BY decade ORDER BY decade
-            """,
-            arguments: [self.earliestYear, maxYear]
-        )
-        return rows.compactMap { row in
-            guard let decade: Int = row["decade"] else { return nil }
-            return LibraryCollectionShapeReport.DecadeShare(
-                decade: decade,
-                trackCount: row["cnt"] ?? 0,
-                ownedSeconds: row["owned"] ?? 0,
-                playedSeconds: row["played"] ?? 0
-            )
-        }
+    struct AlbumDecadeAccumulator {
+        var sumSeconds: Double = 0
+        var albumCount: Int = 0
     }
 
-    struct ArtistDepthCounts {
-        let artistCount: Int
-        let singleTrackCount: Int
-        let deepCount: Int
-    }
-
-    static func artistDepth(_ db: GRDB.Database) throws -> ArtistDepthCounts {
-        let artistCount = try Int.fetchOne(db, sql: """
-            SELECT COUNT(DISTINCT artist_id) FROM tracks
-            WHERE disabled = 0 AND artist_id IS NOT NULL
-        """) ?? 0
-        let singleTrackCount = try Int.fetchOne(db, sql: """
-            SELECT COUNT(*) FROM (
-                SELECT artist_id FROM tracks
-                WHERE disabled = 0 AND artist_id IS NOT NULL
-                GROUP BY artist_id HAVING COUNT(*) = 1
-            )
-        """) ?? 0
-        let deepCount = try Int.fetchOne(
-            db,
-            sql: """
-            SELECT COUNT(*) FROM (
-                SELECT albums.album_artist_id FROM albums
-                WHERE albums.album_artist_id IS NOT NULL
-                  AND EXISTS (
-                    SELECT 1 FROM tracks
-                    WHERE tracks.album_id = albums.id AND tracks.disabled = 0
-                  )
-                GROUP BY albums.album_artist_id
-                HAVING COUNT(*) >= ?
-            )
-            """,
-            arguments: [Self.deepArtistAlbumThreshold]
-        ) ?? 0
-        return ArtistDepthCounts(
-            artistCount: artistCount,
-            singleTrackCount: singleTrackCount,
-            deepCount: deepCount
-        )
-    }
-
-    static func deepestArtists(_ db: GRDB.Database) throws -> [LibraryCollectionShapeReport.DeepArtist] {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT artists.id AS id, artists.name AS name, COUNT(*) AS album_count
-            FROM albums
-            JOIN artists ON artists.id = albums.album_artist_id
-            WHERE EXISTS (
-                SELECT 1 FROM tracks
-                WHERE tracks.album_id = albums.id AND tracks.disabled = 0
-            )
-            GROUP BY albums.album_artist_id
-            ORDER BY album_count DESC, artists.name ASC
-            LIMIT 5
-        """)
-        return rows.compactMap { row in
-            guard let id: Int64 = row["id"] else { return nil }
-            return LibraryCollectionShapeReport.DeepArtist(
-                id: id,
-                name: row["name"] ?? "",
-                albumCount: row["album_count"] ?? 0
-            )
-        }
-    }
-
-    static func trackExtremes(
-        _ db: GRDB.Database
-    ) throws -> (longest: LibraryCollectionShapeReport.ExtremeTrack?, shortest: LibraryCollectionShapeReport.ExtremeTrack?) {
-        try (
-            longest: self.extremeTrack(db, order: "DESC"),
-            shortest: self.extremeTrack(db, order: "ASC")
-        )
-    }
-
-    /// `order` is a trusted literal from this file, never user input.
-    static func extremeTrack(_ db: GRDB.Database, order: String) throws -> LibraryCollectionShapeReport.ExtremeTrack? {
-        let row = try Row.fetchOne(db, sql: """
-            SELECT tracks.id AS id,
-                   tracks.title AS title,
-                   tracks.album_id AS album_id,
-                   albums.title AS album_title,
-                   tracks.duration AS duration
-            FROM tracks
-            LEFT JOIN albums ON albums.id = tracks.album_id
-            WHERE tracks.disabled = 0 AND tracks.duration > 0
-            ORDER BY tracks.duration \(order)
-            LIMIT 1
-        """)
-        guard let row, let id: Int64 = row["id"] else { return nil }
-        return LibraryCollectionShapeReport.ExtremeTrack(
-            id: id,
-            trackTitle: row["title"] ?? "",
-            albumID: row["album_id"],
-            albumTitle: row["album_title"],
-            duration: row["duration"] ?? 0
-        )
-    }
-
-    static func longestAlbum(_ db: GRDB.Database) throws -> LibraryCollectionShapeReport.ExtremeAlbum? {
-        let row = try Row.fetchOne(db, sql: """
-            SELECT albums.id AS id,
-                   albums.title AS title,
-                   artists.name AS artist_name,
-                   SUM(tracks.duration) AS total,
-                   COUNT(*) AS cnt
-            FROM tracks
-            JOIN albums ON albums.id = tracks.album_id
-            LEFT JOIN artists ON artists.id = albums.album_artist_id
-            WHERE tracks.disabled = 0
-            GROUP BY tracks.album_id
-            ORDER BY total DESC
-            LIMIT 1
-        """)
-        guard let row, let id: Int64 = row["id"] else { return nil }
-        return LibraryCollectionShapeReport.ExtremeAlbum(
-            id: id,
-            albumTitle: row["title"] ?? "",
-            albumArtistName: row["artist_name"],
-            totalSeconds: row["total"] ?? 0,
-            trackCount: row["cnt"] ?? 0
-        )
-    }
-
-    static func albumLengthByDecade(
+    // swiftlint:disable function_body_length
+    static func computeCollectionShape(
         _ db: GRDB.Database,
         maxYear: Int
-    ) throws -> [LibraryCollectionShapeReport.DecadeAlbumLength] {
-        let rows = try Row.fetchAll(
+    ) throws -> LibraryCollectionShapeReport {
+        let minYear = Self.earliestYear
+        let yearSpan = max(0, maxYear - minYear + 1)
+        let firstDecade = (minYear / 10) * 10
+        let lastDecade = (maxYear / 10) * 10
+        let decadeSpan = max(0, (lastDecade - firstDecade) / 10 + 1)
+
+        // 1. Load albums (compact metadata).
+        let maxAlbumHint = try Self.maxRowID(db, table: "albums")
+        let denseAlbumLimit = min(max(maxAlbumHint + 1, 64), 500_001)
+        var albumIndexByDenseID = Array(repeating: -1, count: denseAlbumLimit)
+        var albumIndexOverflow: [Int64: Int] = [:]
+        var albums: [AlbumInfo] = []
+        albums.reserveCapacity(maxAlbumHint)
+
+        try Self.forEachRow(
+            db,
+            sql: "SELECT id, album_artist_id, year FROM albums"
+        ) { stmt in
+            let id = sqlite3_column_int64(stmt, 0)
+            let artistID = Self.columnOptionalInt64(stmt, 1)
+            let year = Self.columnOptionalInt(stmt, 2)
+            let idx = albums.count
+            albums.append(AlbumInfo(id: id, albumArtistID: artistID, year: year))
+            if id >= 0, id < Int64(denseAlbumLimit) {
+                albumIndexByDenseID[Int(id)] = idx
+            } else {
+                albumIndexOverflow[id] = idx
+            }
+        }
+
+        // 2. Single pass over enabled tracks.
+        let maxArtistHint = try Self.maxRowID(db, table: "artists")
+        let denseArtistLimit = min(max(maxArtistHint + 1, 64), 500_001)
+        var artistCountsDense = Array(repeating: 0, count: denseArtistLimit)
+        var artistCountsOverflow: [Int64: Int] = [:]
+
+        var yearCounts = Array(repeating: 0, count: yearSpan)
+        var decadeAccum = Array(repeating: DecadeAccumulator(), count: decadeSpan)
+        var undatedCount = 0
+
+        var longestID: Int64 = -1
+        var longestDuration = -Double.infinity
+        var shortestID: Int64 = -1
+        var shortestDuration = Double.infinity
+
+        try Self.forEachRow(
+            db,
+            sql: "SELECT id, year, duration, play_duration_total, artist_id, album_id FROM tracks WHERE disabled = 0"
+        ) { stmt in
+            let trackID = sqlite3_column_int64(stmt, 0)
+            let duration = sqlite3_column_type(stmt, 2) != SQLITE_NULL ? sqlite3_column_double(stmt, 2) : 0.0
+            let played = sqlite3_column_type(stmt, 3) != SQLITE_NULL ? sqlite3_column_double(stmt, 3) : 0.0
+
+            if sqlite3_column_type(stmt, 1) != SQLITE_NULL {
+                let year = Int(sqlite3_column_int64(stmt, 1))
+                if year >= minYear, year <= maxYear {
+                    yearCounts[year - minYear] &+= 1
+                    let dIdx = ((year / 10) * 10 - firstDecade) / 10
+                    decadeAccum[dIdx].trackCount &+= 1
+                    decadeAccum[dIdx].ownedSeconds += duration
+                    decadeAccum[dIdx].playedSeconds += played
+                } else {
+                    undatedCount &+= 1
+                }
+            } else {
+                undatedCount &+= 1
+            }
+
+            if sqlite3_column_type(stmt, 4) != SQLITE_NULL {
+                let artistID = sqlite3_column_int64(stmt, 4)
+                if artistID >= 0, artistID < Int64(denseArtistLimit) {
+                    artistCountsDense[Int(artistID)] &+= 1
+                } else {
+                    artistCountsOverflow[artistID, default: 0] &+= 1
+                }
+            }
+
+            if sqlite3_column_type(stmt, 5) != SQLITE_NULL {
+                let albumID = sqlite3_column_int64(stmt, 5)
+                let aIdx: Int
+                if albumID >= 0, albumID < Int64(denseAlbumLimit) {
+                    aIdx = albumIndexByDenseID[Int(albumID)]
+                } else {
+                    aIdx = albumIndexOverflow[albumID] ?? -1
+                }
+                if aIdx >= 0 {
+                    albums[aIdx].trackCount &+= 1
+                    albums[aIdx].totalSeconds += duration
+                }
+            }
+
+            if duration > 0 {
+                if duration > longestDuration {
+                    longestDuration = duration
+                    longestID = trackID
+                }
+                if duration < shortestDuration {
+                    shortestDuration = duration
+                    shortestID = trackID
+                }
+            }
+        }
+
+        // 3. Finalize year histogram and decade shares.
+        var years: [LibraryCollectionShapeReport.YearCount] = []
+        years.reserveCapacity(min(yearSpan, 128))
+        for offset in 0 ..< yearSpan where yearCounts[offset] > 0 {
+            years.append(.init(year: minYear + offset, count: yearCounts[offset]))
+        }
+
+        var decades: [LibraryCollectionShapeReport.DecadeShare] = []
+        decades.reserveCapacity(decadeSpan)
+        for offset in 0 ..< decadeSpan where decadeAccum[offset].trackCount > 0 {
+            let acc = decadeAccum[offset]
+            decades.append(.init(
+                decade: firstDecade + offset * 10,
+                trackCount: acc.trackCount,
+                ownedSeconds: acc.ownedSeconds,
+                playedSeconds: acc.playedSeconds
+            ))
+        }
+
+        // 4. Finalize track-artist depth.
+        var artistCount = 0
+        var singleTrackArtistCount = 0
+        for count in artistCountsDense where count > 0 {
+            artistCount &+= 1
+            if count == 1 { singleTrackArtistCount &+= 1 }
+        }
+        for count in artistCountsOverflow.values where count > 0 {
+            artistCount &+= 1
+            if count == 1 { singleTrackArtistCount &+= 1 }
+        }
+
+        // 5. Roll up album-level metrics: deep artists, longest album, decade averages.
+        var albumArtistAlbumCountsDense = Array(repeating: 0, count: denseArtistLimit)
+        var albumArtistAlbumCountsOverflow: [Int64: Int] = [:]
+        var albumDecades = Array(repeating: AlbumDecadeAccumulator(), count: decadeSpan)
+        var longestAlbumID: Int64 = -1
+        var longestAlbumSeconds = -Double.infinity
+        var longestAlbumTrackCount = 0
+
+        for album in albums where album.trackCount > 0 {
+            if let aaID = album.albumArtistID {
+                if aaID >= 0, aaID < Int64(denseArtistLimit) {
+                    albumArtistAlbumCountsDense[Int(aaID)] &+= 1
+                } else {
+                    albumArtistAlbumCountsOverflow[aaID, default: 0] &+= 1
+                }
+            }
+            if album.totalSeconds > longestAlbumSeconds {
+                longestAlbumSeconds = album.totalSeconds
+                longestAlbumID = album.id
+                longestAlbumTrackCount = album.trackCount
+            }
+            if album.trackCount >= Self.minimumAlbumTracksForLength,
+               let year = album.year, year >= minYear, year <= maxYear
+            {
+                let dIdx = ((year / 10) * 10 - firstDecade) / 10
+                albumDecades[dIdx].sumSeconds += album.totalSeconds
+                albumDecades[dIdx].albumCount &+= 1
+            }
+        }
+
+        var deepArtistCount = 0
+        var artistAlbumCandidates: [(id: Int64, count: Int)] = []
+        for idx in 0 ..< denseArtistLimit {
+            let cnt = albumArtistAlbumCountsDense[idx]
+            if cnt > 0 {
+                if cnt >= Self.deepArtistAlbumThreshold { deepArtistCount &+= 1 }
+                artistAlbumCandidates.append((id: Int64(idx), count: cnt))
+            }
+        }
+        for (id, cnt) in albumArtistAlbumCountsOverflow where cnt > 0 {
+            if cnt >= Self.deepArtistAlbumThreshold { deepArtistCount &+= 1 }
+            artistAlbumCandidates.append((id: id, count: cnt))
+        }
+
+        // Only fetch artist names for top candidates (anything tied with or above the 5th highest count).
+        let deepestArtists: [LibraryCollectionShapeReport.DeepArtist]
+        if artistAlbumCandidates.isEmpty {
+            deepestArtists = []
+        } else {
+            let threshold: Int
+            if artistAlbumCandidates.count <= 5 {
+                threshold = 1
+            } else {
+                var topCounts = artistAlbumCandidates.map(\.count)
+                topCounts.sort(by: >)
+                threshold = topCounts[4]
+            }
+            let finalists = artistAlbumCandidates.filter { $0.count >= threshold }
+            let artistNames = try Self.fetchArtistNames(db, ids: finalists.map(\.id))
+            var resolved: [LibraryCollectionShapeReport.DeepArtist] = []
+            resolved.reserveCapacity(finalists.count)
+            for item in finalists {
+                if let name = artistNames[item.id] {
+                    resolved.append(.init(id: item.id, name: name, albumCount: item.count))
+                }
+            }
+            resolved.sort {
+                if $0.albumCount != $1.albumCount { return $0.albumCount > $1.albumCount }
+                return Self.binaryPrecedes($0.name, $1.name)
+            }
+            // If an album_artist_id had no matching row in `artists`, fall back to full load.
+            if resolved.count < min(5, artistAlbumCandidates.count) {
+                deepestArtists = try Self.deepestArtistsFallback(db, candidates: artistAlbumCandidates)
+            } else {
+                deepestArtists = Array(resolved.prefix(5))
+            }
+        }
+
+        var albumLengthByDecade: [LibraryCollectionShapeReport.DecadeAlbumLength] = []
+        albumLengthByDecade.reserveCapacity(decadeSpan)
+        for offset in 0 ..< decadeSpan where albumDecades[offset].albumCount > 0 {
+            let acc = albumDecades[offset]
+            albumLengthByDecade.append(.init(
+                decade: firstDecade + offset * 10,
+                averageSeconds: acc.sumSeconds / Double(acc.albumCount),
+                albumCount: acc.albumCount
+            ))
+        }
+
+        // 6. Primary-key lookups for at most 3 outlier rows.
+        let longestTrack = longestID >= 0 ? try Self.fetchExtremeTrack(db, id: longestID) : nil
+        let shortestTrack = shortestID >= 0 ? try Self.fetchExtremeTrack(db, id: shortestID) : nil
+        let longestAlbum = longestAlbumID >= 0
+            ? try Self.fetchExtremeAlbum(db, id: longestAlbumID, totalSeconds: longestAlbumSeconds, trackCount: longestAlbumTrackCount)
+            : nil
+
+        return LibraryCollectionShapeReport(
+            years: years,
+            undatedTrackCount: undatedCount,
+            decades: decades,
+            artistCount: artistCount,
+            singleTrackArtistCount: singleTrackArtistCount,
+            deepArtistCount: deepArtistCount,
+            deepestArtists: deepestArtists,
+            longestTrack: longestTrack,
+            shortestTrack: shortestTrack,
+            longestAlbum: longestAlbum,
+            albumLengthByDecade: albumLengthByDecade
+        )
+    }
+
+    // swiftlint:enable function_body_length
+
+    static func fetchArtistNames(_ db: GRDB.Database, ids: [Int64]) throws -> [Int64: String] {
+        guard !ids.isEmpty else { return [:] }
+        let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        var map: [Int64: String] = [:]
+        map.reserveCapacity(ids.count)
+        try Self.forEachRow(
+            db,
+            sql: "SELECT id, name FROM artists WHERE id IN (\(placeholders))",
+            bind: { stmt in
+                for (i, id) in ids.enumerated() {
+                    sqlite3_bind_int64(stmt, Int32(i + 1), id)
+                }
+            }
+        ) { stmt in
+            map[sqlite3_column_int64(stmt, 0)] = Self.columnString(stmt, 1)
+        }
+        return map
+    }
+
+    static func deepestArtistsFallback(
+        _ db: GRDB.Database,
+        candidates: [(id: Int64, count: Int)]
+    ) throws -> [LibraryCollectionShapeReport.DeepArtist] {
+        var names: [Int64: String] = [:]
+        try Self.forEachRow(db, sql: "SELECT id, name FROM artists") { stmt in
+            names[sqlite3_column_int64(stmt, 0)] = Self.columnString(stmt, 1)
+        }
+        var resolved: [LibraryCollectionShapeReport.DeepArtist] = []
+        for item in candidates {
+            if let name = names[item.id] {
+                resolved.append(.init(id: item.id, name: name, albumCount: item.count))
+            }
+        }
+        resolved.sort {
+            if $0.albumCount != $1.albumCount { return $0.albumCount > $1.albumCount }
+            return Self.binaryPrecedes($0.name, $1.name)
+        }
+        return Array(resolved.prefix(5))
+    }
+
+    static func fetchExtremeTrack(
+        _ db: GRDB.Database,
+        id: Int64
+    ) throws -> LibraryCollectionShapeReport.ExtremeTrack? {
+        var result: LibraryCollectionShapeReport.ExtremeTrack?
+        try Self.forEachRow(
             db,
             sql: """
-            SELECT (albums.year / 10) * 10 AS decade,
-                   AVG(album_totals.total) AS avg_seconds,
-                   COUNT(*) AS album_count
-            FROM (
-                SELECT album_id, SUM(duration) AS total
-                FROM tracks
-                WHERE disabled = 0 AND album_id IS NOT NULL
-                GROUP BY album_id
-                HAVING COUNT(*) >= ?
-            ) AS album_totals
-            JOIN albums ON albums.id = album_totals.album_id
-            WHERE albums.year >= ? AND albums.year <= ?
-            GROUP BY decade ORDER BY decade
+            SELECT tracks.id, tracks.title, tracks.album_id, albums.title, tracks.duration
+            FROM tracks
+            LEFT JOIN albums ON albums.id = tracks.album_id
+            WHERE tracks.id = ?
             """,
-            arguments: [
-                Self.minimumAlbumTracksForLength,
-                self.earliestYear,
-                maxYear,
-            ]
-        )
-        return rows.compactMap { row in
-            guard let decade: Int = row["decade"] else { return nil }
-            return LibraryCollectionShapeReport.DecadeAlbumLength(
-                decade: decade,
-                averageSeconds: row["avg_seconds"] ?? 0,
-                albumCount: row["album_count"] ?? 0
+            bind: { stmt in sqlite3_bind_int64(stmt, 1, id) }
+        ) { stmt in
+            result = LibraryCollectionShapeReport.ExtremeTrack(
+                id: sqlite3_column_int64(stmt, 0),
+                trackTitle: Self.columnString(stmt, 1),
+                albumID: Self.columnOptionalInt64(stmt, 2),
+                albumTitle: Self.columnOptionalString(stmt, 3),
+                duration: sqlite3_column_double(stmt, 4)
             )
         }
+        return result
+    }
+
+    static func fetchExtremeAlbum(
+        _ db: GRDB.Database,
+        id: Int64,
+        totalSeconds: Double,
+        trackCount: Int
+    ) throws -> LibraryCollectionShapeReport.ExtremeAlbum? {
+        var result: LibraryCollectionShapeReport.ExtremeAlbum?
+        try Self.forEachRow(
+            db,
+            sql: """
+            SELECT albums.id, albums.title, artists.name
+            FROM albums
+            LEFT JOIN artists ON artists.id = albums.album_artist_id
+            WHERE albums.id = ?
+            """,
+            bind: { stmt in sqlite3_bind_int64(stmt, 1, id) }
+        ) { stmt in
+            result = LibraryCollectionShapeReport.ExtremeAlbum(
+                id: sqlite3_column_int64(stmt, 0),
+                albumTitle: Self.columnString(stmt, 1),
+                albumArtistName: Self.columnOptionalString(stmt, 2),
+                totalSeconds: totalSeconds,
+                trackCount: trackCount
+            )
+        }
+        return result
     }
 }
