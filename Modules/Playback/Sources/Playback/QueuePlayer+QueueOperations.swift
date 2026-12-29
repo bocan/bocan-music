@@ -44,28 +44,12 @@ public extension QueuePlayer {
         self.activeReplaceCount += 1
         defer { activeReplaceCount -= 1 }
         await self.gaplessScheduler.reset()
-        let ordered: [QueueItem]
+        let clampedIndex = items.indices.contains(index) ? index : 0
+        await self.queue.replace(with: items, startAt: clampedIndex)
         if shuffle {
-            let seed = UInt64.random(in: .min ... .max)
-            let clampedIndex = items.indices.contains(index) ? index : 0
-            // Pin the chosen track at position 0 so double-clicking a track in shuffle
-            // mode plays that track first, then shuffles the rest behind it.
-            // This matches the behaviour of iTunes / Music / Spotify.
-            // The explicitly chosen track is always kept even if it is marked
-            // excludedFromShuffle — exclusion means "don't surface randomly", not
-            // "never play".  All other excluded tracks are removed from the pool.
-            let chosen = items[clampedIndex]
-            let rest = items
-                .enumerated()
-                .filter { $0.offset != clampedIndex && !$0.element.excludedFromShuffle }
-                .map(\.element)
-            let shuffledRest = FisherYatesShuffle().shuffled(rest, seed: seed)
-            ordered = [chosen] + shuffledRest
-        } else {
-            ordered = items
-        }
-        await self.queue.replace(with: ordered, startAt: shuffle ? 0 : index)
-        if shuffle {
+            // Single shuffle in place: pins `items[clampedIndex]` at index 0,
+            // excludes `excludedFromShuffle`, and preserves original `sourceOrder`
+            // (eliminating the previous double-shuffle and ~54 MB transient spike).
             await self.queue.setShuffle(true)
         }
         try await self.loadCurrentItem()

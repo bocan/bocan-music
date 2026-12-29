@@ -1,4 +1,6 @@
 import AppKit
+import ImageIO
+import UniformTypeIdentifiers
 import Foundation
 import MediaPlayer
 import Observability
@@ -165,15 +167,41 @@ public final class NowPlayingCentre {
         guard let path else { return }
 
         Task { [weak self] in
-            // Keep file I/O and image inspection off the main thread. Only
-            // Sendable value types cross back to the main actor.
+            // Keep file I/O and downsampling off the main thread. Downsampling
+            // once to <=512px JPEG/PNG keeps MPNowPlayingInfoCenter artwork to
+            // ~60–150 KB instead of retaining multi-MB covers and decoding 36 MB
+            // full-res RGBA bitmaps on every MediaPlayer query.
             let payload = await Task.detached(priority: .utility) { () -> ArtworkPayload? in
-                guard let data = FileManager.default.contents(atPath: path),
-                      !data.isEmpty,
-                      let image = NSImage(data: data) else {
+                let url = URL(fileURLWithPath: path) as CFURL
+                guard let source = CGImageSourceCreateWithURL(
+                    url, [kCGImageSourceShouldCache: false] as CFDictionary
+                ) else {
                     return nil
                 }
-                return ArtworkPayload(data: data, boundsSize: image.size)
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 512,
+                ]
+                guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                    return nil
+                }
+                let outData = NSMutableData()
+                guard let dest = CGImageDestinationCreateWithData(
+                    outData,
+                    UTType.jpeg.identifier as CFString,
+                    1,
+                    nil
+                ) else {
+                    return nil
+                }
+                CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+                guard CGImageDestinationFinalize(dest) else { return nil }
+                return ArtworkPayload(
+                    data: outData as Data,
+                    boundsSize: CGSize(width: cg.width, height: cg.height)
+                )
             }.value
 
             guard let self else { return }

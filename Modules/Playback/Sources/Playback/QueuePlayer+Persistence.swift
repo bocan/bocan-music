@@ -9,17 +9,29 @@ extension QueuePlayer {
     // MARK: Queue change subscription (for persistence)
 
     func subscribeToQueueChanges(stream: AsyncStream<QueueChange>) async {
-        for await _ in stream {
-            let items = await queue.items
-            let currentIndex = await queue.currentIndex
-            let repeatMode = await queue.repeatMode
-            let shuffleState = await queue.shuffleState
-            await self.persistence.scheduleSave(
-                items: items,
-                currentIndex: currentIndex,
-                repeatMode: repeatMode,
-                shuffleState: shuffleState
-            )
+        for await change in stream {
+            switch change {
+            case .currentChanged, .repeatChanged, .stopAfterCurrentChanged:
+                let currentIndex = await queue.currentIndex
+                let repeatMode = await queue.repeatMode
+                let shuffleState = await queue.shuffleState
+                await self.persistence.scheduleCursorSave(
+                    currentIndex: currentIndex,
+                    repeatMode: repeatMode,
+                    shuffleState: shuffleState
+                )
+            default:
+                let items = await queue.items
+                let currentIndex = await queue.currentIndex
+                let repeatMode = await queue.repeatMode
+                let shuffleState = await queue.shuffleState
+                await self.persistence.scheduleSave(
+                    items: items,
+                    currentIndex: currentIndex,
+                    repeatMode: repeatMode,
+                    shuffleState: shuffleState
+                )
+            }
         }
     }
 
