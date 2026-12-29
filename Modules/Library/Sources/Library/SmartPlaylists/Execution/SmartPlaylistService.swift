@@ -201,14 +201,19 @@ public actor SmartPlaylistService {
         )
         let snappedAt = Self.now()
         let count = try await self.database.write { db -> Int in
-            let tracks = try Track.fetchAll(db, sql: compiled.selectSQL, arguments: compiled.arguments)
+            // Project only track IDs instead of hydrating 61-column Track structs
+            // (8 B/row vs ~3,500 B/row = ~437× less memory for snapshot playlists).
+            let trackIDs = try Int64.fetchAll(
+                db,
+                sql: "SELECT id FROM (\(compiled.selectSQL))",
+                arguments: compiled.arguments
+            )
             try db.execute(
                 sql: "DELETE FROM playlist_tracks WHERE playlist_id = ?",
                 arguments: [playlistID]
             )
-            let positions = PositionArranger.repackedPositions(count: tracks.count)
-            for (track, position) in zip(tracks, positions) {
-                guard let tid = track.id else { continue }
+            let positions = PositionArranger.repackedPositions(count: trackIDs.count)
+            for (tid, position) in zip(trackIDs, positions) {
                 try db.execute(
                     sql: """
                     INSERT INTO playlist_tracks (playlist_id, track_id, position)
@@ -221,7 +226,7 @@ public actor SmartPlaylistService {
                 sql: "UPDATE playlists SET smart_last_snapshot_at = ?, updated_at = ? WHERE id = ?",
                 arguments: [snappedAt, snappedAt, playlistID]
             )
-            return tracks.count
+            return trackIDs.count
         }
         self.log.debug("smartPlaylist.snapshot", ["id": playlistID, "count": count])
         return count

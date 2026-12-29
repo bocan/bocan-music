@@ -56,28 +56,36 @@ public struct ListeningHistoryImporter: Sendable {
     public func importExport(at url: URL) async throws -> Summary {
         let start = Date()
         self.log.info("listens.import.start", ["file": url.lastPathComponent])
-        let text: String
-        do {
-            text = try String(contentsOf: url, encoding: .utf8)
-        } catch {
-            throw LibraryError.listenExportUnreadable(reason: String(reflecting: error))
-        }
-        let parsed = try LastFMExportParser.parse(text)
-
+        // Scope the raw CSV text and parsed listen array so their 50–120 MB
+        // buffers are freed BEFORE `repository.rematch()` builds its LibraryKeys.
+        let parsedCount: Int
+        let malformedRows: Int
         var inserted = 0
-        var cursor = 0
-        while cursor < parsed.listens.count {
-            try Task.checkCancellation()
-            let upper = min(cursor + Self.batchSize, parsed.listens.count)
-            inserted += try await self.repository.insert(Array(parsed.listens[cursor ..< upper]))
-            cursor = upper
+        do {
+            let text: String
+            do {
+                text = try String(contentsOf: url, encoding: .utf8)
+            } catch {
+                throw LibraryError.listenExportUnreadable(reason: String(reflecting: error))
+            }
+            let parsed = try LastFMExportParser.parse(text)
+            parsedCount = parsed.listens.count
+            malformedRows = parsed.malformedRows
+
+            var cursor = 0
+            while cursor < parsed.listens.count {
+                try Task.checkCancellation()
+                let upper = min(cursor + Self.batchSize, parsed.listens.count)
+                inserted += try await self.repository.insert(Array(parsed.listens[cursor ..< upper]))
+                cursor = upper
+            }
         }
 
         let rematch = try await self.repository.rematch()
         let counts = try await self.repository.counts()
         let summary = Summary(
-            parsed: parsed.listens.count,
-            malformedRows: parsed.malformedRows,
+            parsed: parsedCount,
+            malformedRows: malformedRows,
             inserted: inserted,
             newlyMatched: rematch.newlyMatched,
             overlapRemoved: rematch.overlapRemoved,
