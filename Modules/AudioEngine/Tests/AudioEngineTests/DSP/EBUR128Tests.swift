@@ -132,4 +132,124 @@ struct EBUR128Tests {
         let result = EBUR128.measure(leftSamples: [0.5], rightSamples: [0.5], sampleRate: 48000)
         #expect(result.truePeakLinear == 0.5)
     }
+
+    // MARK: - Streaming & differential equivalence
+
+    /// Naive scalar DF2T + 4x linear-interpolated true-peak reference.
+    private static func referenceMeasure(left: [Float], right: [Float], sampleRate fs: Double)
+        -> (lufs: Double, peak: Double, blocks: Int) {
+        guard !left.isEmpty else { return (-70.0, 0.0, 0) }
+        let f0s1 = 1681.974_450_955_533
+        let vh = 1.584_893_192_461_114
+        let vb = pow(vh, 0.4996_116_095_109_7)
+        let q = 0.7071_067_811_865_5
+        let ks1 = tan(.pi * f0s1 / fs)
+        let d1 = 1.0 + ks1 / q + ks1 * ks1
+        let b1 = [(vh + vb * ks1 / q + ks1 * ks1) / d1, 2.0 * (ks1 * ks1 - vh) / d1, (vh - vb * ks1 / q + ks1 * ks1) / d1]
+        let a1 = [2.0 * (ks1 * ks1 - 1.0) / d1, (1.0 - ks1 / q + ks1 * ks1) / d1]
+        let f0s2 = 38.134_510_787_970_75
+        let ks2 = tan(.pi * f0s2 / fs)
+        let d2 = 1.0 + ks2 / q + ks2 * ks2
+        let b2 = [1.0 / d2, -2.0 / d2, 1.0 / d2]
+        let a2 = [2.0 * (ks2 * ks2 - 1.0) / d2, (1.0 - ks2 / q + ks2 * ks2) / d2]
+
+        var s1L = (0.0, 0.0), s2L = (0.0, 0.0), s1R = (0.0, 0.0), s2R = (0.0, 0.0)
+        var outL = [Double](repeating: 0, count: left.count)
+        var outR = [Double](repeating: 0, count: right.count)
+        for i in 0 ..< left.count {
+            let l = Double(left[i])
+            let y1L = b1[0] * l + s1L.0
+            s1L = (b1[1] * l - a1[0] * y1L + s1L.1, b1[2] * l - a1[1] * y1L)
+            let y2L = b2[0] * y1L + s2L.0
+            s2L = (b2[1] * y1L - a2[0] * y2L + s2L.1, b2[2] * y1L - a2[1] * y2L)
+            outL[i] = y2L
+
+            let r = Double(right[i])
+            let y1R = b1[0] * r + s1R.0
+            s1R = (b1[1] * r - a1[0] * y1R + s1R.1, b1[2] * r - a1[1] * y1R)
+            let y2R = b2[0] * y1R + s2R.0
+            s2R = (b2[1] * y1R - a2[0] * y2R + s2R.1, b2[2] * y1R - a2[1] * y2R)
+            outR[i] = y2R
+        }
+        let blk = Int((fs * 0.4).rounded())
+        let hop = Int((fs * 0.1).rounded())
+        var msArr: [Double] = []
+        if outL.count < blk {
+            let sum = zip(outL, outR).reduce(0.0) { $0 + $1.0 * $1.0 + $1.1 * $1.1 }
+            msArr.append(sum / (2.0 * Double(outL.count)))
+        } else {
+            var i = 0
+            while i + blk <= outL.count {
+                var sum = 0.0
+                for j in i ..< i + blk {
+                    sum += outL[j] * outL[j] + outR[j] * outR[j]
+                }
+                msArr.append(sum / (2.0 * Double(blk)))
+                i += hop
+            }
+        }
+        let absT = pow(10.0, (-70.0 + 0.691) / 10.0)
+        let absG = msArr.filter { $0 >= absT }
+        let relT = (absG.isEmpty ? 0 : absG.reduce(0, +) / Double(absG.count)) * 0.1
+        let relG = absG.filter { $0 >= relT }
+        let lufs = relG.isEmpty ? -70.0 : (-0.691 + 10.0 * log10(relG.reduce(0, +) / Double(relG.count)))
+
+        var peak = 0.0
+        for ch in [left, right] {
+            if ch.count == 1 {
+                peak = max(peak, abs(Double(ch[0])))
+            } else {
+                for i in 0 ..< ch.count - 1 {
+                    for k in 0 ..< 4 {
+                        let t = Double(k) / 4.0
+                        peak = max(peak, abs(Double(ch[i]) * (1 - t) + Double(ch[i + 1]) * t))
+                    }
+                }
+                if let last = ch.last { peak = max(peak, abs(Double(last))) }
+            }
+        }
+        return (lufs, peak, relG.count)
+    }
+
+    @Test("Lookahead NEON kernel matches scalar reference and uneven chunk streaming")
+    func differentialAndStreamingEquivalence() {
+        for sampleRate in [44100.0, 48000.0, 96000.0] {
+            let count = Int(sampleRate * 1.23) + 3 // intentionally odd tail past hop boundary
+            var left = [Float](repeating: 0, count: count)
+            var right = [Float](repeating: 0, count: count)
+            for i in 0 ..< count {
+                let t = Double(i) / sampleRate
+                left[i] = Float(0.3 * sin(2 * .pi * 220 * t) + 0.15 * sin(2 * .pi * 3500 * t))
+                right[i] = Float(0.25 * cos(2 * .pi * 440 * t) - 0.1 * sin(2 * .pi * 9000 * t))
+            }
+            let ref = Self.referenceMeasure(left: left, right: right, sampleRate: sampleRate)
+            let got = EBUR128.measure(leftSamples: left, rightSamples: right, sampleRate: sampleRate)
+            #expect(abs(got.integratedLUFS - ref.lufs) < 1e-6, "sr=\(sampleRate): \(got.integratedLUFS) vs \(ref.lufs)")
+            #expect(abs(got.truePeakLinear - ref.peak) < 1e-7, "sr=\(sampleRate): \(got.truePeakLinear) vs \(ref.peak)")
+            #expect(got.blockCount == ref.blocks)
+
+            // Stream with prime-sized irregular chunks exercising every tail/hop split.
+            var stream = EBUR128.Stream(sampleRate: sampleRate)
+            let sizes = [1, 2, 3, 5, 7, 13, 257, 1021, 4099]
+            var pos = 0
+            var sizeIdx = 0
+            while pos < count {
+                let take = min(count - pos, sizes[sizeIdx % sizes.count])
+                left.withUnsafeBufferPointer { lp in
+                    right.withUnsafeBufferPointer { rp in
+                        stream.append(
+                            left: UnsafeBufferPointer(rebasing: lp[pos ..< pos + take]),
+                            right: UnsafeBufferPointer(rebasing: rp[pos ..< pos + take])
+                        )
+                    }
+                }
+                pos += take
+                sizeIdx += 1
+            }
+            let streamed = stream.finalize()
+            #expect(abs(streamed.integratedLUFS - got.integratedLUFS) < 1e-12)
+            #expect(streamed.truePeakLinear == got.truePeakLinear)
+            #expect(streamed.blockCount == got.blockCount)
+        }
+    }
 }

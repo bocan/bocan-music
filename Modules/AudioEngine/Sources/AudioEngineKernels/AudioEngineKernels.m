@@ -4,6 +4,13 @@
 #import <stdatomic.h>
 #import <stdlib.h>
 
+#if defined(__aarch64__) || defined(__ARM_NEON)
+#import <arm_neon.h>
+#define BOCAN_HAS_NEON 1
+#else
+#define BOCAN_HAS_NEON 0
+#endif
+
 /// Applies the parameter events of this cycle. Both units have one parameter,
 /// at address 0. Returns the new value, or `current` when there is no event.
 static inline float BocanLatestParameter(const AURenderEvent *_Nullable event, float current) {
@@ -77,13 +84,38 @@ static inline bool BocanStereoChannels(AudioBufferList *data, float *_Nullable *
           return noErr;
       }
 
-      for (AUAudioFrameCount i = 0; i < frameCount; i++) {
+      // Algebraic simplification:
+      //   mid + side = 0.5*(1 + width)*l + 0.5*(1 - width)*r
+      //   mid - side = 0.5*(1 + width)*r + 0.5*(1 - width)*l
+      const float cSame = 0.5f * (1.0f + width);
+      const float cCross = 0.5f * (1.0f - width);
+      AUAudioFrameCount i = 0;
+
+#if BOCAN_HAS_NEON
+      const float32x4_t vSame = vdupq_n_f32(cSame);
+      const float32x4_t vCross = vdupq_n_f32(cCross);
+      for (; i + 8 <= frameCount; i += 8) {
+          const float32x4_t l0 = vld1q_f32(left + i);
+          const float32x4_t r0 = vld1q_f32(right + i);
+          const float32x4_t l1 = vld1q_f32(left + i + 4);
+          const float32x4_t r1 = vld1q_f32(right + i + 4);
+          vst1q_f32(left + i, vfmaq_f32(vmulq_f32(l0, vSame), r0, vCross));
+          vst1q_f32(right + i, vfmaq_f32(vmulq_f32(r0, vSame), l0, vCross));
+          vst1q_f32(left + i + 4, vfmaq_f32(vmulq_f32(l1, vSame), r1, vCross));
+          vst1q_f32(right + i + 4, vfmaq_f32(vmulq_f32(r1, vSame), l1, vCross));
+      }
+      for (; i + 4 <= frameCount; i += 4) {
+          const float32x4_t l = vld1q_f32(left + i);
+          const float32x4_t r = vld1q_f32(right + i);
+          vst1q_f32(left + i, vfmaq_f32(vmulq_f32(l, vSame), r, vCross));
+          vst1q_f32(right + i, vfmaq_f32(vmulq_f32(r, vSame), l, vCross));
+      }
+#endif
+      for (; i < frameCount; i++) {
           const float l = left[i];
           const float r = right[i];
-          const float mid = 0.5f * (l + r);
-          const float side = 0.5f * (l - r) * width;
-          left[i] = mid + side;
-          right[i] = mid - side;
+          left[i] = cSame * l + cCross * r;
+          right[i] = cSame * r + cCross * l;
       }
       return noErr;
     };
@@ -137,17 +169,83 @@ static inline bool BocanStereoChannels(AudioBufferList *data, float *_Nullable *
       }
 
       const float alpha = state->lpAlpha;
+      const float beta = 1.0f - alpha;
       float lowL = state->stateL;
       float lowR = state->stateR;
       // Cross-talk level is about -9.5 dB at amount = 1.
       const float level = amount * 0.333f;
+      AUAudioFrameCount i = 0;
 
-      for (AUAudioFrameCount i = 0; i < frameCount; i++) {
+#if BOCAN_HAS_NEON
+      // 8-sample associative prefix-scan for the first-order IIR recurrence
+      // low[n] = alpha * low[n-1] + (1 - alpha) * x[n].
+      // Computing local 4-sample convolutions first lets L/R and both halves
+      // run completely in parallel without waiting on the carried filter state.
+      const float a2 = alpha * alpha;
+      const float a3 = a2 * alpha;
+      const float a4 = a2 * a2;
+      const float a5 = a4 * alpha;
+      const float a6 = a4 * a2;
+      const float a7 = a4 * a3;
+      const float a8 = a4 * a4;
+      const float32x4_t vA0 = { alpha, a2, a3, a4 };
+      const float32x4_t vA1 = { a5, a6, a7, a8 };
+      const float32x4_t vLevel = vdupq_n_f32(level);
+      const float32x4_t vB = vdupq_n_f32(beta);
+      const float32x4_t vAB = vdupq_n_f32(alpha * beta);
+      const float32x4_t vA2B = vdupq_n_f32(a2 * beta);
+      const float32x4_t vA3B = vdupq_n_f32(a3 * beta);
+      const float32x4_t vZero = vdupq_n_f32(0.0f);
+
+      for (; i + 8 <= frameCount; i += 8) {
+          const float32x4_t l0 = vld1q_f32(left + i);
+          const float32x4_t l1 = vld1q_f32(left + i + 4);
+          const float32x4_t r0 = vld1q_f32(right + i);
+          const float32x4_t r1 = vld1q_f32(right + i + 4);
+
+          float32x4_t pL0 = vmulq_f32(vB, l0);
+          pL0 = vfmaq_f32(pL0, vAB, vextq_f32(vZero, l0, 3));
+          pL0 = vfmaq_f32(pL0, vA2B, vextq_f32(vZero, l0, 2));
+          pL0 = vfmaq_f32(pL0, vA3B, vextq_f32(vZero, l0, 1));
+
+          float32x4_t pL1 = vmulq_f32(vB, l1);
+          pL1 = vfmaq_f32(pL1, vAB, vextq_f32(vZero, l1, 3));
+          pL1 = vfmaq_f32(pL1, vA2B, vextq_f32(vZero, l1, 2));
+          pL1 = vfmaq_f32(pL1, vA3B, vextq_f32(vZero, l1, 1));
+
+          float32x4_t pR0 = vmulq_f32(vB, r0);
+          pR0 = vfmaq_f32(pR0, vAB, vextq_f32(vZero, r0, 3));
+          pR0 = vfmaq_f32(pR0, vA2B, vextq_f32(vZero, r0, 2));
+          pR0 = vfmaq_f32(pR0, vA3B, vextq_f32(vZero, r0, 1));
+
+          float32x4_t pR1 = vmulq_f32(vB, r1);
+          pR1 = vfmaq_f32(pR1, vAB, vextq_f32(vZero, r1, 3));
+          pR1 = vfmaq_f32(pR1, vA2B, vextq_f32(vZero, r1, 2));
+          pR1 = vfmaq_f32(pR1, vA3B, vextq_f32(vZero, r1, 1));
+
+          pL1 = vfmaq_laneq_f32(pL1, vA0, pL0, 3);
+          pR1 = vfmaq_laneq_f32(pR1, vA0, pR0, 3);
+
+          const float32x4_t yL0 = vfmaq_n_f32(pL0, vA0, lowL);
+          const float32x4_t yL1 = vfmaq_n_f32(pL1, vA1, lowL);
+          const float32x4_t yR0 = vfmaq_n_f32(pR0, vA0, lowR);
+          const float32x4_t yR1 = vfmaq_n_f32(pR1, vA1, lowR);
+
+          vst1q_f32(left + i, vfmaq_f32(l0, vLevel, yR0));
+          vst1q_f32(left + i + 4, vfmaq_f32(l1, vLevel, yR1));
+          vst1q_f32(right + i, vfmaq_f32(r0, vLevel, yL0));
+          vst1q_f32(right + i + 4, vfmaq_f32(r1, vLevel, yL1));
+
+          lowL = vgetq_lane_f32(yL1, 3);
+          lowR = vgetq_lane_f32(yR1, 3);
+      }
+#endif
+      for (; i < frameCount; i++) {
           const float l = left[i];
           const float r = right[i];
           // First-order IIR low-pass on each channel.
-          lowL = alpha * lowL + (1.0f - alpha) * l;
-          lowR = alpha * lowR + (1.0f - alpha) * r;
+          lowL = alpha * lowL + beta * l;
+          lowR = alpha * lowR + beta * r;
           // Mix the filtered opposite channel in.
           left[i] = l + level * lowR;
           right[i] = r + level * lowL;
@@ -160,6 +258,313 @@ static inline bool BocanStereoChannels(AudioBufferList *data, float *_Nullable *
 }
 
 @end
+
+// MARK: - EBUR128 K-weighting kernel
+
+void BocanEBUR128InitCoeffs(
+    BocanEBUR128Coeffs *out,
+    double b0_1, double b1_1, double b2_1, double a1_1, double a2_1,
+    double b0_2, double b1_2, double b2_2, double a1_2, double a2_2
+) {
+    out->b0_1 = b0_1; out->b1_1 = b1_1; out->b2_1 = b2_1; out->a1_1 = a1_1; out->a2_1 = a2_1;
+    out->b0_2 = b0_2; out->b1_2 = b1_2; out->b2_2 = b2_2; out->a1_2 = a1_2; out->a2_2 = a2_2;
+
+    // 2x2 DF2T state-space representation:
+    //   s' = A * s + B * x,   y = s1 + b0 * x
+    //   A = [ -a1, 1 ; -a2, 0 ],  B = [ b1 - a1*b0 ; b2 - a2*b0 ]
+    // Two-step advance:
+    //   s[n+2] = A^2 * s[n] + (A * B) * x[n] + B * x[n+1]
+    const double g1_1 = b1_1 - a1_1 * b0_1;
+    const double g2_1 = b2_1 - a2_1 * b0_1;
+    out->g1_1 = g1_1;
+    out->g2_1 = g2_1;
+    out->a1_00 = -a1_1;
+    out->h1_0 = -a1_1 * g1_1 + g2_1;
+    out->h1_1 = -a2_1 * g1_1;
+    out->a12_00 = a1_1 * a1_1 - a2_1;
+    out->a12_01 = -a1_1;
+    out->a12_10 = a2_1 * a1_1;
+    out->a12_11 = -a2_1;
+
+    const double g1_2 = b1_2 - a1_2 * b0_2;
+    const double g2_2 = b2_2 - a2_2 * b0_2;
+    out->g1_2 = g1_2;
+    out->g2_2 = g2_2;
+    out->a2_00 = -a1_2;
+    out->h2_0 = -a1_2 * g1_2 + g2_2;
+    out->h2_1 = -a2_2 * g1_2;
+    out->a22_00 = a1_2 * a1_2 - a2_2;
+    out->a22_01 = -a1_2;
+    out->a22_10 = a2_2 * a1_2;
+    out->a22_11 = -a2_2;
+}
+
+void BocanEBUR128ProcessChunk(
+    const float *left, const float *right, uint32_t count,
+    const BocanEBUR128Coeffs *c,
+    double *s1L_p, double *s2L_p, double *s1R_p, double *s2R_p,
+    double *t1L_p, double *t2L_p, double *t1R_p, double *t2R_p,
+    double *sumSqL_p, double *sumSqR_p,
+    float *peakL_p, float *peakR_p
+) {
+    uint32_t i = 0;
+
+#if BOCAN_HAS_NEON
+    const float64x2_t vb0_1 = vdupq_n_f64(c->b0_1);
+    const float64x2_t vg1_1 = vdupq_n_f64(c->g1_1);
+    const float64x2_t vg2_1 = vdupq_n_f64(c->g2_1);
+    const float64x2_t vh1_0 = vdupq_n_f64(c->h1_0);
+    const float64x2_t vh1_1 = vdupq_n_f64(c->h1_1);
+    const float64x2_t vA1_00 = vdupq_n_f64(c->a1_00);
+    const float64x2_t vA12_00 = vdupq_n_f64(c->a12_00);
+    const float64x2_t vA12_01 = vdupq_n_f64(c->a12_01);
+    const float64x2_t vA12_10 = vdupq_n_f64(c->a12_10);
+    const float64x2_t vA12_11 = vdupq_n_f64(c->a12_11);
+
+    const float64x2_t vb0_2 = vdupq_n_f64(c->b0_2);
+    const float64x2_t vg1_2 = vdupq_n_f64(c->g1_2);
+    const float64x2_t vg2_2 = vdupq_n_f64(c->g2_2);
+    const float64x2_t vh2_0 = vdupq_n_f64(c->h2_0);
+    const float64x2_t vh2_1 = vdupq_n_f64(c->h2_1);
+    const float64x2_t vA2_00 = vdupq_n_f64(c->a2_00);
+    const float64x2_t vA22_00 = vdupq_n_f64(c->a22_00);
+    const float64x2_t vA22_01 = vdupq_n_f64(c->a22_01);
+    const float64x2_t vA22_10 = vdupq_n_f64(c->a22_10);
+    const float64x2_t vA22_11 = vdupq_n_f64(c->a22_11);
+
+    float64x2_t s1 = { *s1L_p, *s1R_p };
+    float64x2_t s2 = { *s2L_p, *s2R_p };
+    float64x2_t t1 = { *t1L_p, *t1R_p };
+    float64x2_t t2 = { *t2L_p, *t2R_p };
+    float64x2_t vSum0 = { *sumSqL_p, *sumSqR_p };
+    float64x2_t vSum1 = vdupq_n_f64(0.0);
+    float32x4_t vPeakL = vdupq_n_f32(*peakL_p);
+    float32x4_t vPeakR = vdupq_n_f32(*peakR_p);
+
+    for (; i + 4 <= count; i += 4) {
+        const float32x4_t l4 = vld1q_f32(left + i);
+        const float32x4_t r4 = vld1q_f32(right + i);
+        vPeakL = vmaxq_f32(vPeakL, vabsq_f32(l4));
+        vPeakR = vmaxq_f32(vPeakR, vabsq_f32(r4));
+
+        const float64x2_t l01 = vcvt_f64_f32(vget_low_f32(l4));
+        const float64x2_t l23 = vcvt_f64_f32(vget_high_f32(l4));
+        const float64x2_t r01 = vcvt_f64_f32(vget_low_f32(r4));
+        const float64x2_t r23 = vcvt_f64_f32(vget_high_f32(r4));
+
+        const float64x2_t x0 = vzip1q_f64(l01, r01);
+        const float64x2_t x1 = vzip2q_f64(l01, r01);
+        const float64x2_t x2 = vzip1q_f64(l23, r23);
+        const float64x2_t x3 = vzip2q_f64(l23, r23);
+
+        const float64x2_t u1_0_a = vfmaq_f64(vmulq_f64(vh1_0, x0), vg1_1, x1);
+        const float64x2_t u1_1_a = vfmaq_f64(vmulq_f64(vh1_1, x0), vg2_1, x1);
+        const float64x2_t u1_0_b = vfmaq_f64(vmulq_f64(vh1_0, x2), vg1_1, x3);
+        const float64x2_t u1_1_b = vfmaq_f64(vmulq_f64(vh1_1, x2), vg2_1, x3);
+        const float64x2_t z1_0_a = vfmaq_f64(vmulq_f64(vb0_1, x1), vg1_1, x0);
+        const float64x2_t z1_0_b = vfmaq_f64(vmulq_f64(vb0_1, x3), vg1_1, x2);
+
+        const float64x2_t y1_0 = vfmaq_f64(s1, vb0_1, x0);
+        const float64x2_t y1_1 = vaddq_f64(vfmaq_f64(s2, vA1_00, s1), z1_0_a);
+        const float64x2_t ns1 = vfmaq_f64(vfmaq_f64(u1_0_a, vA12_00, s1), vA12_01, s2);
+        s2 = vfmaq_f64(vfmaq_f64(u1_1_a, vA12_10, s1), vA12_11, s2);
+        s1 = ns1;
+
+        const float64x2_t y1_2 = vfmaq_f64(s1, vb0_1, x2);
+        const float64x2_t y1_3 = vaddq_f64(vfmaq_f64(s2, vA1_00, s1), z1_0_b);
+        const float64x2_t ns1b = vfmaq_f64(vfmaq_f64(u1_0_b, vA12_00, s1), vA12_01, s2);
+        s2 = vfmaq_f64(vfmaq_f64(u1_1_b, vA12_10, s1), vA12_11, s2);
+        s1 = ns1b;
+
+        const float64x2_t u2_0_a = vfmaq_f64(vmulq_f64(vh2_0, y1_0), vg1_2, y1_1);
+        const float64x2_t u2_1_a = vfmaq_f64(vmulq_f64(vh2_1, y1_0), vg2_2, y1_1);
+        const float64x2_t u2_0_b = vfmaq_f64(vmulq_f64(vh2_0, y1_2), vg1_2, y1_3);
+        const float64x2_t u2_1_b = vfmaq_f64(vmulq_f64(vh2_1, y1_2), vg2_2, y1_3);
+        const float64x2_t z2_0_a = vfmaq_f64(vmulq_f64(vb0_2, y1_1), vg1_2, y1_0);
+        const float64x2_t z2_0_b = vfmaq_f64(vmulq_f64(vb0_2, y1_3), vg1_2, y1_2);
+
+        const float64x2_t y2_0 = vfmaq_f64(t1, vb0_2, y1_0);
+        const float64x2_t y2_1 = vaddq_f64(vfmaq_f64(t2, vA2_00, t1), z2_0_a);
+        const float64x2_t nt1 = vfmaq_f64(vfmaq_f64(u2_0_a, vA22_00, t1), vA22_01, t2);
+        t2 = vfmaq_f64(vfmaq_f64(u2_1_a, vA22_10, t1), vA22_11, t2);
+        t1 = nt1;
+
+        const float64x2_t y2_2 = vfmaq_f64(t1, vb0_2, y1_2);
+        const float64x2_t y2_3 = vaddq_f64(vfmaq_f64(t2, vA2_00, t1), z2_0_b);
+        const float64x2_t nt1b = vfmaq_f64(vfmaq_f64(u2_0_b, vA22_00, t1), vA22_01, t2);
+        t2 = vfmaq_f64(vfmaq_f64(u2_1_b, vA22_10, t1), vA22_11, t2);
+        t1 = nt1b;
+
+        vSum0 = vfmaq_f64(vSum0, y2_0, y2_0);
+        vSum1 = vfmaq_f64(vSum1, y2_1, y2_1);
+        vSum0 = vfmaq_f64(vSum0, y2_2, y2_2);
+        vSum1 = vfmaq_f64(vSum1, y2_3, y2_3);
+    }
+
+    float64x2_t vSum = vaddq_f64(vSum0, vSum1);
+    double s1L = vgetq_lane_f64(s1, 0), s1R = vgetq_lane_f64(s1, 1);
+    double s2L = vgetq_lane_f64(s2, 0), s2R = vgetq_lane_f64(s2, 1);
+    double t1L = vgetq_lane_f64(t1, 0), t1R = vgetq_lane_f64(t1, 1);
+    double t2L = vgetq_lane_f64(t2, 0), t2R = vgetq_lane_f64(t2, 1);
+    double sumL = vgetq_lane_f64(vSum, 0), sumR = vgetq_lane_f64(vSum, 1);
+    float pL = vmaxvq_f32(vPeakL), pR = vmaxvq_f32(vPeakR);
+#else
+    double s1L = *s1L_p, s1R = *s1R_p;
+    double s2L = *s2L_p, s2R = *s2R_p;
+    double t1L = *t1L_p, t1R = *t1R_p;
+    double t2L = *t2L_p, t2R = *t2R_p;
+    double sumL = *sumSqL_p, sumR = *sumSqR_p;
+    float pL = *peakL_p, pR = *peakR_p;
+#endif
+
+    const double b0_1 = c->b0_1, b1_1 = c->b1_1, b2_1 = c->b2_1, a1_1 = c->a1_1, a2_1 = c->a2_1;
+    const double b0_2 = c->b0_2, b1_2 = c->b1_2, b2_2 = c->b2_2, a1_2 = c->a1_2, a2_2 = c->a2_2;
+    for (; i < count; i++) {
+        const float lf = left[i], rf = right[i];
+        const float al = fabsf(lf), ar = fabsf(rf);
+        if (al > pL) {
+            pL = al;
+        }
+        if (ar > pR) {
+            pR = ar;
+        }
+        const double l = (double)lf, r = (double)rf;
+        const double y1L = b0_1 * l + s1L;
+        s1L = b1_1 * l - a1_1 * y1L + s2L;
+        s2L = b2_1 * l - a2_1 * y1L;
+        const double y2L = b0_2 * y1L + t1L;
+        t1L = b1_2 * y1L - a1_2 * y2L + t2L;
+        t2L = b2_2 * y1L - a2_2 * y2L;
+        sumL += y2L * y2L;
+
+        const double y1R = b0_1 * r + s1R;
+        s1R = b1_1 * r - a1_1 * y1R + s2R;
+        s2R = b2_1 * r - a2_1 * y1R;
+        const double y2R = b0_2 * y1R + t1R;
+        t1R = b1_2 * y1R - a1_2 * y2R + t2R;
+        t2R = b2_2 * y1R - a2_2 * y2R;
+        sumR += y2R * y2R;
+    }
+
+    *s1L_p = s1L; *s2L_p = s2L; *s1R_p = s1R; *s2R_p = s2R;
+    *t1L_p = t1L; *t2L_p = t2L; *t1R_p = t1R; *t2R_p = t2R;
+    *sumSqL_p = sumL; *sumSqR_p = sumR;
+    *peakL_p = pL; *peakR_p = pR;
+}
+
+// MARK: - CrossfadeMix stereo phasor kernels
+
+void BocanCrossfadeMixStereoF64(
+    const float *outL, const float *outR,
+    const float *inL, const float *inR,
+    float *dstL, float *dstR,
+    int64_t startFrame, int64_t length, uint32_t count
+) {
+    const double dt = (M_PI * 0.5) / (double)length;
+    const uint32_t chunk = 256;
+    uint32_t idx = 0;
+
+#if BOCAN_HAS_NEON
+    const double step4Cos = cos(4.0 * dt);
+    const double step4Sin = sin(4.0 * dt);
+    const float64x2_t vDC = vdupq_n_f64(step4Cos);
+    const float64x2_t vDS = vdupq_n_f64(step4Sin);
+    while (idx < count) {
+        uint32_t end = idx + chunk;
+        if (end > count) {
+            end = count;
+        }
+        const double a0 = (double)(startFrame + (int64_t)idx) * dt;
+        float64x2_t c01 = { cos(a0), cos(a0 + dt) };
+        float64x2_t s01 = { sin(a0), sin(a0 + dt) };
+        float64x2_t c23 = { cos(a0 + 2.0 * dt), cos(a0 + 3.0 * dt) };
+        float64x2_t s23 = { sin(a0 + 2.0 * dt), sin(a0 + 3.0 * dt) };
+        uint32_t i = idx;
+        for (; i + 4 <= end; i += 4) {
+            const float32x4_t go = vcombine_f32(vcvt_f32_f64(c01), vcvt_f32_f64(c23));
+            const float32x4_t gi = vcombine_f32(vcvt_f32_f64(s01), vcvt_f32_f64(s23));
+            vst1q_f32(dstL + i, vfmaq_f32(vmulq_f32(vld1q_f32(outL + i), go), vld1q_f32(inL + i), gi));
+            vst1q_f32(dstR + i, vfmaq_f32(vmulq_f32(vld1q_f32(outR + i), go), vld1q_f32(inR + i), gi));
+            const float64x2_t nc01 = vfmsq_f64(vmulq_f64(c01, vDC), s01, vDS);
+            s01 = vfmaq_f64(vmulq_f64(s01, vDC), c01, vDS);
+            c01 = nc01;
+            const float64x2_t nc23 = vfmsq_f64(vmulq_f64(c23, vDC), s23, vDS);
+            s23 = vfmaq_f64(vmulq_f64(s23, vDC), c23, vDS);
+            c23 = nc23;
+        }
+        for (; i < end; i++) {
+            const double a = (double)(startFrame + (int64_t)i) * dt;
+            const float go = (float)cos(a);
+            const float gi = (float)sin(a);
+            dstL[i] = outL[i] * go + inL[i] * gi;
+            dstR[i] = outR[i] * go + inR[i] * gi;
+        }
+        idx = end;
+    }
+#else
+    for (; idx < count; idx++) {
+        const double a = (double)(startFrame + (int64_t)idx) * dt;
+        const float go = (float)cos(a);
+        const float gi = (float)sin(a);
+        dstL[idx] = outL[idx] * go + inL[idx] * gi;
+        dstR[idx] = outR[idx] * go + inR[idx] * gi;
+    }
+#endif
+}
+
+void BocanCrossfadeFadeInStereoF64(
+    const float *inL, const float *inR,
+    float *dstL, float *dstR,
+    int64_t startFrame, int64_t length, uint32_t count
+) {
+    const double dt = (M_PI * 0.5) / (double)length;
+    const uint32_t chunk = 256;
+    uint32_t idx = 0;
+
+#if BOCAN_HAS_NEON
+    const double step4Cos = cos(4.0 * dt);
+    const double step4Sin = sin(4.0 * dt);
+    const float64x2_t vDC = vdupq_n_f64(step4Cos);
+    const float64x2_t vDS = vdupq_n_f64(step4Sin);
+    while (idx < count) {
+        uint32_t end = idx + chunk;
+        if (end > count) {
+            end = count;
+        }
+        const double a0 = (double)(startFrame + (int64_t)idx) * dt;
+        float64x2_t c01 = { cos(a0), cos(a0 + dt) };
+        float64x2_t s01 = { sin(a0), sin(a0 + dt) };
+        float64x2_t c23 = { cos(a0 + 2.0 * dt), cos(a0 + 3.0 * dt) };
+        float64x2_t s23 = { sin(a0 + 2.0 * dt), sin(a0 + 3.0 * dt) };
+        uint32_t i = idx;
+        for (; i + 4 <= end; i += 4) {
+            const float32x4_t gi = vcombine_f32(vcvt_f32_f64(s01), vcvt_f32_f64(s23));
+            vst1q_f32(dstL + i, vmulq_f32(vld1q_f32(inL + i), gi));
+            vst1q_f32(dstR + i, vmulq_f32(vld1q_f32(inR + i), gi));
+            const float64x2_t nc01 = vfmsq_f64(vmulq_f64(c01, vDC), s01, vDS);
+            s01 = vfmaq_f64(vmulq_f64(s01, vDC), c01, vDS);
+            c01 = nc01;
+            const float64x2_t nc23 = vfmsq_f64(vmulq_f64(c23, vDC), s23, vDS);
+            s23 = vfmaq_f64(vmulq_f64(s23, vDC), c23, vDS);
+            c23 = nc23;
+        }
+        for (; i < end; i++) {
+            const double a = (double)(startFrame + (int64_t)i) * dt;
+            const float gi = (float)sin(a);
+            dstL[i] = inL[i] * gi;
+            dstR[i] = inR[i] * gi;
+        }
+        idx = end;
+    }
+#else
+    for (; idx < count; idx++) {
+        const double a = (double)(startFrame + (int64_t)idx) * dt;
+        const float gi = (float)sin(a);
+        dstL[idx] = inL[idx] * gi;
+        dstR[idx] = inR[idx] * gi;
+    }
+#endif
+}
 
 // MARK: - Overload watch
 

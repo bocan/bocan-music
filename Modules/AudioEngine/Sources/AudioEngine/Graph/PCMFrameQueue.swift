@@ -15,19 +15,37 @@ import Foundation
 /// both tracks. The queue holds the converted frames so the pump can take
 /// exactly as many as it needs and keep the rest for the next buffer.
 ///
+/// Backed by a power-of-two per-channel circular ring buffer so `append` is
+/// amortized O(frames), `take` is O(taken) with zero element shifting, and
+/// `removeAll` is O(1).
+///
 /// Non-interleaved Float32 only, which is the canonical output format.
 final class PCMFrameQueue {
     let format: AVAudioFormat
-    private var channels: [[Float]]
+    private var channels: [UnsafeMutablePointer<Float>]
+    private var capacity: Int
+    private var head: Int = 0
+    private(set) var count: Int = 0
 
-    init(format: AVAudioFormat) {
+    init(format: AVAudioFormat, initialCapacity: Int = 8192) {
         self.format = format
-        self.channels = Array(repeating: [], count: Int(format.channelCount))
+        var cap = 1
+        while cap < max(1, initialCapacity) {
+            cap <<= 1
+        }
+        self.capacity = cap
+        let channelCount = Int(format.channelCount)
+        self.channels = (0 ..< channelCount).map { _ in
+            let ptr = UnsafeMutablePointer<Float>.allocate(capacity: cap)
+            ptr.initialize(repeating: 0, count: cap)
+            return ptr
+        }
     }
 
-    /// Frames waiting in the queue.
-    var count: Int {
-        self.channels.first?.count ?? 0
+    deinit {
+        for ptr in self.channels {
+            ptr.deallocate()
+        }
     }
 
     /// Add every frame of `buffer` to the back of the queue.
@@ -39,9 +57,23 @@ final class PCMFrameQueue {
             )
         }
         let frames = Int(buffer.frameLength)
+        guard frames > 0 else { return }
+
+        self.ensureCapacity(forAdditional: frames)
+        let mask = self.capacity - 1
+        let tail = (self.head + self.count) & mask
+        let firstSpan = min(frames, self.capacity - tail)
+        let secondSpan = frames - firstSpan
+
         for channel in self.channels.indices {
-            self.channels[channel].append(contentsOf: UnsafeBufferPointer(start: data[channel], count: frames))
+            let dst = self.channels[channel]
+            let src = data[channel]
+            dst.advanced(by: tail).update(from: src, count: firstSpan)
+            if secondSpan > 0 {
+                dst.update(from: src.advanced(by: firstSpan), count: secondSpan)
+            }
         }
+        self.count += frames
     }
 
     /// Remove up to `frames` frames from the front of the queue and return
@@ -52,21 +84,55 @@ final class PCMFrameQueue {
         guard taken > 0,
               let buffer = AVAudioPCMBuffer(pcmFormat: self.format, frameCapacity: AVAudioFrameCount(taken)),
               let data = buffer.floatChannelData else { return nil }
+
+        let firstSpan = min(taken, self.capacity - self.head)
+        let secondSpan = taken - firstSpan
         for channel in self.channels.indices {
-            self.channels[channel].withUnsafeBufferPointer { source in
-                guard let base = source.baseAddress else { return }
-                data[channel].update(from: base, count: taken)
+            let src = self.channels[channel]
+            let dst = data[channel]
+            dst.update(from: src.advanced(by: self.head), count: firstSpan)
+            if secondSpan > 0 {
+                dst.advanced(by: firstSpan).update(from: src, count: secondSpan)
             }
-            self.channels[channel].removeFirst(taken)
         }
+        self.head = (self.head + taken) & (self.capacity - 1)
+        self.count -= taken
         buffer.frameLength = AVAudioFrameCount(taken)
         return buffer
     }
 
-    /// Drop every queued frame.
+    /// Drop every queued frame in O(1) while retaining allocated capacity.
     func removeAll() {
-        for channel in self.channels.indices {
-            self.channels[channel].removeAll(keepingCapacity: true)
+        self.head = 0
+        self.count = 0
+    }
+
+    // MARK: - Private
+
+    private func ensureCapacity(forAdditional additional: Int) {
+        let needed = self.count + additional
+        guard needed > self.capacity else { return }
+
+        var newCapacity = self.capacity
+        while newCapacity < needed {
+            newCapacity <<= 1
         }
+        let firstSpan = min(self.count, self.capacity - self.head)
+        let secondSpan = self.count - firstSpan
+
+        for channel in self.channels.indices {
+            let newPtr = UnsafeMutablePointer<Float>.allocate(capacity: newCapacity)
+            let oldPtr = self.channels[channel]
+            if firstSpan > 0 {
+                newPtr.update(from: oldPtr.advanced(by: self.head), count: firstSpan)
+            }
+            if secondSpan > 0 {
+                newPtr.advanced(by: firstSpan).update(from: oldPtr, count: secondSpan)
+            }
+            oldPtr.deallocate()
+            self.channels[channel] = newPtr
+        }
+        self.capacity = newCapacity
+        self.head = 0
     }
 }

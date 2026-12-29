@@ -80,6 +80,8 @@ public final class FFTAnalyzer {
     private var realpBuffer: [Float] // split-complex real part (1024)
     private var imagpBuffer: [Float] // split-complex imaginary part (1024)
     private var magnitudes: [Float] // squared magnitudes per bin (1024)
+    private var rawBands: [Float] // preallocated scratch for current raw bands (32)
+    private var resultBands: [Float] // preallocated scratch for normalised bands (32)
     private var smoothed: [Float] // EMA-smoothed band values (32)
     /// Per-band running peak for adaptive normalisation (slow decay).
     /// Decays ~0.15% per frame — at 43 fps a peak halves in roughly 11 s,
@@ -125,6 +127,8 @@ public final class FFTAnalyzer {
     private let fluxPeakFloor: Float = 1e-4 // mirrors the bandPeaks content threshold
     private static let minCentroidFreq: Double = 20
     private static let maxCentroidFreq: Double = 20000
+    private static let logMinCentroidFreq: Double = log10(minCentroidFreq)
+    private static let logCentroidSpan: Double = log10(maxCentroidFreq) - log10(minCentroidFreq)
 
     // MARK: - Init
 
@@ -148,6 +152,8 @@ public final class FFTAnalyzer {
         self.realpBuffer = [Float](repeating: 0, count: bins)
         self.imagpBuffer = [Float](repeating: 0, count: bins)
         self.magnitudes = [Float](repeating: 0, count: bins)
+        self.rawBands = [Float](repeating: 0, count: Self.bandCount)
+        self.resultBands = [Float](repeating: 0, count: Self.bandCount)
         self.smoothed = [Float](repeating: 0, count: Self.bandCount)
         self.bandPeaks = [Float](repeating: 0, count: Self.bandCount)
         self.bandBins = []
@@ -170,6 +176,8 @@ public final class FFTAnalyzer {
     public func reset() {
         self.smoothed = [Float](repeating: 0, count: Self.bandCount)
         self.bandPeaks = [Float](repeating: 0, count: Self.bandCount)
+        self.rawBands = [Float](repeating: 0, count: Self.bandCount)
+        self.resultBands = [Float](repeating: 0, count: Self.bandCount)
         self.overlapBuffer = [Float](repeating: 0, count: Self.fftSize / 2)
         // Analysis v2 transient state.
         self.prevRawBands = [Float](repeating: 0, count: Self.bandCount)
@@ -206,16 +214,14 @@ public final class FFTAnalyzer {
         let frameSize = Self.fftSize
         self.windowedInput.withUnsafeMutableBufferPointer { frame in
             guard let base = frame.baseAddress else { return }
-            // First half: tail of previous buffer (50% overlap).
+            let overlapCount = min(hop, frameSize / 2)
             self.overlapBuffer.withUnsafeBufferPointer { overlap in
                 guard let ob = overlap.baseAddress else { return }
-                base.initialize(from: ob, count: min(hop, frameSize / 2))
+                base.initialize(from: ob, count: overlapCount)
             }
-            // Second half: new samples.
             mono.withUnsafeBufferPointer { src in
                 guard let sb = src.baseAddress else { return }
-                let offset = min(hop, frameSize / 2)
-                (base + offset).initialize(from: sb, count: min(hop, frameSize - offset))
+                (base + overlapCount).initialize(from: sb, count: min(hop, frameSize - overlapCount))
             }
         }
 
@@ -257,69 +263,78 @@ public final class FFTAnalyzer {
         var invN2 = 1.0 / n2
         vDSP_vsmul(self.magnitudes, 1, &invN2, &self.magnitudes, 1, vDSP_Length(Self.binCount))
 
-        // Accumulate bins into log-spaced perceptual bands.
-        var bands = [Float](repeating: 0, count: Self.bandCount)
+        // Accumulate bins into preallocated log-spaced perceptual bands buffer.
         self.magnitudes.withUnsafeBufferPointer { magBuf in
-            guard let magBase = magBuf.baseAddress else { return }
-            for (i, range) in self.bandBins.enumerated() where i < Self.bandCount {
-                let span = range.to - range.from + 1
-                guard span > 0 else { continue }
-                var sum: Float = 0
-                vDSP_sve(magBase.advanced(by: range.from), 1, &sum, vDSP_Length(span))
-                // Average per bin, then sqrt for amplitude (not power) display.
-                bands[i] = sqrt(sum / Float(span))
+            self.rawBands.withUnsafeMutableBufferPointer { bandBuf in
+                guard let magBase = magBuf.baseAddress, let rawBase = bandBuf.baseAddress else { return }
+                let count = min(self.bandBins.count, Self.bandCount)
+                for i in 0 ..< count {
+                    let range = self.bandBins[i]
+                    let span = range.to - range.from + 1
+                    guard span > 0 else {
+                        rawBase[i] = 0
+                        continue
+                    }
+                    var sum: Float = 0
+                    vDSP_sve(magBase.advanced(by: range.from), 1, &sum, vDSP_Length(span))
+                    rawBase[i] = sqrt(sum / Float(span))
+                }
             }
         }
 
-        // EMA: fast attack when magnitude rises, slow release when it falls.
-        for i in 0 ..< Self.bandCount {
-            let alpha = bands[i] > self.smoothed[i] ? self.attackAlpha : self.releaseAlpha
-            self.smoothed[i] = alpha * bands[i] + (1 - alpha) * self.smoothed[i]
-        }
+        // EMA, adaptive per-band peak normalisation, clamp to [0, 1], and energy sums
+        // fused into a single pass over the preallocated scratch buffers.
+        var bassSum: Float = 0
+        var midSum: Float = 0
+        var trebleSum: Float = 0
+        self.rawBands.withUnsafeBufferPointer { rawBuf in
+            self.smoothed.withUnsafeMutableBufferPointer { smBuf in
+                self.bandPeaks.withUnsafeMutableBufferPointer { pkBuf in
+                    self.resultBands.withUnsafeMutableBufferPointer { resBuf in
+                        guard let raw = rawBuf.baseAddress,
+                              let sm = smBuf.baseAddress,
+                              let pk = pkBuf.baseAddress,
+                              let res = resBuf.baseAddress else { return }
+                        for i in 0 ..< Self.bandCount {
+                            let b = raw[i]
+                            let alpha = b > sm[i] ? self.attackAlpha : self.releaseAlpha
+                            let sVal = alpha * b + (1 - alpha) * sm[i]
+                            sm[i] = sVal
 
-        // Per-band adaptive normalisation.
-        //
-        // Each band tracks its own running peak (slow EMA decay).  Dividing by
-        // the per-band peak instead of the global maximum means every frequency
-        // band fills the full 0…1 range whenever it has *any* content — bass,
-        // mids, and high-frequency bands all scale independently.  Without this,
-        // the bass dominates the global max and high-frequency bands (which have
-        // far less raw energy) are crushed to near zero and never appear.
-        //
-        // Threshold: if a band's peak has never risen above 1 % of full scale
-        // (i.e. the frequency band genuinely has no content) the output is 0
-        // rather than amplifying noise.
-        var result = [Float](repeating: 0, count: Self.bandCount)
-        for i in 0 ..< Self.bandCount {
-            let val = self.smoothed[i]
-            self.bandPeaks[i] = max(val, self.bandPeaks[i] * self.peakDecay)
-            let peak = self.bandPeaks[i]
-            result[i] = peak > 1e-4 ? val / peak : 0
+                            let peak = max(sVal, pk[i] * self.peakDecay)
+                            pk[i] = peak
+                            var norm: Float = peak > 1e-4 ? sVal / peak : 0
+                            if norm < 0 { norm = 0 } else if norm > 1 { norm = 1 }
+                            res[i] = norm
+
+                            if i < 10 {
+                                bassSum += norm
+                            } else if i < 22 {
+                                midSum += norm
+                            } else {
+                                trebleSum += norm
+                            }
+                        }
+                    }
+                }
+            }
         }
-        // Hard clamp to [0, 1].
-        var zero: Float = 0
-        var one: Float = 1
-        vDSP_vclip(result, 1, &zero, &one, &result, 1, vDSP_Length(Self.bandCount))
 
         // Analysis v2 features, all derived from data already in hand this frame.
         self.updateCentroid()
-        let flux = self.computeFlux(rawBands: bands)
+        let flux = self.computeFlux()
         let onset = self.detectOnset(flux: flux)
-        self.prevRawBands = bands
-
-        // Energy aggregates over the final normalised bands (32 = 10 + 12 + 10).
-        let bassEnergy = result[0 ..< 10].reduce(0, +) / 10
-        let midEnergy = result[10 ..< 22].reduce(0, +) / 12
-        let trebleEnergy = result[22 ..< 32].reduce(0, +) / 10
+        // Swap internal buffers in O(1) with zero allocation.
+        swap(&self.rawBands, &self.prevRawBands)
 
         return SpectrumFrame(
-            bands: result,
+            bands: self.resultBands,
             centroid: self.centroidEMA,
             flux: flux,
             onset: onset,
-            bassEnergy: bassEnergy,
-            midEnergy: midEnergy,
-            trebleEnergy: trebleEnergy
+            bassEnergy: bassSum / 10,
+            midEnergy: midSum / 12,
+            trebleEnergy: trebleSum / 10
         )
     }
 
@@ -342,19 +357,19 @@ public final class FFTAnalyzer {
         var weightedSum: Float = 0
         vDSP_dotpr(self.magnitudes, 1, self.binFrequencies, 1, &weightedSum, vDSP_Length(Self.binCount))
         let centroidHz = Double(weightedSum / totalMagnitude)
-        let logMin = log10(Self.minCentroidFreq)
-        let logMax = log10(Self.maxCentroidFreq)
-        let mapped = centroidHz <= Self.minCentroidFreq ? 0 : (log10(centroidHz) - logMin) / (logMax - logMin)
+        let mapped = centroidHz <= Self.minCentroidFreq
+            ? 0
+            : (log10(centroidHz) - Self.logMinCentroidFreq) / Self.logCentroidSpan
         let target = Float(min(1, max(0, mapped)))
         self.centroidEMA += self.centroidAlpha * (target - self.centroidEMA)
     }
 
     /// Positive spectral flux against the previous frame's *raw* bands, normalised
     /// 0…1 by a running peak (with a content floor, like ``bandPeaks``).
-    private func computeFlux(rawBands: [Float]) -> Float {
+    private func computeFlux() -> Float {
         var rawFlux: Float = 0
         for i in 0 ..< Self.bandCount {
-            let delta = rawBands[i] - self.prevRawBands[i]
+            let delta = self.rawBands[i] - self.prevRawBands[i]
             if delta > 0 {
                 rawFlux += delta
             }

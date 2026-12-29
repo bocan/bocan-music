@@ -102,7 +102,8 @@ struct CrossfadeMixBufferTests {
             let samples = try PCMBuffers.samples(output, channel: channel)
             #expect(samples.count == length)
             for (frame, sample) in samples.enumerated() {
-                #expect(sample == CrossfadeMix.gains(atFrame: frame, of: length).outgoing)
+                let expected = CrossfadeMix.gains(atFrame: frame, of: length).outgoing
+                #expect(abs(sample - expected) < 1e-6, "frame \(frame): \(sample) vs \(expected)")
             }
         }
     }
@@ -119,7 +120,8 @@ struct CrossfadeMixBufferTests {
 
         let samples = try PCMBuffers.samples(output, channel: 1)
         for (frame, sample) in samples.enumerated() {
-            #expect(sample == CrossfadeMix.gains(atFrame: frame, of: length).incoming)
+            let expected = CrossfadeMix.gains(atFrame: frame, of: length).incoming
+            #expect(abs(sample - expected) < 1e-6, "frame \(frame): \(sample) vs \(expected)")
         }
     }
 
@@ -148,8 +150,8 @@ struct CrossfadeMixBufferTests {
         try CrossfadeMix.mix(outgoing: outgoing, incoming: incoming, into: output, startFrame: 1000, length: length)
 
         let samples = try PCMBuffers.samples(output)
-        #expect(samples[0] == CrossfadeMix.gains(atFrame: 1000, of: length).outgoing)
-        #expect(samples[499] == CrossfadeMix.gains(atFrame: 1499, of: length).outgoing)
+        #expect(abs(samples[0] - CrossfadeMix.gains(atFrame: 1000, of: length).outgoing) < 1e-6)
+        #expect(abs(samples[499] - CrossfadeMix.gains(atFrame: 1499, of: length).outgoing) < 1e-6)
     }
 
     @Test("A missing outgoing buffer contributes silence")
@@ -163,7 +165,8 @@ struct CrossfadeMixBufferTests {
 
         let samples = try PCMBuffers.samples(output)
         for (index, sample) in samples.enumerated() {
-            #expect(sample == CrossfadeMix.gains(atFrame: 200 + index, of: length).incoming)
+            let expected = CrossfadeMix.gains(atFrame: 200 + index, of: length).incoming
+            #expect(abs(sample - expected) < 1e-6, "index \(index): \(sample) vs \(expected)")
         }
     }
 
@@ -179,7 +182,7 @@ struct CrossfadeMixBufferTests {
 
         let samples = try PCMBuffers.samples(output)
         #expect(samples.count == 600)
-        #expect(samples[299] == CrossfadeMix.gains(atFrame: 299, of: length).outgoing)
+        #expect(abs(samples[299] - CrossfadeMix.gains(atFrame: 299, of: length).outgoing) < 1e-6)
         #expect(samples[300 ..< 600].allSatisfy { $0 == 0 })
     }
 

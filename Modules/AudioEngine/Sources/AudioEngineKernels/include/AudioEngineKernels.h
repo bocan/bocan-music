@@ -47,6 +47,60 @@ typedef struct {
 @property(nonatomic, readonly) BocanCrossfeedState *renderState;
 @end
 
+// MARK: - Vectorized DSP compute kernels
+
+/// Precomputed K-weighting 2-stage biquad coefficients and 2-sample state-space
+/// lookahead matrices for `BocanEBUR128ProcessChunk`.
+typedef struct {
+    double b0_1, b1_1, b2_1, a1_1, a2_1;
+    double b0_2, b1_2, b2_2, a1_2, a2_2;
+    double g1_1, g2_1, h1_0, h1_1;
+    double a1_00, a12_00, a12_01, a12_10, a12_11;
+    double g1_2, g2_2, h2_0, h2_1;
+    double a2_00, a22_00, a22_01, a22_10, a22_11;
+} BocanEBUR128Coeffs;
+
+/// Precompute the state-space lookahead matrices for a pair of DF2T biquads.
+void BocanEBUR128InitCoeffs(
+    BocanEBUR128Coeffs *out,
+    double b0_1, double b1_1, double b2_1, double a1_1, double a2_1,
+    double b0_2, double b1_2, double b2_2, double a1_2, double a2_2
+);
+
+/// Process `count` stereo samples through the two cascaded K-weighting biquads
+/// in Double precision (2-lane NEON `float64x2_t`, L and R in parallel) using
+/// 2-sample state-space lookahead to halve the serial FMA recurrence depth.
+/// Simultaneously accumulates squared output energy and exact input peak
+/// magnitude (for linear-interpolated true-peak, which equals max |x| by
+/// convexity of |.|).
+void BocanEBUR128ProcessChunk(
+    const float *left, const float *right, uint32_t count,
+    const BocanEBUR128Coeffs *coeffs,
+    double *s1L, double *s2L, double *s1R, double *s2R,
+    double *t1L, double *t2L, double *t1R, double *t2R,
+    double *sumSqL, double *sumSqR,
+    float *peakL, float *peakR
+);
+
+/// Mix `count` stereo frames where both outgoing and incoming are present,
+/// strictly inside `[0, length)`. Uses a 4-lane NEON Double complex-phasor
+/// recurrence re-anchored from exact `cos`/`sin` every 256 frames (zero heap
+/// allocations, max error ~1e-7 vs scalar Double trig).
+void BocanCrossfadeMixStereoF64(
+    const float *outL, const float *outR,
+    const float *inL, const float *inR,
+    float *dstL, float *dstR,
+    int64_t startFrame, int64_t length, uint32_t count
+);
+
+/// Incoming-only fade tail for stereo frames strictly inside `[0, length)`
+/// when the outgoing track has ended.
+void BocanCrossfadeFadeInStereoF64(
+    const float *inL, const float *inR,
+    float *dstL, float *dstR,
+    int64_t startFrame, int64_t length, uint32_t count
+);
+
 // MARK: - Overload watch (#739)
 //
 // Core Audio reports an IO cycle that missed its deadline through the
