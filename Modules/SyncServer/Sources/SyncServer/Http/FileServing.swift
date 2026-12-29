@@ -421,7 +421,7 @@ struct FileServing {
 
     /// The wire episode id: the first 32 hex digits of the GUID's SHA-256.
     static func guidHash(_ guid: String) -> String {
-        String(SHA256.hash(data: Data(guid.utf8)).map { String(format: "%02x", $0) }.joined().prefix(32))
+        ManifestBuilder.sha256HexPrefix32(guid)
     }
 
     private static func fileSize(_ url: URL) throws -> Int64 {

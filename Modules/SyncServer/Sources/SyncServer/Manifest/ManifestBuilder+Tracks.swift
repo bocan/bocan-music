@@ -6,6 +6,20 @@ import Persistence
 // MARK: - Tracks
 
 extension ManifestBuilder {
+    /// A library root with its trailing-slash match prefix precomputed once per build.
+    struct PreparedRoot: Sendable {
+        let root: LibraryRoot
+        let prefix: String
+        let prefixUTF8: [UInt8]
+
+        init(_ root: LibraryRoot) {
+            self.root = root
+            let prefix = root.path == "/" ? "/" : root.path + "/"
+            self.prefix = prefix
+            self.prefixUTF8 = Array(prefix.utf8)
+        }
+    }
+
     /// What a track row is resolved against: the library roots for `relPath`,
     /// and the artist and album names by id.
     struct TrackLookups {
@@ -36,46 +50,78 @@ extension ManifestBuilder {
         preset: TranscodePreset?,
         ledger: [Int64: SyncTranscode]
     ) -> [ManifestTrack] {
-        let candidates = allTracks
-            .filter { !$0.disabled }
-            .filter { $0.id.map { profileTrackIds.contains($0) } ?? false }
-            .sorted { ($0.id ?? 0) < ($1.id ?? 0) }
+        self.buildTracksWithPaths(
+            allTracks: allTracks,
+            profileTrackIds: profileTrackIds,
+            lookups: lookups,
+            preparedRoots: lookups.roots.map(PreparedRoot.init),
+            preset: preset,
+            ledger: ledger
+        ).tracks
+    }
+
+    func buildTracksWithPaths(
+        allTracks: [Track],
+        profileTrackIds: Set<Int64>,
+        lookups: TrackLookups,
+        preparedRoots: [PreparedRoot],
+        preset: TranscodePreset?,
+        ledger: [Int64: SyncTranscode]
+    ) -> (tracks: [ManifestTrack], filePaths: [String]) {
+        var candidates: [Track] = []
+        candidates.reserveCapacity(min(allTracks.count, profileTrackIds.count))
+        for track in allTracks where !track.disabled {
+            if let id = track.id, profileTrackIds.contains(id) {
+                candidates.append(track)
+            }
+        }
+        candidates.sort { ($0.id ?? 0) < ($1.id ?? 0) }
 
         var result: [ManifestTrack] = []
+        result.reserveCapacity(candidates.count)
+        var filePaths: [String] = []
+        filePaths.reserveCapacity(candidates.count)
         var skipped = 0
         var awaiting = 0
+        var pathScratch: [UInt8] = []
+        pathScratch.reserveCapacity(256)
 
         for track in candidates {
             guard let id = track.id else { continue }
-            guard let hash = track.contentHash else { skipped += 1
+            guard let hash = track.contentHash else {
+                skipped += 1
                 continue
             }
-            guard let relPath = Self.relPath(for: track.fileURL, roots: lookups.roots) else { skipped += 1
+            guard let resolved = Self.resolvePath(for: track.fileURL, preparedRoots: preparedRoots, scratch: &pathScratch) else {
+                skipped += 1
                 continue
             }
             if let preset, TranscodeCoordinator.needsTranscode(track, preset: preset) {
                 // ADR-088 served-bytes rule: describe the artifact, and only
                 // once it is prepared (the same gate shape as a missing hash);
                 // the sync grows as the coordinator's pass progresses.
-                guard let row = ledger[id] else { awaiting += 1
+                guard let row = ledger[id] else {
+                    awaiting += 1
                     continue
                 }
                 result.append(self.makeArtifactTrack(
                     track,
                     id: id,
-                    relPath: relPath,
+                    relPath: resolved.relPath,
                     artifact: PreparedArtifact(row: row, preset: preset),
                     lookups: lookups
                 ))
+                filePaths.append(resolved.fullPath)
                 continue
             }
             result.append(self.makeTrack(
                 track,
                 id: id,
-                file: TrackFile(relPath: relPath, size: track.fileSize, sha256: hash, format: track.fileFormat),
+                file: TrackFile(relPath: resolved.relPath, size: track.fileSize, sha256: hash, format: track.fileFormat),
                 clip: nil,
                 lookups: lookups
             ))
+            filePaths.append(resolved.fullPath)
         }
 
         if skipped > 0 {
@@ -84,7 +130,8 @@ extension ManifestBuilder {
         if awaiting > 0 {
             self.log.debug("manifest.tracks.awaiting_transcode", ["count": awaiting])
         }
-        return result.sorted { $0.id < $1.id }
+        // `candidates` is already sorted by ascending track id.
+        return (result, filePaths)
     }
 
     /// A manifest entry whose file-describing fields are the prepared
@@ -122,8 +169,31 @@ extension ManifestBuilder {
 
     /// The artifact's relPath: the source path with the preset's extension,
     /// so the bytes and the filename agree on the phone.
+    /// Matches `NSString.deletingPathExtension + "." + ext`.
     static func swapExtension(_ relPath: String, to ext: String) -> String {
-        (relPath as NSString).deletingPathExtension + "." + ext
+        let utf8 = relPath.utf8
+        var lastSlash: String.UTF8View.Index?
+        var lastDot: String.UTF8View.Index?
+        var i = utf8.startIndex
+        while i < utf8.endIndex {
+            let b = utf8[i]
+            if b == 0x2F /* / */ {
+                lastSlash = i
+                lastDot = nil
+            } else if b == 0x2E /* . */ {
+                lastDot = i
+            }
+            i = utf8.index(after: i)
+        }
+        let stemEnd: String.UTF8View.Index
+        if let dot = lastDot {
+            let fileNameStart = lastSlash.map { utf8.index(after: $0) } ?? utf8.startIndex
+            // Leading dot (e.g. ".hidden") is not an extension delimiter in NSString.
+            stemEnd = dot == fileNameStart ? utf8.endIndex : dot
+        } else {
+            stemEnd = utf8.endIndex
+        }
+        return String(relPath[..<stemEnd]) + "." + ext
     }
 
     private func makeTrack(
@@ -183,17 +253,143 @@ extension ManifestBuilder {
     /// Derives the sanitized relative path of a `file://` URL within a library
     /// root, or `nil` if the track is under no known root or the path is unsafe.
     static func relPath(for fileURL: String, roots: [LibraryRoot]) -> String? {
+        var scratch: [UInt8] = []
+        return Self.resolvePath(for: fileURL, preparedRoots: roots.map(PreparedRoot.init), scratch: &scratch)?.relPath
+    }
+
+    static func relPath(for fileURL: String, preparedRoots: [PreparedRoot]) -> String? {
+        var scratch: [UInt8] = []
+        return Self.resolvePath(for: fileURL, preparedRoots: preparedRoots, scratch: &scratch)?.relPath
+    }
+
+    /// Fast path for standard `file:///` URLs without query/fragment, avoiding
+    /// CFURL parsing, reusing a scratch buffer for percent-decoding, matching
+    /// root prefixes on raw UTF-8 bytes, and skipping NFC normalization for
+    /// pure-ASCII paths. Falls back to `URL(string:)` for any unusual syntax.
+    private static func resolvePath(
+        for fileURL: String,
+        preparedRoots: [PreparedRoot],
+        scratch: inout [UInt8]
+    ) -> (fullPath: String, relPath: String)? {
+        if Self.decodeStandardFilePath(fileURL, into: &scratch) {
+            return scratch.withUnsafeBufferPointer { buf -> (String, String)? in
+                guard let base = buf.baseAddress else { return nil }
+                let count = buf.count
+                for prepared in preparedRoots {
+                    let prefixLen = prepared.prefixUTF8.count
+                    guard count > prefixLen else { continue }
+                    let matched = prepared.prefixUTF8.withUnsafeBufferPointer { pbuf -> Bool in
+                        guard let pbase = pbuf.baseAddress else { return false }
+                        return memcmp(base, pbase, prefixLen) == 0
+                    }
+                    guard matched else { continue }
+                    // Reject leading '/' (double slash after prefix) and any ".." substring.
+                    if base[prefixLen] == 0x2F /* / */ {
+                        return nil
+                    }
+                    var isASCII = true
+                    var prevDot = false
+                    for i in prefixLen ..< count {
+                        let b = base[i]
+                        if b >= 0x80 {
+                            isASCII = false
+                        }
+                        if b == 0x2E /* . */ {
+                            if prevDot {
+                                return nil
+                            }
+                            prevDot = true
+                        } else {
+                            prevDot = false
+                        }
+                    }
+                    let relBuf = UnsafeBufferPointer(start: base + prefixLen, count: count - prefixLen)
+                    let relative = isASCII
+                        ? String(decoding: relBuf, as: UTF8.self)
+                        : String(decoding: relBuf, as: UTF8.self).precomposedStringWithCanonicalMapping
+                    if !isASCII, relative.isEmpty || relative.hasPrefix("/") || relative.contains("..") {
+                        return nil
+                    }
+                    let fullPath = String(decoding: buf, as: UTF8.self)
+                    return (fullPath, relative)
+                }
+                return nil
+            }
+        }
+
+        // Fallback for non-`file:///` or URLs with query/fragment/invalid percent escape.
         guard let url = URL(string: fileURL) else { return nil }
         let path = url.path
-        for root in roots {
-            let prefix = root.path == "/" ? "/" : root.path + "/"
+        for prepared in preparedRoots {
+            let prefix = prepared.prefix
             guard path.hasPrefix(prefix) else { continue }
             let relative = String(path.dropFirst(prefix.count)).precomposedStringWithCanonicalMapping
             if relative.isEmpty || relative.hasPrefix("/") || relative.contains("..") {
                 return nil
             }
-            return relative
+            return (path, relative)
         }
+        return nil
+    }
+
+    /// Decodes a standard `file:///` URL path (no `?`, `#`, or `;`) directly
+    /// into `scratch`, returning `false` if the caller should fall back to `URL(string:)`.
+    private static func decodeStandardFilePath(_ fileURL: String, into scratch: inout [UInt8]) -> Bool {
+        var copy = fileURL
+        return copy.withUTF8 { utf8 in
+            let n = utf8.count
+            // Minimum prefix: "file:///" (8 bytes). Keep the leading '/' at index 7.
+            guard n >= 8,
+                  utf8[0] == 0x66, utf8[1] == 0x69, utf8[2] == 0x6C, utf8[3] == 0x65,
+                  utf8[4] == 0x3A, utf8[5] == 0x2F, utf8[6] == 0x2F, utf8[7] == 0x2F
+            else {
+                return false
+            }
+            let pathStart = 7
+            let pathLen = n - pathStart
+            var hasPercent = false
+            for i in pathStart ..< n {
+                let b = utf8[i]
+                if b == 0x25 /* % */ {
+                    hasPercent = true
+                } else if b == 0x3F /* ? */ || b == 0x23 /* # */ || b == 0x3B /* ; */ {
+                    return false
+                }
+            }
+            scratch.removeAll(keepingCapacity: true)
+            if !hasPercent {
+                if let base = utf8.baseAddress {
+                    scratch.append(contentsOf: UnsafeBufferPointer(start: base + pathStart, count: pathLen))
+                }
+                return true
+            }
+            scratch.reserveCapacity(pathLen)
+            var i = pathStart
+            while i < n {
+                let b = utf8[i]
+                if b == 0x25 /* % */ {
+                    guard i + 2 < n,
+                          let hi = Self.hexValue(utf8[i + 1]),
+                          let lo = Self.hexValue(utf8[i + 2])
+                    else {
+                        return false
+                    }
+                    scratch.append((hi << 4) | lo)
+                    i += 3
+                } else {
+                    scratch.append(b)
+                    i += 1
+                }
+            }
+            return true
+        }
+    }
+
+    @inline(__always)
+    private static func hexValue(_ byte: UInt8) -> UInt8? {
+        if byte >= 0x30 && byte <= 0x39 { return byte - 0x30 }
+        if byte >= 0x41 && byte <= 0x46 { return byte - 0x37 }
+        if byte >= 0x61 && byte <= 0x66 { return byte - 0x57 }
         return nil
     }
 }
