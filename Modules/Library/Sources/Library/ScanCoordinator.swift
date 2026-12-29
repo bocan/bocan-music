@@ -106,28 +106,20 @@ actor ScanCoordinator {
 
     /// Seeds the change detector with the enabled tracks under `roots`.
     ///
+    /// Uses a lightweight SQL projection (`fetchEnabledSeedInfo`) and memoizes
+    /// parent-directory `realpath(3)` calls so 10,000 tracks in 500 folders
+    /// issue ~500 syscalls instead of 10,000.
+    ///
     /// - Returns: `false` when the library could not be read; the error and
     ///   the finished events are already emitted and the scan must stop.
-    private func seedChangeDetector(
+    func seedChangeDetector(
         roots: [(url: URL, rootID: Int64)],
         start: ContinuousClock.Instant,
         emit: @Sendable (ScanProgress) -> Void
     ) async -> Bool {
-        // Seed the change detector from the current DB state — but only with
-        // tracks that belong to the roots we are about to scan.  Seeding with
-        // the entire library would mark every out-of-scope track as "removed"
-        // when a partial scan (e.g. a single newly-added file) completes.
-        // Disabled tracks are intentionally excluded from the seed so they are
-        // treated as new and re-imported (clearing their disabled flag).
-        // Both quick and full scans seed so that deleted files are pruned in
-        // either mode.
-        // A failed read must not read as an empty library: the seed is what
-        // makes deleted files prunable and keeps known files from looking new,
-        // so the scan stops here rather than re-importing everything and
-        // pruning nothing (#481).
-        let allTracks: [Track]
+        let seedRows: [TrackRepository.SeedInfo]
         do {
-            allTracks = try await self.trackRepo.fetchAllIncludingDisabled()
+            seedRows = try await self.trackRepo.fetchEnabledSeedInfo()
         } catch {
             self.log.error("scan.seed_failed", ["error": String(reflecting: error)])
             emit(.error(url: nil, error: error))
@@ -141,31 +133,146 @@ actor ScanCoordinator {
             )))
             return false
         }
-        // Normalize roots to filesystem paths with symlinks resolved (e.g.
-        // `/var` → `/private/var`).  Without this, a root URL of
-        // `file:///var/folders/...` never prefix-matches a stored track URL
-        // of `file:///private/var/folders/...` and the seed becomes empty,
-        // disabling removal detection.  We use `realpath(3)` because
-        // `URL.resolvingSymlinksInPath()` only normalizes when the target
-        // file actually exists, which is unreliable for tracks whose files
-        // have been removed since import.
+
         let rootPaths: [String] = roots.compactMap { Self.canonicalPath($0.url.path) }
-        let scopedEnabledTracks = allTracks.filter { track in
-            guard !track.disabled else { return false }
-            guard let trackURL = URL(string: track.fileURL) else { return false }
-            let trackPath = Self.canonicalPath(trackURL.path) ?? trackURL.path
-            // Equality is the single-file root: a directory does not contain itself (#646).
-            return rootPaths.contains { $0 == trackPath || LibraryRoot.directory($0, contains: trackPath) }
-        }
-        await self.changeDetector.seed(scopedEnabledTracks.map {
-            ChangeDetector.KnownFile(
-                url: $0.fileURL,
-                mtime: $0.fileMtime,
-                size: $0.fileSize,
-                hasTagMap: $0.extendedTags != nil
-            )
+        let rootPathSet = Set(rootPaths)
+        // Parent directories of roots, so a single-file root (#646) is still matched
+        // when its enclosing folder is not itself inside any root.
+        let rootParentDirs: Set<String> = Set(rootPaths.compactMap { root in
+            guard let slash = root.lastIndex(of: "/"), slash != root.startIndex else { return nil }
+            return String(root[..<slash])
         })
+
+        enum ParentMatch {
+            case inside
+            case checkFile(canonicalParent: String)
+            case outside
+        }
+
+        // Fast single-root prefix cache: for each directory parent, store whether
+        // children are unconditionally inside, unconditionally outside, or need a
+        // single-file-root check. A 1-entry MRU byte buffer catches consecutive
+        // rows in the same folder with zero String allocations or Dictionary lookups.
+        var parentCache: [String: ParentMatch] = [:]
+        parentCache.reserveCapacity(512)
+        var lastParentBytes: [UInt8] = []
+        lastParentBytes.reserveCapacity(128)
+        var lastParentMatch: ParentMatch = .outside
+        var knownFiles: [ChangeDetector.KnownFile] = []
+        knownFiles.reserveCapacity(seedRows.count)
+
+        for row in seedRows {
+            let urlStr = row.fileURL
+            let inside: Bool
+            if urlStr.hasPrefix("file:///") && !urlStr.utf8.contains(0x25) {
+                let rawParent = urlStr.utf8.withContiguousStorageIfAvailable { buf -> (start: Int, end: Int)? in
+                    guard let base = buf.baseAddress else { return nil }
+                    let start = 7 // index of leading '/' after "file://"
+                    var slash = buf.count - 1
+                    while slash > start {
+                        if base[slash] == 0x2F { return (start, slash) }
+                        slash -= 1
+                    }
+                    return nil
+                }
+                if let maybeRange = rawParent, let range = maybeRange {
+                    let parentLen = range.end - range.start
+                    let sameAsLast = parentLen == lastParentBytes.count && urlStr.utf8.withContiguousStorageIfAvailable { buf -> Bool in
+                        guard let base = buf.baseAddress else { return false }
+                        return lastParentBytes.withUnsafeBufferPointer { lp in
+                            guard let lpBase = lp.baseAddress else { return false }
+                            return memcmp(base + range.start, lpBase, parentLen) == 0
+                        }
+                    } ?? false
+                    let match: ParentMatch
+                    if sameAsLast {
+                        match = lastParentMatch
+                    } else {
+                        let parentStr = urlStr.utf8.withContiguousStorageIfAvailable { buf -> String in
+                            guard let base = buf.baseAddress else { return "" }
+                            return String(decoding: UnsafeBufferPointer(start: base + range.start, count: parentLen), as: UTF8.self)
+                        } ?? ""
+                        if let cached = parentCache[parentStr] {
+                            match = cached
+                        } else {
+                            let canonicalParent = Self.canonicalPath(parentStr) ?? parentStr
+                            if rootPaths.contains(where: {
+                                $0 == canonicalParent || LibraryRoot.directory($0, contains: canonicalParent)
+                            }) {
+                                match = .inside
+                            } else if rootParentDirs.contains(canonicalParent) {
+                                match = .checkFile(canonicalParent: canonicalParent)
+                            } else {
+                                match = .outside
+                            }
+                            parentCache[parentStr] = match
+                        }
+                        lastParentBytes.removeAll(keepingCapacity: true)
+                        urlStr.utf8.withContiguousStorageIfAvailable { buf in
+                            guard let base = buf.baseAddress else { return }
+                            lastParentBytes.append(contentsOf: UnsafeBufferPointer(start: base + range.start, count: parentLen))
+                        }
+                        lastParentMatch = match
+                    }
+                    switch match {
+                    case .inside:
+                        inside = true
+                    case .outside:
+                        inside = false
+                    case let .checkFile(canonicalParent):
+                        let fileName = urlStr.utf8.withContiguousStorageIfAvailable { buf -> String in
+                            guard let base = buf.baseAddress else { return "" }
+                            let start = range.end + 1
+                            return String(decoding: UnsafeBufferPointer(start: base + start, count: buf.count - start), as: UTF8.self)
+                        } ?? ""
+                        let trackPath = canonicalParent == "/" ? "/\(fileName)" : "\(canonicalParent)/\(fileName)"
+                        inside = rootPathSet.contains(trackPath)
+                    }
+                } else {
+                    guard let rawPath = Self.filePath(fromURLString: urlStr) else { continue }
+                    let trackPath = Self.canonicalPath(rawPath) ?? rawPath
+                    inside = rootPaths.contains { $0 == trackPath || LibraryRoot.directory($0, contains: trackPath) }
+                }
+            } else {
+                guard let rawPath = Self.filePath(fromURLString: urlStr) else { continue }
+                let trackPath: String
+                if let slash = rawPath.lastIndex(of: "/"), slash != rawPath.startIndex {
+                    let parent = String(rawPath[..<slash])
+                    let fileName = rawPath[rawPath.index(after: slash)...]
+                    let canonicalParent = Self.canonicalPath(parent) ?? parent
+                    trackPath = canonicalParent == "/" ? "/\(fileName)" : "\(canonicalParent)/\(fileName)"
+                } else {
+                    trackPath = Self.canonicalPath(rawPath) ?? rawPath
+                }
+                inside = rootPaths.contains { $0 == trackPath || LibraryRoot.directory($0, contains: trackPath) }
+            }
+            if inside {
+                knownFiles.append(ChangeDetector.KnownFile(
+                    url: urlStr,
+                    mtime: row.fileMtime,
+                    size: row.fileSize,
+                    hasTagMap: row.hasTagMap
+                ))
+            }
+        }
+        await self.changeDetector.seed(knownFiles)
         return true
+    }
+
+    /// Fast path extracting a POSIX path from a `file://` URL string without
+    /// constructing `Foundation.URL` for every row.
+    private static func filePath(fromURLString string: String) -> String? {
+        guard string.hasPrefix("file://") else {
+            return URL(string: string)?.path
+        }
+        let rest = string.dropFirst("file://".count)
+        guard rest.hasPrefix("/") else {
+            return URL(string: string)?.path
+        }
+        if !rest.utf8.contains(0x25) { // '%'
+            return String(rest)
+        }
+        return String(rest).removingPercentEncoding ?? URL(string: string)?.path
     }
 
     /// Reads the opt-in iCloud download setting; a failed read counts as off.
@@ -185,8 +292,12 @@ actor ScanCoordinator {
         return iCloudDownload
     }
 
-    /// Walks every root and imports each file found, at most
-    /// `settings.concurrency` at a time.
+    /// Batch size for folding parsed files into a single SQLite write transaction.
+    private static let importBatchSize = 128
+
+    /// Walks every root and imports each file found, parsing tags up to
+    /// `settings.concurrency` at a time and flushing ready-to-import files in
+    /// batches via `TrackImporter.importBatch`.
     private func walkAndImport(
         roots: [(url: URL, rootID: Int64)],
         mode: ScanMode,
@@ -196,18 +307,36 @@ actor ScanCoordinator {
         let supported = settings.supported
         let concurrency = settings.concurrency
         let iCloudDownload = settings.iCloudDownload
-        // Feed the FileWalker stream directly into a bounded TaskGroup so
-        // importing overlaps the walk and peak memory stays O(concurrency)
-        // rather than O(library size). Previously every discovered (URL,
-        // rootID) pair was buffered into an array before a single import
-        // started (~10k pairs at once on a large library). See #267.
+        let importer = TrackImporter(
+            artistRepo: self.artistRepo,
+            albumRepo: self.albumRepo,
+            trackRepo: self.trackRepo,
+            lyricsRepo: self.lyricsRepo,
+            coverArtCache: self.coverArtCache
+        )
+
+        enum PrepareOutcome: Sendable {
+            case ready(file: ScannedFile, tags: TrackTags, existingTrack: Track?, bookmark: Data?)
+            case finished(ImportResult)
+        }
+
         return await withTaskGroup(
-            of: (url: URL, result: ImportResult).self,
+            of: PrepareOutcome.self,
             returning: [ImportResult].self
         ) { group in
             var inFlight = 0
             var collected: [ImportResult] = []
+            var pending: [(file: ScannedFile, tags: TrackTags, existingTrack: Track?, bookmark: Data?)] = []
+            pending.reserveCapacity(Self.importBatchSize)
             var walked = 0
+
+            func flushPending() async {
+                guard !pending.isEmpty else { return }
+                let batch = pending
+                pending.removeAll(keepingCapacity: true)
+                let results = await self.importPreparedBatch(batch, importer: importer, emit: emit)
+                collected.append(contentsOf: results)
+            }
 
             rootLoop: for root in roots {
                 for await fileURL in FileWalker.walk(
@@ -221,36 +350,152 @@ actor ScanCoordinator {
                     walked += 1
                     emit(.walking(currentPath: fileURL.path, walked: walked))
 
-                    // Throttle to the concurrency window: once `concurrency`
-                    // imports are in flight, wait for one to finish before
-                    // dispatching the next discovered file.
                     if inFlight >= concurrency {
-                        if let r = await group.next() {
-                            collected.append(r.result)
+                        if let outcome = await group.next() {
                             inFlight -= 1
+                            switch outcome {
+                            case let .ready(file, tags, existingTrack, bookmark):
+                                pending.append((file, tags, existingTrack, bookmark))
+                                if pending.count >= Self.importBatchSize {
+                                    await flushPending()
+                                }
+                            case let .finished(result):
+                                collected.append(result)
+                            }
                         }
                     }
 
                     inFlight += 1
                     let url = fileURL
                     let scanMode = mode
-                    // ADR-004 audit M4: scan import work runs at `.utility` so it
-                    // doesn't steal CPU priority from playback (engine + queue
-                    // operate at higher default priorities).
                     group.addTask(priority: .utility) {
-                        let result = await self.importOne(url: url, mode: scanMode, emit: emit)
-                        return (url, result)
+                        switch await self.prepareOne(url: url, mode: scanMode, emit: emit) {
+                        case let .ready(file, tags, existingTrack, bookmark):
+                            return .ready(file: file, tags: tags, existingTrack: existingTrack, bookmark: bookmark)
+                        case let .finished(result):
+                            return .finished(result)
+                        }
                     }
                 }
                 if Task.isCancelled {
                     break
                 }
             }
-            // Drain remaining
-            for await r in group {
-                collected.append(r.result)
+
+            for await outcome in group {
+                switch outcome {
+                case let .ready(file, tags, existingTrack, bookmark):
+                    pending.append((file, tags, existingTrack, bookmark))
+                    if pending.count >= Self.importBatchSize {
+                        await flushPending()
+                    }
+                case let .finished(result):
+                    collected.append(result)
+                }
             }
+            await flushPending()
             return collected
+        }
+    }
+
+    private enum PrepareFileResult: Sendable {
+        case ready(file: ScannedFile, tags: TrackTags, existingTrack: Track?, bookmark: Data?)
+        case finished(ImportResult)
+    }
+
+    private func prepareOne(
+        url: URL,
+        mode: ScanMode,
+        emit: @Sendable (ScanProgress) -> Void
+    ) async -> PrepareFileResult {
+        guard !Task.isCancelled else { return .finished(.skipped) }
+
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let size = Int64(values?.fileSize ?? 0)
+        let mtime = Int64(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)
+        let file = ScannedFile(url: url, size: size, mtime: mtime)
+
+        let status = await self.changeDetector.check(url: url, mtime: mtime, size: size)
+        if mode == .quick, status == .unchanged || status == .unchangedWithoutTagMap {
+            if status == .unchangedWithoutTagMap {
+                await self.backfillTagMap(url: url)
+            }
+            emit(.processed(url: url, outcome: .skippedUnchanged))
+            return .finished(.skipped)
+        }
+
+        let tags: TrackTags
+        do {
+            tags = try self.tagReader.read(from: url)
+        } catch {
+            self.log.error("scan.tag_read_failed", ["url": url.path, "error": "\(error)"])
+            emit(.error(url: url, error: error))
+            return .finished(.error)
+        }
+
+        var existingTrack: Track?
+        do {
+            existingTrack = try await self.trackRepo.fetchOne(fileURL: url.absoluteString)
+        } catch {
+            self.log.error("scan.existing_lookup_failed", ["url": url.path, "error": String(reflecting: error)])
+            emit(.error(url: url, error: error))
+            return .finished(.error)
+        }
+        if existingTrack == nil {
+            existingTrack = await self.relinker.relink(url: url, size: size, mtime: mtime)
+        }
+        if let ex = existingTrack, let exID = ex.id, ex.userEdited, ex.albumID != nil,
+           let conflict = await self.resolveUserEditConflict(ex, exID: exID, tags: tags, file: file, emit: emit) {
+            return .finished(conflict)
+        }
+
+        let bookmark = self.bookmark(for: url, existingTrack: existingTrack)
+        return .ready(file: file, tags: tags, existingTrack: existingTrack, bookmark: bookmark)
+    }
+
+    private func importPreparedBatch(
+        _ batch: [(file: ScannedFile, tags: TrackTags, existingTrack: Track?, bookmark: Data?)],
+        importer: TrackImporter,
+        emit: @Sendable (ScanProgress) -> Void
+    ) async -> [ImportResult] {
+        let requests = batch.map { item in
+            TrackImporter.ImportRequest(
+                url: item.file.url,
+                bookmark: item.bookmark,
+                tags: item.tags,
+                fileMtime: item.file.mtime,
+                fileSize: item.file.size,
+                existing: .known(item.existingTrack)
+            )
+        }
+        do {
+            let ids = try await importer.importBatch(requests)
+            var results: [ImportResult] = []
+            results.reserveCapacity(batch.count)
+            for (item, id) in zip(batch, ids) {
+                if item.existingTrack == nil {
+                    emit(.processed(url: item.file.url, outcome: .inserted(trackID: id)))
+                    results.append(.inserted(id))
+                } else {
+                    emit(.processed(url: item.file.url, outcome: .updated(trackID: id)))
+                    results.append(.updated(id))
+                }
+            }
+            return results
+        } catch {
+            // Fall back to per-file imports so one bad track cannot sink the batch.
+            var results: [ImportResult] = []
+            results.reserveCapacity(batch.count)
+            for item in batch {
+                let res = await self.importAndReport(
+                    file: item.file,
+                    tags: item.tags,
+                    existingTrack: item.existingTrack,
+                    emit: emit
+                )
+                results.append(res)
+            }
+            return results
         }
     }
 

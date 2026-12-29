@@ -105,6 +105,30 @@ actor CoverArtCache {
     /// New bytes written since the last sweep check.
     private var bytesSinceSweep = 0
 
+    /// Cached state for hashes confirmed to exist both on disk and in the DB.
+    private struct KnownEntry {
+        let path: String
+        let hasSource: Bool
+        var lastTouched: ContinuousClock.Instant
+    }
+
+    /// In-memory map of `sha256 -> KnownEntry` to avoid redundant ImageIO
+    /// header decoding, DB writes, and `utimes` syscalls on duplicate hits.
+    private var knownEntries: [String: KnownEntry] = [:]
+
+    /// Minimum interval between LRU mtime touches on duplicate hits.
+    private let touchThrottleInterval: Duration = .seconds(60)
+
+    /// Cover art prepared on disk whose DB row still needs to be persisted
+    /// (used by `TrackImporter` to fold the row write into its single transaction).
+    struct PreparedArt: Sendable {
+        let hash: String
+        let path: String
+        let record: CoverArt?
+        let isNew: Bool
+        let source: String
+    }
+
     // MARK: - Init
 
     init(
@@ -148,30 +172,19 @@ actor CoverArtCache {
     func persist(_ arts: [ExtractedCoverArt], source: String) async throws -> (hash: String, path: String)? {
         guard !arts.isEmpty else { return nil }
         var first: (hash: String, path: String)?
+        let clock = ContinuousClock()
         for art in arts {
-            let hash = art.sha256
-            let prefix = String(hash.prefix(2))
-            let dir = self.cacheRoot.appendingPathComponent(prefix, isDirectory: true)
-            let fileURL = dir.appendingPathComponent("\(hash).\(art.fileExtension)")
-
-            // Resize-if-needed: very large art is kept verbatim under
-            // `originals/` and a downsampled copy is written to the working path.
-            let resized = self.downsampleIfNeeded(data: art.data, fileExtension: art.fileExtension)
-
-            try self.writeIfAbsent(art, resized: resized, to: fileURL, in: dir, hash: hash)
-
-            let record = CoverArt(
-                hash: hash,
-                path: fileURL.path,
-                width: resized.pixelSize.map { Int($0.width) },
-                height: resized.pixelSize.map { Int($0.height) },
-                format: art.fileExtension == "jpg" ? "jpeg" : art.fileExtension,
-                byteSize: resized.data.count,
-                source: source
-            )
-            try await self.repo.save(record)
+            let prepared = try await self.prepareOne(art, source: source, clock: clock)
+            if let record = prepared.record {
+                try await self.repo.save(record)
+                self.knownEntries[prepared.hash] = KnownEntry(
+                    path: prepared.path,
+                    hasSource: record.source != nil,
+                    lastTouched: clock.now
+                )
+            }
             if first == nil {
-                first = (hash: hash, path: fileURL.path)
+                first = (hash: prepared.hash, path: prepared.path)
             }
         }
 
@@ -183,6 +196,117 @@ actor CoverArtCache {
             await self.sweep()
         }
         return first
+    }
+
+    /// Prepares all `arts` on disk without touching the DB write lock when the
+    /// art is already cached. New rows are returned in `pendingRecords` so
+    /// `TrackImporter` can persist them inside its single SQLite transaction.
+    func prepare(_ arts: [ExtractedCoverArt], source: String) async throws -> (first: (hash: String, path: String), pending: [PreparedArt])? {
+        guard !arts.isEmpty else { return nil }
+        let clock = ContinuousClock()
+        var first: (hash: String, path: String)?
+        var pending: [PreparedArt] = []
+        for art in arts {
+            let prepared = try await self.prepareOne(art, source: source, clock: clock)
+            if prepared.record != nil {
+                pending.append(prepared)
+            }
+            if first == nil {
+                first = (hash: prepared.hash, path: prepared.path)
+            }
+        }
+        if self.bytesSinceSweep >= self.sweepThresholdBytes {
+            self.bytesSinceSweep = 0
+            await self.sweep()
+        }
+        guard let first else { return nil }
+        return (first: first, pending: pending)
+    }
+
+    /// Records prepared art as committed in the DB after the caller's write
+    /// transaction succeeds.
+    func recordPersisted(_ items: [PreparedArt]) {
+        let now = ContinuousClock.now
+        for item in items {
+            self.knownEntries[item.hash] = KnownEntry(
+                path: item.path,
+                hasSource: item.record?.source != nil || !item.source.isEmpty,
+                lastTouched: now
+            )
+        }
+    }
+
+    /// Ensures the working file for `art` is on disk and determines whether a
+    /// `cover_art` DB write is still required.
+    private func prepareOne(
+        _ art: ExtractedCoverArt,
+        source: String,
+        clock: ContinuousClock
+    ) async throws -> PreparedArt {
+        let hash = art.sha256
+        let fm = FileManager.default
+
+        // Fast path: hash already confirmed in memory and present on disk.
+        // Skips ImageIO header parsing/downsampling, SQLite writes, and
+        // throttles mtime touches.
+        if var known = self.knownEntries[hash], known.hasSource {
+            if fm.fileExists(atPath: known.path) {
+                let now = clock.now
+                if known.lastTouched.duration(to: now) >= self.touchThrottleInterval {
+                    try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: known.path)
+                    known.lastTouched = now
+                    self.knownEntries[hash] = known
+                }
+                return PreparedArt(hash: hash, path: known.path, record: nil, isNew: false, source: source)
+            }
+            // File disappeared externally; drop stale entry and rebuild.
+            self.knownEntries.removeValue(forKey: hash)
+        }
+
+        let prefix = String(hash.prefix(2))
+        let dir = self.cacheRoot.appendingPathComponent(prefix, isDirectory: true)
+        let fileURL = dir.appendingPathComponent("\(hash).\(art.fileExtension)")
+        let filePath = fileURL.path
+
+        // Second fast path: file already exists on disk from a prior session.
+        // Check DB before paying for ImageIO decoding.
+        if fm.fileExists(atPath: filePath) {
+            if let existing = try await self.repo.fetch(hash: hash), existing.source != nil {
+                let now = clock.now
+                self.knownEntries[hash] = KnownEntry(path: existing.path, hasSource: true, lastTouched: now)
+                return PreparedArt(hash: hash, path: existing.path, record: nil, isNew: false, source: source)
+            }
+            // File is on disk, DB row missing or lacks source: read dimensions
+            // cheaply without re-encoding or rewriting the file.
+            let pixelSize = self.imagePixelSize(data: art.data)
+            let byteSize = (try? fm.attributesOfItem(atPath: filePath)[.size] as? Int) ?? art.data.count
+            let record = CoverArt(
+                hash: hash,
+                path: filePath,
+                width: pixelSize.map { Int($0.width) },
+                height: pixelSize.map { Int($0.height) },
+                format: art.fileExtension == "jpg" ? "jpeg" : art.fileExtension,
+                byteSize: byteSize,
+                source: source
+            )
+            return PreparedArt(hash: hash, path: filePath, record: record, isNew: false, source: source)
+        }
+
+        // Resize-if-needed: very large art is kept verbatim under
+        // `originals/` and a downsampled copy is written to the working path.
+        let resized = self.downsampleIfNeeded(data: art.data, fileExtension: art.fileExtension)
+        try self.writeIfAbsent(art, resized: resized, to: fileURL, in: dir, hash: hash)
+
+        let record = CoverArt(
+            hash: hash,
+            path: filePath,
+            width: resized.pixelSize.map { Int($0.width) },
+            height: resized.pixelSize.map { Int($0.height) },
+            format: art.fileExtension == "jpg" ? "jpeg" : art.fileExtension,
+            byteSize: resized.data.count,
+            source: source
+        )
+        return PreparedArt(hash: hash, path: filePath, record: record, isNew: true, source: source)
     }
 
     /// Writes the working copy of `art` to `fileURL` when no file is there,
@@ -292,6 +416,7 @@ actor CoverArtCache {
             freed += entry.size
             evicted += 1
             if !entry.isOriginal {
+                self.knownEntries.removeValue(forKey: entry.hash)
                 await self.deleteRow(hash: entry.hash)
             }
         }
@@ -375,6 +500,20 @@ actor CoverArtCache {
         let data: Data
         let didDownsample: Bool
         let pixelSize: CGSize?
+    }
+
+    /// Reads image pixel dimensions without decoding or re-encoding the image.
+    private func imagePixelSize(data: Data) -> CGSize? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return nil
+        }
+        let opts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, opts as CFDictionary) as? [CFString: Any],
+              let widthNum = props[kCGImagePropertyPixelWidth] as? NSNumber,
+              let heightNum = props[kCGImagePropertyPixelHeight] as? NSNumber else {
+            return nil
+        }
+        return CGSize(width: widthNum.intValue, height: heightNum.intValue)
     }
 
     /// Returns a downsampled copy when the longest side exceeds `maxLongestSide`,
