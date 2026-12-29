@@ -1,6 +1,8 @@
 import Foundation
 import GRDB
 import Observability
+import SQLite3
+import Synchronization
 
 /// Thread-safe, actor-isolated gateway to the SQLite database.
 ///
@@ -236,22 +238,275 @@ public actor Database {
         try db.execute(sql: "PRAGMA recursive_triggers = ON")
     }
 
-    /// Registers the `REGEXP(pattern, value)` SQLite function.
+    /// Registers the `REGEXP(pattern, value)` SQLite function directly via
+    /// `sqlite3_create_function_v2` to eliminate per-row `DatabaseValue` boxing
+    /// and Swift `String` bridging allocations.
     ///
-    /// Uses `NSRegularExpression` with unanchored, case-insensitive matching.
-    /// The compiled expression is cached per connection.
+    /// Uses a 1-entry raw-byte MRU fast path plus a bounded 64-entry LRU cache
+    /// (`RegexCache`) per connection. Simple literal/alternation patterns get a
+    /// single-pass 128-bit first-byte bitmask ASCII scanner on pure-ASCII input,
+    /// falling back to cached `NSRegularExpression` for any non-ASCII bytes so
+    /// Unicode case-folding semantics remain identical.
     private static func registerREGEXP(in db: GRDB.Database) {
-        let function = DatabaseFunction("REGEXP", argumentCount: 2, pure: true) { dbValues in
-            guard
-                let pattern = String.fromDatabaseValue(dbValues[0]),
-                let value = String.fromDatabaseValue(dbValues[1]) else { return false }
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else {
+        guard let conn = db.sqliteConnection else { return }
+        let cache = RegexCache(capacity: 64)
+        let userData = Unmanaged.passRetained(cache).toOpaque()
+        let flags = SQLITE_UTF8 | SQLITE_DETERMINISTIC
+        sqlite3_create_function_v2(
+            conn,
+            "REGEXP",
+            2,
+            flags,
+            userData,
+            { ctx, argc, argv in
+                guard argc == 2,
+                      let argv,
+                      let v0 = argv[0],
+                      let v1 = argv[1],
+                      sqlite3_value_type(v0) != SQLITE_NULL,
+                      sqlite3_value_type(v1) != SQLITE_NULL,
+                      let rawUserData = sqlite3_user_data(ctx) else {
+                    sqlite3_result_int(ctx, 0)
+                    return
+                }
+                guard let patPtr = sqlite3_value_text(v0),
+                      let valPtr = sqlite3_value_text(v1) else {
+                    sqlite3_result_int(ctx, 0)
+                    return
+                }
+                let patLen = Int(sqlite3_value_bytes(v0))
+                let valLen = Int(sqlite3_value_bytes(v1))
+                let cache = Unmanaged<RegexCache>.fromOpaque(rawUserData).takeUnretainedValue()
+                let hit = cache.matchesUTF8(
+                    patternPtr: patPtr,
+                    patternLen: patLen,
+                    valuePtr: valPtr,
+                    valueLen: valLen
+                )
+                sqlite3_result_int(ctx, hit ? 1 : 0)
+            },
+            nil,
+            nil,
+            { rawUserData in
+                guard let rawUserData else { return }
+                Unmanaged<RegexCache>.fromOpaque(rawUserData).release()
+            }
+        )
+    }
+
+    /// Bounded per-connection cache for compiled `REGEXP` patterns.
+    ///
+    /// Guarded with an `NSLock` so the instance is safe across queues; on the
+    /// hot path a single raw-byte MRU slot avoids both `String` allocation and
+    /// dictionary hashing.
+    private final class RegexCache: Sendable {
+        final class ASCIIAlternations {
+            let needles: [[UInt8]]
+            let maskLo: UInt64 // bytes 0..63 (case-folded)
+            let maskHi: UInt64 // bytes 64..127 (case-folded)
+            let minLen: Int
+
+            init(needles: [[UInt8]]) {
+                self.needles = needles
+                var lo: UInt64 = 0
+                var hi: UInt64 = 0
+                var minLen = Int.max
+                for n in needles {
+                    let b = n[0]
+                    if b < 64 {
+                        lo |= 1 << UInt64(b)
+                    } else if b < 128 {
+                        hi |= 1 << UInt64(b - 64)
+                    }
+                    if n.count < minLen { minLen = n.count }
+                }
+                self.maskLo = lo
+                self.maskHi = hi
+                self.minLen = minLen
+            }
+        }
+
+        struct Entry {
+            let patternBytes: [UInt8]
+            let regex: NSRegularExpression?
+            let ascii: ASCIIAlternations?
+            var stamp: UInt64
+        }
+
+        struct CacheState: @unchecked Sendable {
+            var entries: [String: Entry] = [:]
+            var lastEntry: Entry?
+            var clock: UInt64 = 0
+        }
+
+        private let capacity: Int
+        private let state: Mutex<CacheState>
+
+        init(capacity: Int) {
+            self.capacity = max(1, capacity)
+            var initial = CacheState()
+            initial.entries.reserveCapacity(self.capacity)
+            self.state = Mutex(initial)
+        }
+
+        func matchesUTF8(
+            patternPtr: UnsafePointer<UInt8>,
+            patternLen: Int,
+            valuePtr: UnsafePointer<UInt8>,
+            valueLen: Int
+        ) -> Bool {
+            let entry = self.lookup(patternPtr: patternPtr, patternLen: patternLen)
+            if let ascii = entry.ascii {
+                let fast = Self.matchASCIIAlternations(ascii, ptr: valuePtr, len: valueLen)
+                if fast >= 0 {
+                    return fast != 0
+                }
+            }
+            guard let regex = entry.regex else {
                 return false
             }
-            let range = NSRange(value.startIndex..., in: value)
-            return regex.firstMatch(in: value, range: range) != nil
+            let value = String(decoding: UnsafeBufferPointer(start: valuePtr, count: valueLen), as: UTF8.self)
+            let range = NSRange(location: 0, length: value.utf16.count)
+            return regex.rangeOfFirstMatch(in: value, options: [], range: range).location != NSNotFound
         }
-        db.add(function: function)
+
+        private func lookup(patternPtr: UnsafePointer<UInt8>, patternLen: Int) -> Entry {
+            self.state.withLock { st in
+                if let last = st.lastEntry, last.patternBytes.count == patternLen {
+                    let same = last.patternBytes.withUnsafeBufferPointer { buf -> Bool in
+                        guard let base = buf.baseAddress else { return patternLen == 0 }
+                        return memcmp(base, patternPtr, patternLen) == 0
+                    }
+                    if same { return last }
+                }
+
+                let patternBytes = Array(UnsafeBufferPointer(start: patternPtr, count: patternLen))
+                let pattern = String(decoding: patternBytes, as: UTF8.self)
+                st.clock &+= 1
+                if var hit = st.entries[pattern] {
+                    hit.stamp = st.clock
+                    st.entries[pattern] = hit
+                    st.lastEntry = hit
+                    return hit
+                }
+
+                let compiled: NSRegularExpression?
+                do {
+                    compiled = try NSRegularExpression(pattern: pattern, options: .caseInsensitive)
+                } catch {
+                    compiled = nil
+                }
+                let ascii = compiled == nil ? nil : Self.compileASCIIAlternations(patternBytes).map {
+                    ASCIIAlternations(needles: $0)
+                }
+                let entry = Entry(patternBytes: patternBytes, regex: compiled, ascii: ascii, stamp: st.clock)
+
+                if st.entries.count >= self.capacity,
+                   let victim = st.entries.min(by: { $0.value.stamp < $1.value.stamp })?.key {
+                    st.entries.removeValue(forKey: victim)
+                }
+                st.entries[pattern] = entry
+                st.lastEntry = entry
+                return entry
+            }
+        }
+
+        /// Compiles a pure printable-ASCII literal or `|`-alternation pattern
+        /// (with optional leading `(?i)`) into lowercased UTF-8 needles.
+        /// Returns `nil` for any pattern with regex metacharacters or non-ASCII bytes.
+        private static func compileASCIIAlternations(_ patternBytes: [UInt8]) -> [[UInt8]]? {
+            var start = 0
+            if patternBytes.count >= 4,
+               patternBytes[0] == 0x28, patternBytes[1] == 0x3F,
+               patternBytes[2] == 0x69, patternBytes[3] == 0x29 {
+                start = 4
+            }
+            guard start < patternBytes.count else { return nil }
+            var needles: [[UInt8]] = []
+            var current: [UInt8] = []
+            for idx in start..<patternBytes.count {
+                let byte = patternBytes[idx]
+                if byte == 0x7C { // '|'
+                    guard !current.isEmpty else { return nil }
+                    needles.append(current)
+                    current.removeAll(keepingCapacity: true)
+                    continue
+                }
+                guard byte >= 0x20 && byte < 0x7F else { return nil }
+                switch byte {
+                case 0x2E, 0x5E, 0x24, 0x2A, 0x2B, 0x3F,
+                     0x28, 0x29, 0x5B, 0x5D, 0x7B, 0x7D, 0x5C:
+                    return nil
+                default:
+                    let lower = (byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte
+                    current.append(lower)
+                }
+            }
+            guard !current.isEmpty else { return nil }
+            needles.append(current)
+            return needles
+        }
+
+        /// Single-pass matcher returning `1` (match), `0` (no match), or `-1`
+        /// (non-ASCII byte encountered; caller falls back to `NSRegularExpression`).
+        private static func matchASCIIAlternations(
+            _ ascii: ASCIIAlternations,
+            ptr: UnsafePointer<UInt8>,
+            len: Int
+        ) -> Int {
+            let minLen = ascii.minLen
+            if len < minLen {
+                // Still check for non-ASCII? Wait: ICU can't match an ASCII
+                // literal shorter than minLen except rare Unicode expansions (e.g. 'ß' -> "ss").
+                var i = 0
+                while i < len {
+                    if ptr[i] >= 0x80 { return -1 }
+                    i += 1
+                }
+                return 0
+            }
+            let maskLo = ascii.maskLo
+            let maskHi = ascii.maskHi
+            let needles = ascii.needles
+            let needleCount = needles.count
+            var i = 0
+            while i < len {
+                let raw = ptr[i]
+                if raw >= 0x80 { return -1 }
+                let bl = (raw >= 0x41 && raw <= 0x5A) ? (raw | 0x20) : raw
+                let candidate: Bool
+                if bl < 64 {
+                    candidate = (maskLo & (1 << UInt64(bl))) != 0
+                } else {
+                    candidate = (maskHi & (1 << UInt64(bl - 64))) != 0
+                }
+                if candidate && (len - i) >= minLen {
+                    var nIdx = 0
+                    while nIdx < needleCount {
+                        let needle = needles[nIdx]
+                        let nLen = needle.count
+                        if needle[0] == bl && (len - i) >= nLen {
+                            var matched = true
+                            var j = 1
+                            while j < nLen {
+                                let bj = ptr[i + j]
+                                if bj >= 0x80 { return -1 }
+                                let bjl = (bj >= 0x41 && bj <= 0x5A) ? (bj | 0x20) : bj
+                                if bjl != needle[j] {
+                                    matched = false
+                                    break
+                                }
+                                j += 1
+                            }
+                            if matched { return 1 }
+                        }
+                        nIdx += 1
+                    }
+                }
+                i += 1
+            }
+            return 0
+        }
     }
 
     private static func configure(writer: any DatabaseWriter) async throws {

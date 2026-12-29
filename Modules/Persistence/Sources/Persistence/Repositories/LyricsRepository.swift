@@ -20,9 +20,14 @@ public struct LyricsRepository: Sendable {
     /// Inserts or replaces lyrics for `trackID`.
     public func save(_ lyrics: Lyrics) async throws {
         try await self.database.write { db in
-            try lyrics.save(db)
+            try Self.save(db, lyrics)
         }
         self.log.debug("lyrics.save", ["track": lyrics.trackID, "source": lyrics.source ?? "nil"])
+    }
+
+    /// Inserts or replaces lyrics for `trackID` on an open connection.
+    public static func save(_ db: GRDB.Database, _ lyrics: Lyrics) throws {
+        try lyrics.save(db)
     }
 
     /// Deletes lyrics for `trackID`.
@@ -42,6 +47,13 @@ public struct LyricsRepository: Sendable {
     public func fetch(trackID: Int64) async throws -> Lyrics? {
         try await self.database.read { db in
             try Lyrics.fetchOne(db, key: trackID)
+        }
+    }
+
+    /// Fetches all stored lyrics rows in a single query.
+    public func fetchAll() async throws -> [Lyrics] {
+        try await self.database.read { db in
+            try Lyrics.fetchAll(db)
         }
     }
 
