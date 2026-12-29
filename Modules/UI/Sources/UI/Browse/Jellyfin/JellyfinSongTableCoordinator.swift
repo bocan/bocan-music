@@ -113,9 +113,11 @@ final class JellyfinSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
 
     private func artCell(for row: JellyfinSongTableRow, in tableView: NSTableView) -> NSView {
         let cell = TableCells.coverArt(NSUserInterfaceItemIdentifier("jArtCell"), in: tableView)
+        let artKey = row.song.coverArtID.map { "\(row.serverID.uuidString):\($0):\(row.song.coverArtTag ?? "")" }
         cell.configure(
             title: row.title,
             hasArt: row.song.coverArtID != nil,
+            artKey: artKey,
             load: CoverArtTableCell.jellyfinLoad(
                 provider: self.parent.coverArtProvider,
                 serverID: row.serverID,

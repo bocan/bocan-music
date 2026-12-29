@@ -28,15 +28,27 @@ actor ArtworkLoader {
     /// Floor so tiny cells still get a usable (and cacheable) thumbnail.
     private static let minThumbnailPixels = 64
 
-    private let cache: NSCache<NSString, NSImage> = {
+    // nonisolated(unsafe): NSCache is documented thread-safe for concurrent reads
+    // and writes; marking it nonisolated(unsafe) enables synchronous cache hits
+    // from @MainActor cell configuration without hopping onto the actor.
+    private nonisolated(unsafe) let cache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
-        c.countLimit = 200
+        c.countLimit = 2000
         // ~256 MB ceiling so a gridful of covers can't balloon unbounded.
         c.totalCostLimit = 256 * 1024 * 1024
         return c
     }()
 
     private let log = AppLogger.make(.ui)
+
+    /// Synchronous in-memory cache lookup. Safe to call from `@MainActor`
+    /// (such as `NSTableView` cell configuration) without hopping to the actor
+    /// and flashing a placeholder while awaiting an already-cached cover.
+    nonisolated func cachedImage(at path: String, maxDimensionPoints: CGFloat = 512) -> NSImage? {
+        let maxPixels = Self.pixelTarget(forPoints: maxDimensionPoints)
+        let key = "\(path)@\(maxPixels)" as NSString
+        return self.cache.object(forKey: key)
+    }
 
     /// Returns a decoded `NSImage` for `path`, downsampled so its longest edge is
     /// at most `maxDimensionPoints` (converted to pixels and capped). Loads from
@@ -140,9 +152,18 @@ public struct Artwork: View {
                 RoundedRectangle(cornerRadius: self.size > 60 ? Theme.cornerRadiusMedium : Theme.cornerRadiusSmall)
             )
             .task(id: self.artPath) {
+                guard let path = artPath else {
+                    self.isLoaded = false
+                    self.loadedImage = nil
+                    return
+                }
+                if let cached = ArtworkLoader.shared.cachedImage(at: path, maxDimensionPoints: self.size) {
+                    self.loadedImage = cached
+                    self.isLoaded = true
+                    return
+                }
                 self.isLoaded = false
                 self.loadedImage = nil
-                guard let path = artPath else { return }
                 let img = await ArtworkLoader.shared.image(at: path, maxDimensionPoints: self.size)
                 guard !Task.isCancelled else { return }
                 self.loadedImage = img

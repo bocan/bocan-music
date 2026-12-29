@@ -129,13 +129,23 @@ public final class TrackTableCoordinator: NSObject, NSTableViewDelegate {
 
     private func coverArtCell(for row: TrackRow, in tableView: NSTableView) -> NSView {
         let cell = TableCells.coverArt(NSUserInterfaceItemIdentifier("artCell.albumArt"), in: tableView)
+        let path = row.coverArtPath
+        // Track rows show art at roughly row height (~36 pt); request a
+        // matching thumbnail rather than decoding the full-resolution cover.
+        // Check the in-memory cache synchronously first so row reloads (e.g.
+        // skipping tracks / now-playing highlight) never flash the placeholder.
+        let cached = path.flatMap { ArtworkLoader.shared.cachedImage(at: $0, maxDimensionPoints: 40) }
         var load: CoverArtTableCell.Load?
-        if let path = row.coverArtPath {
-            // Track rows show art at roughly row height (~36 pt); request a
-            // matching thumbnail rather than decoding the full-resolution cover.
+        if cached == nil, let path {
             load = { await ArtworkLoader.shared.image(at: path, maxDimensionPoints: 40) }
         }
-        cell.configure(title: row.title, hasArt: row.coverArtPath != nil, load: load)
+        cell.configure(
+            title: row.title,
+            hasArt: path != nil,
+            artKey: path,
+            cachedImage: cached,
+            load: load
+        )
         return cell
     }
 
