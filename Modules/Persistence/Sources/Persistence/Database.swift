@@ -199,10 +199,26 @@ public actor Database {
         try self.writer.backup(to: destination)
     }
 
+    /// Releases idle SQLite page-cache memory across all pooled connections.
+    /// Call after bulk operations (library scans, history imports) so peak
+    /// SQLite buffers return to the OS promptly.
+    public func releaseMemory() {
+        if let pool = self.writer as? DatabasePool {
+            pool.releaseMemory()
+        } else if let queue = self.writer as? DatabaseQueue {
+            queue.releaseMemory()
+        }
+    }
+
     // MARK: - Private helpers
 
     private static func makeWriter(location: Location) throws -> any DatabaseWriter {
         var config = Configuration()
+        // Cap concurrent SQLite reader connections at 2 (default is 5). Each
+        // connection carries its own page cache, statement cache, and schema
+        // representation; a desktop music player rarely has more than 2
+        // overlapping reads, so 2 readers avoids ~30 MB of idle page caches.
+        config.maximumReaderCount = 2
         // Give GRDB's internal writer/reader queues .userInitiated QoS so that
         // @MainActor and other high-priority callers don't trigger the OS
         // thread-performance priority-inversion warning (GRDB Pool.swift:97).
@@ -234,6 +250,10 @@ public actor Database {
         try db.execute(sql: "PRAGMA foreign_keys = ON")
         try db.execute(sql: "PRAGMA busy_timeout = 5000")
         try db.execute(sql: "PRAGMA recursive_triggers = ON")
+        // Cap per-connection SQLite page cache (negative = KiB): 1 MiB per
+        // reader, 2 MiB for the writer.
+        let cacheKiB = db.configuration.readonly ? -1024 : -2048
+        try db.execute(sql: "PRAGMA cache_size = \(cacheKiB)")
     }
 
     /// Registers the `REGEXP(pattern, value)` SQLite function.
