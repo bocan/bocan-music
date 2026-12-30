@@ -129,7 +129,7 @@ struct RemotePlaylistResolverTests {
     }
 
     @Test("a non-2xx response throws")
-    func errorStatusThrows() async throws {
+    func errorStatusThrows() async {
         await #expect(throws: (any Error).self) {
             _ = try await Self.resolver(body: "", statusCode: 403).resolve(Self.playlistURL)
         }

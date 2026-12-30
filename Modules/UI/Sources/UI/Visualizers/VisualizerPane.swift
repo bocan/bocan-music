@@ -5,7 +5,7 @@ import SwiftUI
 /// Right-side overlay pane showing the visualizer, mutually exclusive with `LyricsPane`.
 ///
 /// Embed this as a trailing overlay inside `BocanRootView`, replacing `LyricsPane`
-/// when `vm.paneVisible` is `true`.
+/// when `visualizer.paneVisible` is `true`.
 public struct VisualizerPane: View {
     // MARK: - Dependencies
 
@@ -16,7 +16,7 @@ public struct VisualizerPane: View {
     // MARK: - State
 
     @AppStorage("visualizer.paneWidth") private var paneWidth: Double = 300
-    @State private var resizeDragStart: Double?
+    @AppStorage("visualizer.paneVisible") private var paneVisible = false
     @State private var overlayTrigger = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -30,10 +30,8 @@ public struct VisualizerPane: View {
     // MARK: - Body
 
     public var body: some View {
-        if self.vm.paneVisible {
-            VStack(spacing: 0) {
-                self.header
-                Divider()
+        if self.paneVisible {
+            ZStack(alignment: .top) {
                 ZStack(alignment: .topLeading) {
                     VisualizerHost(vm: self.vm)
                     NowPlayingOverlay(
@@ -43,15 +41,18 @@ public struct VisualizerPane: View {
                         fadeAfter: 3,
                         refreshTrigger: self.overlayTrigger
                     )
+                    .padding(.top, 44)
                     VisualizerControlOverlay(
                         vm: self.vm,
                         reduceMotion: self.reduceMotion,
                         fadeAfter: 3,
                         refreshTrigger: self.overlayTrigger
                     )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
                 .onHover { _ in self.overlayTrigger += 1 }
+
+                self.header
             }
             .frame(width: self.paneWidth)
             // ignoresSafeAreaEdges: [] — the ShapeStyle background form
@@ -60,33 +61,19 @@ public struct VisualizerPane: View {
             // regular window (fullscreen has no top safe area, hiding the
             // bug there). The pane must stay inside its own frame.
             .background(Color.black, ignoresSafeAreaEdges: [])
-            .overlay(alignment: .leading) {
-                HStack(spacing: 0) {
-                    Rectangle()
-                        .fill(Color.clear)
-                        .frame(width: 6)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                                .onChanged { value in
-                                    if self.resizeDragStart == nil {
-                                        self.resizeDragStart = self.paneWidth
-                                    }
-                                    let newWidth = (self.resizeDragStart ?? self.paneWidth) - value.translation.width
-                                    self.paneWidth = max(220, min(600, newWidth))
-                                }
-                                .onEnded { _ in self.resizeDragStart = nil }
-                        )
-                        .onHover { hovering in
-                            if hovering {
-                                NSCursor.resizeLeftRight.push()
-                            } else {
-                                NSCursor.pop()
-                            }
-                        }
-                    Divider()
-                }
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.separatorAdaptive, lineWidth: 0.5)
             }
+            .shadow(color: .black.opacity(0.24), radius: 12, y: 4)
+            .overlay(alignment: .leading) {
+                GlassPaneResizeHandle(paneWidth: self.$paneWidth, onDarkCanvas: true)
+            }
+            .padding(.top, 2)
+            .padding(.leading, 8)
+            .padding(.trailing, 10)
+            .padding(.bottom, 8)
             // .contain, not the default: setting both a label and an
             // identifier on a compound container implicitly combines its
             // children, silently overriding their own separately-set
@@ -116,32 +103,37 @@ public struct VisualizerPane: View {
                 self.openWindow(id: "visualizer-fullscreen")
             } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .foregroundStyle(.white)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(GlassPaneIconButtonStyle(onDarkCanvas: true))
             .help(L10n.string("Open fullscreen visualizer (⌘⇧F)"))
             .accessibilityLabel(L10n.string("Open fullscreen visualizer"))
 
             Button {
                 if self.reduceMotion {
-                    self.vm.paneVisible = false
+                    self.paneVisible = false
                 } else {
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        self.vm.paneVisible = false
+                        self.paneVisible = false
                     }
                 }
             } label: {
                 Image(systemName: "xmark")
-                    .foregroundStyle(.white)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(GlassPaneIconButtonStyle(onDarkCanvas: true))
             .help(L10n.string("Close visualizer pane"))
             .accessibilityLabel(L10n.string("Close visualizer pane"))
             .accessibilityIdentifier(A11y.Visualizer.closeButton)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color.black, ignoresSafeAreaEdges: [])
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 14)
+        .background {
+            LinearGradient(
+                colors: [Color.black.opacity(0.62), Color.clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
     }
 
     @Environment(\.openWindow) private var openWindow

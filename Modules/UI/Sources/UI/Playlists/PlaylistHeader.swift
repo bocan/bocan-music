@@ -78,7 +78,7 @@ public struct PlaylistHeader: View {
             }
         }
         .padding(20)
-        .background(Color.bgPrimary)
+        .liquidGlassHeaderBackground()
         .accessibilityIdentifier(A11y.PlaylistDetail.header)
     }
 
@@ -101,7 +101,12 @@ public struct PlaylistHeader: View {
             }
         }
         .frame(width: 72, height: 72)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cornerRadiusMedium))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cornerRadiusMedium, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cornerRadiusMedium, style: .continuous)
+                .strokeBorder(Color.separatorAdaptive, lineWidth: 0.5)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
         .accessibilityHidden(true)
     }
 

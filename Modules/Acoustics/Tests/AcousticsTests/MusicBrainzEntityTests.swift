@@ -127,7 +127,7 @@ struct MusicBrainzEntityTests {
     }
 
     @Test("503 maps to rateLimitExceeded and other errors to invalidResponse")
-    func errors() async throws {
+    func errors() async {
         let mock = MockHTTPClient()
         mock.statusCode = 503
         await #expect(throws: AcousticsError.rateLimitExceeded) {

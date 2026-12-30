@@ -57,9 +57,11 @@ struct MusicTransportControls: View {
             .buttonStyle(.plain)
             .foregroundStyle(self.infoAvailable ? Color.textPrimary : Color.textTertiary)
             .disabled(!self.infoAvailable)
-            .help(self.isRadio
-                ? L10n.string("Get info for this station")
-                : L10n.string("Get info for current track"))
+            .help(
+                self.isRadio
+                    ? L10n.string("Get info for this station")
+                    : L10n.string("Get info for current track")
+            )
             .accessibilityLabel(self.isRadio ? L10n.string("Station Info") : L10n.string("Track Info"))
             .accessibilityIdentifier(A11y.NowPlaying.infoButton)
             .sheet(item: self.$radioInfo) { context in
@@ -83,9 +85,11 @@ struct MusicTransportControls: View {
             .buttonStyle(.plain)
             .foregroundStyle(self.vm.title.isEmpty ? Color.textTertiary : Color.textPrimary)
             .disabled(self.vm.title.isEmpty)
-            .help(self.isRadio
-                ? L10n.string("Previous station")
-                : L10n.string("Within first 3 seconds: previous track · After 3 seconds: restart current track"))
+            .help(
+                self.isRadio
+                    ? L10n.string("Previous station")
+                    : L10n.string("Within first 3 seconds: previous track · After 3 seconds: restart current track")
+            )
             .accessibilityLabel(self.isRadio ? L10n.string("Previous station") : L10n.string("Previous or restart"))
             .accessibilityIdentifier(A11y.NowPlaying.prev)
 
@@ -150,11 +154,15 @@ struct MusicTransportControls: View {
             .activeToggleIndicator(self.vm.repeatMode != .off)
             .help(L10n.string("Repeat: \(self.repeatModeLabel) — click to cycle"))
             .accessibilityLabel(L10n.string("Repeat"))
-            .accessibilityValue(self.vm.repeatMode == .off ? L10n.string("off")
-                : self.vm.repeatMode == .all ? L10n.string("all") : L10n.string("one"))
-            .accessibilityHint(self.vm.repeatMode == .off ? L10n.string("Activate to repeat all tracks")
-                : self.vm.repeatMode == .all ? L10n.string("Activate to repeat current track")
-                : L10n.string("Activate to turn repeat off"))
+            .accessibilityValue(
+                self.vm.repeatMode == .off ? L10n.string("off")
+                    : self.vm.repeatMode == .all ? L10n.string("all") : L10n.string("one")
+            )
+            .accessibilityHint(
+                self.vm.repeatMode == .off ? L10n.string("Activate to repeat all tracks")
+                    : self.vm.repeatMode == .all ? L10n.string("Activate to repeat current track")
+                    : L10n.string("Activate to turn repeat off")
+            )
             .accessibilityAddTraits(.isToggle)
             .accessibilityIdentifier(A11y.NowPlaying.repeatButton)
 
@@ -169,11 +177,15 @@ struct MusicTransportControls: View {
             .foregroundStyle(self.vm.stopAfterCurrent ? AccentPalette.color(for: self.accentColorKey) : Color.textTertiary)
             .activeToggleIndicator(self.vm.stopAfterCurrent)
             .help(self.vm.stopAfterCurrent ? L10n.string("Stop after current track: On") : L10n.string("Stop after current track: Off"))
-            .accessibilityLabel(self.vm.stopAfterCurrent
-                ? L10n.string("Stop After Current: On") : L10n.string("Stop After Current: Off"))
-            .accessibilityHint(self.vm.stopAfterCurrent
-                ? L10n.string("Activate to keep playing after this track")
-                : L10n.string("Activate to stop playback after this track"))
+            .accessibilityLabel(
+                self.vm.stopAfterCurrent
+                    ? L10n.string("Stop After Current: On") : L10n.string("Stop After Current: Off")
+            )
+            .accessibilityHint(
+                self.vm.stopAfterCurrent
+                    ? L10n.string("Activate to keep playing after this track")
+                    : L10n.string("Activate to stop playback after this track")
+            )
             .accessibilityAddTraits(.isToggle)
             .accessibilityIdentifier(A11y.NowPlaying.stopAfterCurrentButton)
         }

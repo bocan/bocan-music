@@ -19,6 +19,8 @@ extension TrackTable {
         let sortKey: String?
         /// Whether the column starts hidden.
         let hidden: Bool
+        /// Text alignment for both the header and body cells.
+        var alignment: NSTextAlignment = .left
     }
 
     /// All columns in display order.  Visibility can be toggled via the header menu.
@@ -39,7 +41,8 @@ extension TrackTable {
             idealWidth: 52,
             maxWidth: 72,
             sortKey: "databaseID",
-            hidden: false
+            hidden: false,
+            alignment: .right
         ),
         ColSpec(
             id: .title,
@@ -72,10 +75,11 @@ extension TrackTable {
             id: .year,
             title: L10n.string("Year"),
             minWidth: 48,
-            idealWidth: 72,
+            idealWidth: 58,
             maxWidth: 120,
             sortKey: "yearText",
-            hidden: false
+            hidden: false,
+            alignment: .right
         ),
         ColSpec(
             id: .genre,
@@ -93,7 +97,8 @@ extension TrackTable {
             idealWidth: 60,
             maxWidth: 72,
             sortKey: "duration",
-            hidden: false
+            hidden: false,
+            alignment: .right
         ),
         ColSpec(
             id: .trackNumber,
@@ -102,7 +107,8 @@ extension TrackTable {
             idealWidth: 40,
             maxWidth: 56,
             sortKey: "trackNumber",
-            hidden: false
+            hidden: false,
+            alignment: .right
         ),
         ColSpec(
             id: .trackTotal,
@@ -111,7 +117,8 @@ extension TrackTable {
             idealWidth: 40,
             maxWidth: 56,
             sortKey: "trackTotal",
-            hidden: false
+            hidden: false,
+            alignment: .right
         ),
         ColSpec(
             id: .discNumber,
@@ -120,7 +127,8 @@ extension TrackTable {
             idealWidth: 40,
             maxWidth: 56,
             sortKey: "discNumber",
-            hidden: true
+            hidden: true,
+            alignment: .right
         ),
         ColSpec(
             id: .discTotal,
@@ -129,7 +137,8 @@ extension TrackTable {
             idealWidth: 40,
             maxWidth: 56,
             sortKey: "discTotal",
-            hidden: true
+            hidden: true,
+            alignment: .right
         ),
         ColSpec(
             id: .playCount,
@@ -138,7 +147,8 @@ extension TrackTable {
             idealWidth: 48,
             maxWidth: 56,
             sortKey: "playCount",
-            hidden: false
+            hidden: false,
+            alignment: .right
         ),
         ColSpec(
             id: .rating,
@@ -183,7 +193,8 @@ extension TrackTable {
             idealWidth: 80,
             maxWidth: 96,
             sortKey: "bitrate",
-            hidden: false
+            hidden: false,
+            alignment: .right
         ),
         ColSpec(
             id: .sampleRate,
@@ -192,7 +203,8 @@ extension TrackTable {
             idealWidth: 80,
             maxWidth: 96,
             sortKey: "sampleRate",
-            hidden: true
+            hidden: true,
+            alignment: .right
         ),
         ColSpec(
             id: .shuffleExclude,
@@ -219,7 +231,8 @@ extension TrackTable {
             idealWidth: 52,
             maxWidth: 72,
             sortKey: "bpm",
-            hidden: true
+            hidden: true,
+            alignment: .right
         ),
         ColSpec(
             id: .key,
@@ -237,7 +250,8 @@ extension TrackTable {
             idealWidth: 64,
             maxWidth: 80,
             sortKey: "bitDepth",
-            hidden: true
+            hidden: true,
+            alignment: .right
         ),
         ColSpec(
             id: .channelCount,
@@ -264,7 +278,8 @@ extension TrackTable {
             idealWidth: 48,
             maxWidth: 56,
             sortKey: "skipCount",
-            hidden: true
+            hidden: true,
+            alignment: .right
         ),
         ColSpec(
             id: .lastPlayedAt,
@@ -282,7 +297,8 @@ extension TrackTable {
             idealWidth: 80,
             maxWidth: 96,
             sortKey: "fileSize",
-            hidden: true
+            hidden: true,
+            alignment: .right
         ),
         ColSpec(
             id: .fileMtime,

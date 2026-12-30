@@ -95,21 +95,31 @@ public struct MarqueeText: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            // Scrolling path: always fixed-size, clipped at container edge
+            // Scrolling path: size to the container via a hidden single-line Text
+            // so the fixed-size scrolling Text in the overlay can never expand
+            // past the parent slot or overlap neighboring views.
             Text(self.text)
                 .font(self.font)
-                .foregroundStyle(self.style)
-                .fixedSize(horizontal: true, vertical: false)
-                // Measure natural text width via background (pre-offset)
-                .background(
-                    GeometryReader { geo in
-                        Color.clear
-                            .preference(key: MarqueeTextWidthKey.self, value: geo.size.width)
-                    }
-                )
-                .offset(x: -self.offset)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .lineLimit(1)
+                .hidden()
+                .accessibilityHidden(true)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .leading) {
+                    Text(self.text)
+                        .font(self.font)
+                        .foregroundStyle(self.style)
+                        .fixedSize(horizontal: true, vertical: false)
+                        // Measure natural text width via background (pre-offset)
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear
+                                    .preference(key: MarqueeTextWidthKey.self, value: geo.size.width)
+                            }
+                        )
+                        .offset(x: -self.offset)
+                }
                 .clipped()
+                .contentShape(Rectangle())
                 // Measure container width via background (post-frame expansion)
                 .background(
                     GeometryReader { geo in

@@ -23,7 +23,7 @@ final class ToolbarSurfaceTests: XCTestCase {
     /// Toolbar identifiers this suite covers, for the phase 31 completeness
     /// test (every registered surface identifier lives in exactly one table).
     static let coveredIdentifiers = [
-        "toolbar.back", "toolbar.forward", "toolbar.lyrics",
+        "toolbar.back", "toolbar.forward", "toolbar.lyrics", "toolbar.queue",
         "toolbar.visualizer", "toolbar.miniPlayer", "toolbar.immersive",
         "toolbar.identifyTrack",
     ]
@@ -59,6 +59,16 @@ final class ToolbarSurfaceTests: XCTestCase {
                 },
                 verify: { _, inv, context in
                     inv.element("toolbar.lyrics").label != context.priorLabel
+                }
+            ),
+            SurfaceControl(
+                "toolbar.queue",
+                "Up Next pane toggle",
+                restore: { _, inv in inv.element("toolbar.queue").click()
+                    inv.settle(0.3)
+                },
+                verify: { _, inv, context in
+                    inv.element("toolbar.queue").label != context.priorLabel
                 }
             ),
             SurfaceControl(
