@@ -138,7 +138,7 @@ struct VoiceOverTests {
 
     @Test("SubsonicStatusDot reads accessibilityDifferentiateWithoutColor")
     func subsonicStatusDotReadsDifferentiateWithoutColor() throws {
-        let source = try self.sourceContents(at: "AppRoot/SubsonicSidebarSection.swift")
+        let source = try self.sourceContents(at: "AppRoot/SubsonicSidebarSupport.swift")
         #expect(
             source.contains("accessibilityDifferentiateWithoutColor"),
             "SubsonicStatusDot must render a per-status glyph when differentiate-without-colour is on"
