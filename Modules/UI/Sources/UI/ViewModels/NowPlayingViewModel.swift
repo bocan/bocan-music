@@ -1030,13 +1030,16 @@ private extension NowPlayingViewModel {
             let initialRepeat = await qp.queue.repeatMode
             let initialShuffle = await qp.queue.shuffleState
             let initialStopAfter = await qp.queue.stopAfterCurrent
-            guard let initialSelf = self else { return }
-            initialSelf.repeatMode = initialRepeat
-            initialSelf.shuffleOn = initialShuffle != .off
-            initialSelf.stopAfterCurrent = initialStopAfter
-            // Whatever the queue held before the subscription is not on the
-            // stream: derive the display from it once, then follow the stream.
-            await initialSelf.syncDisplayWithQueueIfIdle(qp)
+            if let self {
+                self.repeatMode = initialRepeat
+                self.shuffleOn = initialShuffle != .off
+                self.stopAfterCurrent = initialStopAfter
+                // Whatever the queue held before the subscription is not on the
+                // stream: derive the display from it once, then follow the stream.
+                await self.syncDisplayWithQueueIfIdle(qp)
+            } else {
+                return
+            }
 
             for await change in changes {
                 guard let self else { return }

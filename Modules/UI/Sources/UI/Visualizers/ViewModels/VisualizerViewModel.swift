@@ -155,8 +155,8 @@ public final class VisualizerViewModel: ObservableObject {
                 // from the previous stream don't pollute the first few seconds.
                 self?.fftAnalyzer.reset()
                 for await samples in stream {
-                    guard !Task.isCancelled, let innerSelf = self else { return }
-                    innerSelf.processSamples(samples)
+                    guard !Task.isCancelled, let self else { return }
+                    self.processSamples(samples)
                 }
                 guard self?.isRunning == true, !Task.isCancelled else { break }
                 // Stream ended unexpectedly — engine is reconfiguring.

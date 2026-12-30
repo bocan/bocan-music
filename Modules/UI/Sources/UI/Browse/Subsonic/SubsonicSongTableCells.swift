@@ -1,6 +1,6 @@
 import AppKit
-import ImageIO
 import Foundation
+import ImageIO
 import Subsonic
 
 // MARK: - Subsonic cover art
