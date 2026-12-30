@@ -118,7 +118,7 @@ final class CoverArtTableCell: NSTableCellView {
         hasArt: Bool,
         artKey: String? = nil,
         cachedImage: NSImage? = nil,
-        load: Load?
+        load: Load? = nil
     ) {
         self.loadTask?.cancel()
         self.loadTask = nil
