@@ -19,7 +19,6 @@ struct AppleSiliconOptimizationTests {
     func ringBufferWrapParityAndSpeedup() {
         let capacity = 16384
         let chunkSize = 1500 // prime-ish stride so every few writes wrap around capacity
-        let iterations = 4000
 
         var input = [Float](repeating: 0, count: chunkSize)
         for i in 0 ..< chunkSize {
@@ -45,28 +44,27 @@ struct AppleSiliconOptimizationTests {
             }
         }
 
-        let scalarMs = Self.measureScalarRingBuffer(
-            input: input, output: &output, capacity: capacity, iterations: iterations
-        )
-        let fastStart = ContinuousClock.now
-        input.withUnsafeBufferPointer { src in
-            output.withUnsafeMutableBufferPointer { dst in
-                for _ in 0 ..< iterations {
-                    ring.write(src, count: chunkSize)
-                    ring.read(dst, count: chunkSize)
+        #if !DEBUG
+            let iterations = 4000
+            let scalarMs = Self.measureScalarRingBuffer(
+                input: input, output: &output, capacity: capacity, iterations: iterations
+            )
+            let fastStart = ContinuousClock.now
+            input.withUnsafeBufferPointer { src in
+                output.withUnsafeMutableBufferPointer { dst in
+                    for _ in 0 ..< iterations {
+                        ring.write(src, count: chunkSize)
+                        ring.read(dst, count: chunkSize)
+                    }
                 }
             }
-        }
-        let fastElapsed = ContinuousClock.now - fastStart
-        let fastMs = Double(fastElapsed.components.attoseconds) / 1e15 + Double(fastElapsed.components.seconds) * 1000
-        let speedup = scalarMs / max(fastMs, 1e-6)
-        #if !DEBUG
+            let fastElapsed = ContinuousClock.now - fastStart
+            let fastMs = Double(fastElapsed.components.attoseconds) / 1e15 + Double(fastElapsed.components.seconds) * 1000
+            let speedup = scalarMs / max(fastMs, 1e-6)
             #expect(
                 speedup > 1.1,
                 "Expected RingBuffer 2-segment memcpy speedup > 1.1x, got \(speedup)x (scalar=\(scalarMs)ms, fast=\(fastMs)ms)"
             )
-        #else
-            _ = (speedup, scalarMs, fastMs)
         #endif
     }
 
@@ -138,28 +136,26 @@ struct AppleSiliconOptimizationTests {
         #expect(abs(peakNEON - peakVDSP) < 1e-6)
 
         // Timing check across 20,000 callbacks (~7.7 minutes of audio taps).
-        let iters = 20000
-        let vdspStart = ContinuousClock.now
-        for _ in 0 ..< iters {
-            vDSP_vadd(left, 1, right, 1, &monoVDSP, 1, vDSP_Length(count))
-            vDSP_vsmul(monoVDSP, 1, &half, &monoVDSP, 1, vDSP_Length(count))
-            vDSP_rmsqv(monoVDSP, 1, &rmsVDSP, vDSP_Length(count))
-            vDSP_maxmgv(monoVDSP, 1, &peakVDSP, vDSP_Length(count))
-        }
-        let vdspElapsed = ContinuousClock.now - vdspStart
-
-        let neonStart = ContinuousClock.now
-        for _ in 0 ..< iters {
-            BocanTapAnalyzeStereoF32(left, right, &monoNEON, UInt32(count), &rmsNEON, &peakNEON)
-        }
-        let neonElapsed = ContinuousClock.now - neonStart
-
-        let vdspMs = Double(vdspElapsed.components.attoseconds) / 1e15 + Double(vdspElapsed.components.seconds) * 1000
-        let neonMs = Double(neonElapsed.components.attoseconds) / 1e15 + Double(neonElapsed.components.seconds) * 1000
         #if !DEBUG
+            let iters = 20000
+            let vdspStart = ContinuousClock.now
+            for _ in 0 ..< iters {
+                vDSP_vadd(left, 1, right, 1, &monoVDSP, 1, vDSP_Length(count))
+                vDSP_vsmul(monoVDSP, 1, &half, &monoVDSP, 1, vDSP_Length(count))
+                vDSP_rmsqv(monoVDSP, 1, &rmsVDSP, vDSP_Length(count))
+                vDSP_maxmgv(monoVDSP, 1, &peakVDSP, vDSP_Length(count))
+            }
+            let vdspElapsed = ContinuousClock.now - vdspStart
+
+            let neonStart = ContinuousClock.now
+            for _ in 0 ..< iters {
+                BocanTapAnalyzeStereoF32(left, right, &monoNEON, UInt32(count), &rmsNEON, &peakNEON)
+            }
+            let neonElapsed = ContinuousClock.now - neonStart
+
+            let vdspMs = Double(vdspElapsed.components.attoseconds) / 1e15 + Double(vdspElapsed.components.seconds) * 1000
+            let neonMs = Double(neonElapsed.components.attoseconds) / 1e15 + Double(neonElapsed.components.seconds) * 1000
             #expect(neonMs < vdspMs, "Expected fused NEON tap (\(neonMs)ms) < 4-pass vDSP (\(vdspMs)ms)")
-        #else
-            _ = (vdspMs, neonMs)
         #endif
     }
 
@@ -189,30 +185,28 @@ struct AppleSiliconOptimizationTests {
             #expect(abs(vecDB[i] - scalarDB[i]) < 1e-4)
         }
 
-        let iters = 2000
-        let scalarStart = ContinuousClock.now
-        var sink: Float = 0
-        for _ in 0 ..< iters {
-            let db = power.map { 10 * log10(max($0, floorVal)) }
-            sink += db[0]
-        }
-        let scalarElapsed = ContinuousClock.now - scalarStart
-
-        let vecStart = ContinuousClock.now
-        for _ in 0 ..< iters {
-            vDSP_vthr(power, 1, &floorMut, &clamped, 1, vDSP_Length(binCount))
-            vDSP_vdbcon(clamped, 1, &ref, &vecDB, 1, vDSP_Length(binCount), 0)
-            sink += vecDB[0]
-        }
-        let vecElapsed = ContinuousClock.now - vecStart
-        _ = sink
-
-        let scalarMs = Double(scalarElapsed.components.attoseconds) / 1e15 + Double(scalarElapsed.components.seconds) * 1000
-        let vecMs = Double(vecElapsed.components.attoseconds) / 1e15 + Double(vecElapsed.components.seconds) * 1000
         #if !DEBUG
+            let iters = 2000
+            let scalarStart = ContinuousClock.now
+            var sink: Float = 0
+            for _ in 0 ..< iters {
+                let db = power.map { 10 * log10(max($0, floorVal)) }
+                sink += db[0]
+            }
+            let scalarElapsed = ContinuousClock.now - scalarStart
+
+            let vecStart = ContinuousClock.now
+            for _ in 0 ..< iters {
+                vDSP_vthr(power, 1, &floorMut, &clamped, 1, vDSP_Length(binCount))
+                vDSP_vdbcon(clamped, 1, &ref, &vecDB, 1, vDSP_Length(binCount), 0)
+                sink += vecDB[0]
+            }
+            let vecElapsed = ContinuousClock.now - vecStart
+            _ = sink
+
+            let scalarMs = Double(scalarElapsed.components.attoseconds) / 1e15 + Double(scalarElapsed.components.seconds) * 1000
+            let vecMs = Double(vecElapsed.components.attoseconds) / 1e15 + Double(vecElapsed.components.seconds) * 1000
             #expect(vecMs < scalarMs, "Expected vDSP_vdbcon (\(vecMs)ms) < scalar log10 (\(scalarMs)ms)")
-        #else
-            _ = (vecMs, scalarMs)
         #endif
     }
 
