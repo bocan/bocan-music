@@ -361,11 +361,13 @@ private struct QueueRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(self.rowLabel)
-        .accessibilityHint(self.isUnavailable
-            ? L10n.string("File is missing. Use the context menu to remove it from the queue.")
-            : L10n.string(
-                "Double-tap to play from this item. Use the context menu to reorder, jump to album or artist, or remove from the queue."
-            ))
+        .accessibilityHint(
+            self.isUnavailable
+                ? L10n.string("File is missing. Use the context menu to remove it from the queue.")
+                : L10n.string(
+                    "Double-tap to play from this item. Use the context menu to reorder, jump to album or artist, or remove from the queue."
+                )
+        )
         .accessibilityAddTraits(self.isCurrent ? .isSelected : [])
     }
 

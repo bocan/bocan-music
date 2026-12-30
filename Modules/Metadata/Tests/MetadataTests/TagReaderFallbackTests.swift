@@ -65,7 +65,7 @@ struct TagReaderFallbackTests {
         defer { try? FileManager.default.removeItem(at: url) }
 
         #expect(throws: MetadataError.self) {
-            try reader.read(from: url)
+            try self.reader.read(from: url)
         }
         do {
             _ = try self.reader.read(from: url)
@@ -85,7 +85,7 @@ struct TagReaderFallbackTests {
         defer { try? FileManager.default.removeItem(at: url) }
 
         #expect(throws: MetadataError.self) {
-            try reader.read(from: url)
+            try self.reader.read(from: url)
         }
     }
 }

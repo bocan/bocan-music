@@ -212,12 +212,16 @@ public struct MiniPlayerView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(self.vm.alwaysOnTop
-            ? L10n.string("Unpin — stop floating above other windows")
-            : L10n.string("Pin — float above other windows"))
-        .accessibilityLabel(self.vm.alwaysOnTop
-            ? L10n.string("Unpin mini player")
-            : L10n.string("Pin mini player above other windows"))
+        .help(
+            self.vm.alwaysOnTop
+                ? L10n.string("Unpin — stop floating above other windows")
+                : L10n.string("Pin — float above other windows")
+        )
+        .accessibilityLabel(
+            self.vm.alwaysOnTop
+                ? L10n.string("Unpin mini player")
+                : L10n.string("Pin mini player above other windows")
+        )
         .accessibilityIdentifier(A11y.MiniPlayer.pinButton)
     }
 

@@ -24,9 +24,11 @@ struct LyricsOffsetControl: View {
                 .foregroundStyle(self.vm.userOffsetMS != 0 ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
         }
         .buttonStyle(.plain)
-        .help(self.vm.userOffsetMS == 0
-            ? L10n.string("Adjust sync offset")
-            : L10n.string("Sync offset: \(self.vm.userOffsetMS > 0 ? "+" : "")\(self.vm.userOffsetMS) ms"))
+        .help(
+            self.vm.userOffsetMS == 0
+                ? L10n.string("Adjust sync offset")
+                : L10n.string("Sync offset: \(self.vm.userOffsetMS > 0 ? "+" : "")\(self.vm.userOffsetMS) ms")
+        )
         .accessibilityLabel(L10n.string("Adjust lyrics sync offset"))
         .accessibilityIdentifier(A11y.Lyrics.offsetButton)
         .popover(isPresented: self.$showPopover, arrowEdge: .bottom) {

@@ -184,7 +184,7 @@ struct FeedParserInvalidTests {
     }
 
     @Test("Garbage bytes throw parseFailed error")
-    func garbageBytesThrow() throws {
+    func garbageBytesThrow() {
         let junk = Data([0x00, 0x01, 0xFF, 0xFE])
         #expect(throws: PodcastsError.self) {
             try parser.parse(junk, sourceURL: sourceURL)

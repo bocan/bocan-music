@@ -161,7 +161,7 @@ struct QueueItemAPITests {
     }
 
     @Test("resolvedURL throws when fileURL is unparseable")
-    func resolvedURLThrows() throws {
+    func resolvedURLThrows() {
         let queueItem = QueueItem(
             trackID: 2,
             bookmark: nil,

@@ -195,7 +195,7 @@ struct PodcastSearchServiceTests {
     // MARK: All sources fail -> throw
 
     @Test("Both sources failing throws searchUnavailable")
-    func bothSourcesFailThrows() async throws {
+    func bothSourcesFailThrows() async {
         let mock = MockHTTPClient()
         mock.handler = { _ in throw URLError(.notConnectedToInternet) }
 
