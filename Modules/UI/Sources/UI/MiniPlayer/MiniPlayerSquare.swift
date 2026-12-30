@@ -48,17 +48,18 @@ struct MiniPlayerSquare: View {
     // MARK: - Sub-views
 
     private var artworkBackground: some View {
-        Group {
-            if let img = self.np.artwork {
-                Image(nsImage: img)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                GradientPlaceholder(seed: 2)
+        Color.clear
+            .overlay {
+                if let img = self.np.artwork {
+                    Image(nsImage: img)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    GradientPlaceholder(seed: 2)
+                }
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityHidden(true)
+            .clipped()
+            .accessibilityHidden(true)
     }
 
     private var controls: some View {

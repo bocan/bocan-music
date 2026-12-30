@@ -35,6 +35,7 @@ struct MiniPlayerCompact: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(-1)
 
             MiniPlayerTransport(
                 np: self.np,
