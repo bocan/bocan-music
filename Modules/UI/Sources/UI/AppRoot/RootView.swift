@@ -143,6 +143,7 @@ public struct BocanRootView: View {
                 visualizerVM: self.visualizerVM,
                 lyricsPaneVisible: self.$lyricsPaneVisible,
                 queuePaneVisible: self.$queuePaneVisible,
+                visualizerPaneVisible: self.$visualizerPaneVisible,
                 showQueueInSidePane: self.$showQueueInSidePane
             )
         }

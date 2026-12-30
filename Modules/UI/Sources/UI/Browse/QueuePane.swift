@@ -200,11 +200,12 @@ struct TrailingSidePane: View {
     @ObservedObject var visualizerVM: VisualizerViewModel
     @Binding var lyricsPaneVisible: Bool
     @Binding var queuePaneVisible: Bool
+    @Binding var visualizerPaneVisible: Bool
     @Binding var showQueueInSidePane: Bool
 
     var body: some View {
         Group {
-            if self.visualizerVM.paneVisible {
+            if self.visualizerPaneVisible {
                 VisualizerPane(vm: self.visualizerVM, nowPlayingVM: self.vm.nowPlaying)
             } else if self.queuePaneVisible {
                 QueuePane(vm: self.vm, isPresented: self.$queuePaneVisible)
@@ -223,7 +224,7 @@ struct TrailingSidePane: View {
                 self.queuePaneVisible = false
             }
         }
-        .onChange(of: self.visualizerVM.paneVisible) { _, isVisible in
+        .onChange(of: self.visualizerPaneVisible) { _, isVisible in
             if isVisible, self.queuePaneVisible {
                 self.queuePaneVisible = false
             }
@@ -231,7 +232,7 @@ struct TrailingSidePane: View {
         .onChange(of: self.showQueueInSidePane) { _, enabled in
             guard enabled else { return }
             self.lyricsPaneVisible = false
-            self.visualizerVM.paneVisible = false
+            self.visualizerPaneVisible = false
             self.queuePaneVisible = true
             if self.vm.selectedDestination == .upNext {
                 Task { await self.vm.selectDestination(.songs) }

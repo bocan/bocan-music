@@ -5,7 +5,7 @@ import SwiftUI
 /// Right-side overlay pane showing the visualizer, mutually exclusive with `LyricsPane`.
 ///
 /// Embed this as a trailing overlay inside `BocanRootView`, replacing `LyricsPane`
-/// when `vm.paneVisible` is `true`.
+/// when `visualizer.paneVisible` is `true`.
 public struct VisualizerPane: View {
     // MARK: - Dependencies
 
