@@ -31,7 +31,8 @@ struct SubsonicCredential: Codable {
 ///
 /// **Security contract:**
 /// - Credentials are written exclusively to the Keychain under service
-///   `io.cloudcauldron.bocan.subsonic`, account `<serverID>`.
+///   `io.cloudcauldron.bocan.subsonic`, account `<serverID>`. The internal
+///   test seam can inject another service so tests never touch a real item.
 /// - `SubsonicServer` value types never carry the secret.
 /// - Log messages never include raw credentials; the `AppLogger` redaction
 ///   layer ensures key names like "password"/"secret" are scrubbed, and we
@@ -44,6 +45,7 @@ public actor SubsonicServerStore {
     // MARK: - Dependencies
 
     private let repository: SubsonicServerRepository
+    private let keychainService: String
     private let log = AppLogger.make(.subsonic)
 
     // MARK: - Init
@@ -52,6 +54,14 @@ public actor SubsonicServerStore {
     /// always go to the Keychain, whatever repository is passed.
     public init(repository: SubsonicServerRepository) {
         self.repository = repository
+        self.keychainService = Self.keychainService
+    }
+
+    /// Internal test seam: the same store with its own Keychain service name,
+    /// so a test never touches another suite's or a real server's credentials.
+    init(repository: SubsonicServerRepository, keychainService: String) {
+        self.repository = repository
+        self.keychainService = keychainService
     }
 
     // MARK: - CRUD
@@ -158,7 +168,7 @@ public actor SubsonicServerStore {
 
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
-            kSecAttrService: Self.keychainService,
+            kSecAttrService: self.keychainService,
             kSecReturnAttributes: true,
             kSecMatchLimit: kSecMatchLimitAll,
         ]
@@ -267,7 +277,7 @@ public actor SubsonicServerStore {
     private func writeItem(account: String, data: Data) throws {
         let updateQuery: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
-            kSecAttrService: Self.keychainService,
+            kSecAttrService: self.keychainService,
             kSecAttrAccount: account,
         ]
         let updateStatus = SecItemUpdate(updateQuery as CFDictionary, [kSecValueData: data] as CFDictionary)
@@ -275,7 +285,7 @@ public actor SubsonicServerStore {
         if updateStatus == errSecItemNotFound {
             let addQuery: [CFString: Any] = [
                 kSecClass: kSecClassGenericPassword,
-                kSecAttrService: Self.keychainService,
+                kSecAttrService: self.keychainService,
                 kSecAttrAccount: account,
                 kSecValueData: data,
             ]
@@ -321,7 +331,7 @@ public actor SubsonicServerStore {
     private func keychainCopy(account: String) -> (status: OSStatus, data: Data?) {
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
-            kSecAttrService: Self.keychainService,
+            kSecAttrService: self.keychainService,
             kSecAttrAccount: account,
             kSecReturnData: true,
             kSecMatchLimit: kSecMatchLimitOne,
@@ -337,7 +347,7 @@ public actor SubsonicServerStore {
     private func keychainDelete(account: String) throws {
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
-            kSecAttrService: Self.keychainService,
+            kSecAttrService: self.keychainService,
             kSecAttrAccount: account,
         ]
         let status = SecItemDelete(query as CFDictionary)
