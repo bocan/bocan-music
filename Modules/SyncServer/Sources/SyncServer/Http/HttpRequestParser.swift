@@ -40,8 +40,7 @@ struct HttpRequestParser {
                 if base[i] == 0x0A,
                    base[i - 1] == 0x0D,
                    base[i - 2] == 0x0A,
-                   base[i - 3] == 0x0D
-                {
+                   base[i - 3] == 0x0D {
                     return i - 3
                 }
                 i += 1
@@ -113,49 +112,32 @@ struct HttpRequestParser {
     private static func parseHead(_ headerBytes: Data.SubSequence) -> Step<Head> {
         headerBytes.withUnsafeBytes { raw -> Step<Head> in
             let buf = raw.bindMemory(to: UInt8.self)
-            let n = buf.count
-            guard n > 0, let base = buf.baseAddress else {
+            let count = buf.count
+            guard count > 0, let base = buf.baseAddress else {
                 return .rejected(.error(.internal, message: "Malformed request", status: 400))
             }
 
             // First line ends at \r\n or end of header block.
-            let firstEnd = Self.findCRLF(base, from: 0, end: n)
-            // Request line: METHOD SP target SP HTTP/1.1 (stack-only token bounds).
-            var s0 = 0, e0 = 0, s1 = 0, e1 = 0, s2 = 0, e2 = 0
-            var tokenCount = 0
-            var p = 0
-            while p < firstEnd {
-                while p < firstEnd, base[p] == 0x20 { p += 1 }
-                let s = p
-                while p < firstEnd, base[p] != 0x20 { p += 1 }
-                if p > s {
-                    switch tokenCount {
-                    case 0: s0 = s; e0 = p
-                    case 1: s1 = s; e1 = p
-                    case 2: s2 = s; e2 = p
-                    default:
-                        return .rejected(.error(.internal, message: "Malformed request line", status: 400))
-                    }
-                    tokenCount += 1
-                }
-            }
-            guard tokenCount == 3 else {
-                return .rejected(.error(.internal, message: "Malformed request line", status: 400))
-            }
-            guard let method = Self.asciiUppercasedString(base, start: s0, end: e0),
-                  let target = Self.utf8String(base, start: s1, end: e1),
-                  Self.utf8String(base, start: s2, end: e2) != nil else {
-                return .rejected(.error(.internal, message: "Malformed request", status: 400))
+            let firstEnd = Self.findCRLF(base, from: 0, end: count)
+            let reqLine: (String, String)
+            switch Self.parseRequestLine(base, end: firstEnd) {
+            case let .parsed(pair):
+                reqLine = pair
+
+            case let .rejected(response):
+                return .rejected(response)
             }
 
             var headers: [String: String] = [:]
             headers.reserveCapacity(12)
             var pos = firstEnd + 2
-            while pos < n {
-                let lineEnd = Self.findCRLF(base, from: pos, end: n)
+            while pos < count {
+                let lineEnd = Self.findCRLF(base, from: pos, end: count)
                 if lineEnd > pos {
                     var colon = pos
-                    while colon < lineEnd, base[colon] != 0x3A /* : */ { colon += 1 }
+                    while colon < lineEnd, base[colon] != 0x3A /* : */ {
+                        colon += 1
+                    }
                     guard colon < lineEnd else {
                         return .rejected(.error(.internal, message: "Malformed header", status: 400))
                     }
@@ -169,15 +151,57 @@ struct HttpRequestParser {
                 }
                 pos = lineEnd + 2
             }
-            return .parsed(Head(method: method, target: target, headers: headers))
+            return .parsed(Head(method: reqLine.0, target: reqLine.1, headers: headers))
         }
+    }
+
+    private static func parseRequestLine(_ base: UnsafePointer<UInt8>, end firstEnd: Int) -> Step<(String, String)> {
+        var s0 = 0, e0 = 0, s1 = 0, e1 = 0, s2 = 0, e2 = 0
+        var tokenCount = 0
+        var idx = 0
+        while idx < firstEnd {
+            while idx < firstEnd, base[idx] == 0x20 {
+                idx += 1
+            }
+            let start = idx
+            while idx < firstEnd, base[idx] != 0x20 {
+                idx += 1
+            }
+            guard idx > start else { continue }
+            switch tokenCount {
+            case 0:
+                s0 = start
+                e0 = idx
+
+            case 1:
+                s1 = start
+                e1 = idx
+
+            case 2:
+                s2 = start
+                e2 = idx
+
+            default:
+                return .rejected(.error(.internal, message: "Malformed request line", status: 400))
+            }
+            tokenCount += 1
+        }
+        guard tokenCount == 3 else {
+            return .rejected(.error(.internal, message: "Malformed request line", status: 400))
+        }
+        guard let method = Self.asciiUppercasedString(base, start: s0, end: e0),
+              let target = Self.utf8String(base, start: s1, end: e1),
+              Self.utf8String(base, start: s2, end: e2) != nil else {
+            return .rejected(.error(.internal, message: "Malformed request", status: 400))
+        }
+        return .parsed((method, target))
     }
 
     @inline(__always)
     private static func findCRLF(_ base: UnsafePointer<UInt8>, from start: Int, end: Int) -> Int {
         var i = start
         while i + 1 < end {
-            if base[i] == 0x0D && base[i + 1] == 0x0A {
+            if base[i] == 0x0D, base[i + 1] == 0x0A {
                 return i
             }
             i += 1
@@ -187,24 +211,32 @@ struct HttpRequestParser {
 
     @inline(__always)
     private static func trimOWS(_ base: UnsafePointer<UInt8>, start: Int, end: Int) -> (Int, Int) {
-        var s = start
-        var e = end
-        while s < e, base[s] == 0x20 || base[s] == 0x09 { s += 1 }
-        while e > s, base[e - 1] == 0x20 || base[e - 1] == 0x09 { e -= 1 }
-        return (s, e)
+        var lo = start
+        var hi = end
+        while lo < hi, base[lo] == 0x20 || base[lo] == 0x09 {
+            lo += 1
+        }
+        while hi > lo, base[hi - 1] == 0x20 || base[hi - 1] == 0x09 {
+            hi -= 1
+        }
+        return (lo, hi)
     }
 
     @inline(__always)
     private static func utf8String(_ base: UnsafePointer<UInt8>, start: Int, end: Int) -> String? {
         let len = end - start
-        if len == 0 { return "" }
+        if len == 0 {
+            return ""
+        }
         return String(bytes: UnsafeBufferPointer(start: base + start, count: len), encoding: .utf8)
     }
 
     @inline(__always)
     private static func asciiLowercasedString(_ base: UnsafePointer<UInt8>, start: Int, end: Int) -> String? {
         let len = end - start
-        if len == 0 { return "" }
+        if len == 0 {
+            return ""
+        }
         var sawNonASCII = false
         let result = String(unsafeUninitializedCapacity: len) { dst in
             for i in 0 ..< len {
@@ -226,7 +258,9 @@ struct HttpRequestParser {
     @inline(__always)
     private static func asciiUppercasedString(_ base: UnsafePointer<UInt8>, start: Int, end: Int) -> String? {
         let len = end - start
-        if len == 0 { return "" }
+        if len == 0 {
+            return ""
+        }
         var sawNonASCII = false
         let result = String(unsafeUninitializedCapacity: len) { dst in
             for i in 0 ..< len {
@@ -267,7 +301,7 @@ struct HttpRequestParser {
 
     private static func splitTarget(_ target: String) -> (path: String, query: [String: String]) {
         let utf8 = target.utf8
-        guard let qIndex = utf8.firstIndex(of: 0x3F /* ? */) else {
+        guard let qIndex = utf8.firstIndex(of: 0x3F /* ? */ ) else {
             let path = utf8.contains(0x25) ? (target.removingPercentEncoding ?? target) : target
             return (path, [:])
         }
@@ -304,7 +338,9 @@ struct HttpRequestParser {
                     }
                 }
             }
-            if amp == end { break }
+            if amp == end {
+                break
+            }
             pos = utf8.index(after: amp)
         }
         return (path, query)

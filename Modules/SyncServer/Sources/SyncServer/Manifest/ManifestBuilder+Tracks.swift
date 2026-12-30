@@ -43,6 +43,12 @@ extension ManifestBuilder {
         let preset: TranscodePreset
     }
 
+    /// Transcode inputs bundled for track-list building.
+    struct TranscodeContext {
+        let preset: TranscodePreset?
+        let ledger: [Int64: SyncTranscode]
+    }
+
     func buildTracks(
         allTracks: [Track],
         profileTrackIds: Set<Int64>,
@@ -55,8 +61,7 @@ extension ManifestBuilder {
             profileTrackIds: profileTrackIds,
             lookups: lookups,
             preparedRoots: lookups.roots.map(PreparedRoot.init),
-            preset: preset,
-            ledger: ledger
+            transcode: TranscodeContext(preset: preset, ledger: ledger)
         ).tracks
     }
 
@@ -65,16 +70,9 @@ extension ManifestBuilder {
         profileTrackIds: Set<Int64>,
         lookups: TrackLookups,
         preparedRoots: [PreparedRoot],
-        preset: TranscodePreset?,
-        ledger: [Int64: SyncTranscode]
+        transcode: TranscodeContext
     ) -> (tracks: [ManifestTrack], filePaths: [String]) {
-        var candidates: [Track] = []
-        candidates.reserveCapacity(min(allTracks.count, profileTrackIds.count))
-        for track in allTracks where !track.disabled {
-            if let id = track.id, profileTrackIds.contains(id) {
-                candidates.append(track)
-            }
-        }
+        var candidates = allTracks.filter { !$0.disabled && $0.id.map(profileTrackIds.contains) == true }
         candidates.sort { ($0.id ?? 0) < ($1.id ?? 0) }
 
         var result: [ManifestTrack] = []
@@ -87,20 +85,14 @@ extension ManifestBuilder {
         pathScratch.reserveCapacity(256)
 
         for track in candidates {
-            guard let id = track.id else { continue }
-            guard let hash = track.contentHash else {
+            guard let id = track.id, let hash = track.contentHash,
+                  let resolved = Self.resolvePath(for: track.fileURL, preparedRoots: preparedRoots, scratch: &pathScratch) else {
                 skipped += 1
                 continue
             }
-            guard let resolved = Self.resolvePath(for: track.fileURL, preparedRoots: preparedRoots, scratch: &pathScratch) else {
-                skipped += 1
-                continue
-            }
-            if let preset, TranscodeCoordinator.needsTranscode(track, preset: preset) {
-                // ADR-088 served-bytes rule: describe the artifact, and only
-                // once it is prepared (the same gate shape as a missing hash);
-                // the sync grows as the coordinator's pass progresses.
-                guard let row = ledger[id] else {
+            if let preset = transcode.preset, TranscodeCoordinator.needsTranscode(track, preset: preset) {
+                // ADR-088 served-bytes rule: describe the artifact, and only once it is prepared.
+                guard let row = transcode.ledger[id] else {
                     awaiting += 1
                     continue
                 }
@@ -111,16 +103,15 @@ extension ManifestBuilder {
                     artifact: PreparedArtifact(row: row, preset: preset),
                     lookups: lookups
                 ))
-                filePaths.append(resolved.fullPath)
-                continue
+            } else {
+                result.append(self.makeTrack(
+                    track,
+                    id: id,
+                    file: TrackFile(relPath: resolved.relPath, size: track.fileSize, sha256: hash, format: track.fileFormat),
+                    clip: nil,
+                    lookups: lookups
+                ))
             }
-            result.append(self.makeTrack(
-                track,
-                id: id,
-                file: TrackFile(relPath: resolved.relPath, size: track.fileSize, sha256: hash, format: track.fileFormat),
-                clip: nil,
-                lookups: lookups
-            ))
             filePaths.append(resolved.fullPath)
         }
 
@@ -130,7 +121,6 @@ extension ManifestBuilder {
         if awaiting > 0 {
             self.log.debug("manifest.tracks.awaiting_transcode", ["count": awaiting])
         }
-        // `candidates` is already sorted by ascending track id.
         return (result, filePaths)
     }
 
@@ -271,52 +261,73 @@ extension ManifestBuilder {
         preparedRoots: [PreparedRoot],
         scratch: inout [UInt8]
     ) -> (fullPath: String, relPath: String)? {
-        if Self.decodeStandardFilePath(fileURL, into: &scratch) {
+        if self.decodeStandardFilePath(fileURL, into: &scratch) {
             return scratch.withUnsafeBufferPointer { buf -> (String, String)? in
-                guard let base = buf.baseAddress else { return nil }
-                let count = buf.count
-                for prepared in preparedRoots {
-                    let prefixLen = prepared.prefixUTF8.count
-                    guard count > prefixLen else { continue }
-                    let matched = prepared.prefixUTF8.withUnsafeBufferPointer { pbuf -> Bool in
-                        guard let pbase = pbuf.baseAddress else { return false }
-                        return memcmp(base, pbase, prefixLen) == 0
-                    }
-                    guard matched else { continue }
-                    // Reject leading '/' (double slash after prefix) and any ".." substring.
-                    if base[prefixLen] == 0x2F /* / */ {
-                        return nil
-                    }
-                    var isASCII = true
-                    var prevDot = false
-                    for i in prefixLen ..< count {
-                        let b = base[i]
-                        if b >= 0x80 {
-                            isASCII = false
-                        }
-                        if b == 0x2E /* . */ {
-                            if prevDot {
-                                return nil
-                            }
-                            prevDot = true
-                        } else {
-                            prevDot = false
-                        }
-                    }
-                    let relBuf = UnsafeBufferPointer(start: base + prefixLen, count: count - prefixLen)
-                    let relative = isASCII
-                        ? String(decoding: relBuf, as: UTF8.self)
-                        : String(decoding: relBuf, as: UTF8.self).precomposedStringWithCanonicalMapping
-                    if !isASCII, relative.isEmpty || relative.hasPrefix("/") || relative.contains("..") {
-                        return nil
-                    }
-                    let fullPath = String(decoding: buf, as: UTF8.self)
-                    return (fullPath, relative)
-                }
-                return nil
+                Self.matchPreparedRoot(buf, preparedRoots: preparedRoots)
             }
         }
+        return self.resolvePathFallback(fileURL, preparedRoots: preparedRoots)
+    }
 
+    private static func matchPreparedRoot(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        preparedRoots: [PreparedRoot]
+    ) -> (fullPath: String, relPath: String)? {
+        guard let base = buf.baseAddress else { return nil }
+        let count = buf.count
+        for prepared in preparedRoots {
+            let prefixLen = prepared.prefixUTF8.count
+            guard count > prefixLen else { continue }
+            let matched = prepared.prefixUTF8.withUnsafeBufferPointer { pbuf -> Bool in
+                guard let pbase = pbuf.baseAddress else { return false }
+                return memcmp(base, pbase, prefixLen) == 0
+            }
+            guard matched else { continue }
+            // Reject leading '/' (double slash after prefix) and any ".." substring.
+            if base[prefixLen] == 0x2F /* / */ {
+                return nil
+            }
+            guard let isASCII = Self.scanRelativeBytes(base + prefixLen, count: count - prefixLen) else {
+                return nil
+            }
+            let relBuf = UnsafeBufferPointer(start: base + prefixLen, count: count - prefixLen)
+            guard let rawRelative = String(bytes: relBuf, encoding: .utf8) else { return nil }
+            let relative = isASCII ? rawRelative : rawRelative.precomposedStringWithCanonicalMapping
+            if !isASCII, relative.isEmpty || relative.hasPrefix("/") || relative.contains("..") {
+                return nil
+            }
+            guard let fullPath = String(bytes: buf, encoding: .utf8) else { return nil }
+            return (fullPath, relative)
+        }
+        return nil
+    }
+
+    /// Scans relative-path bytes for non-ASCII characters and rejects `".."`.
+    /// Returns `nil` if `".."` is found; otherwise `true` if pure ASCII.
+    private static func scanRelativeBytes(_ start: UnsafePointer<UInt8>, count: Int) -> Bool? {
+        var isASCII = true
+        var prevDot = false
+        for i in 0 ..< count {
+            let byte = start[i]
+            if byte >= 0x80 {
+                isASCII = false
+            }
+            if byte == 0x2E /* . */ {
+                if prevDot {
+                    return nil
+                }
+                prevDot = true
+            } else {
+                prevDot = false
+            }
+        }
+        return isASCII
+    }
+
+    private static func resolvePathFallback(
+        _ fileURL: String,
+        preparedRoots: [PreparedRoot]
+    ) -> (fullPath: String, relPath: String)? {
         // Fallback for non-`file:///` or URLs with query/fragment/invalid percent escape.
         guard let url = URL(string: fileURL) else { return nil }
         let path = url.path
@@ -341,8 +352,7 @@ extension ManifestBuilder {
             // Minimum prefix: "file:///" (8 bytes). Keep the leading '/' at index 7.
             guard n >= 8,
                   utf8[0] == 0x66, utf8[1] == 0x69, utf8[2] == 0x6C, utf8[3] == 0x65,
-                  utf8[4] == 0x3A, utf8[5] == 0x2F, utf8[6] == 0x2F, utf8[7] == 0x2F
-            else {
+                  utf8[4] == 0x3A, utf8[5] == 0x2F, utf8[6] == 0x2F, utf8[7] == 0x2F else {
                 return false
             }
             let pathStart = 7
@@ -370,8 +380,7 @@ extension ManifestBuilder {
                 if b == 0x25 /* % */ {
                     guard i + 2 < n,
                           let hi = Self.hexValue(utf8[i + 1]),
-                          let lo = Self.hexValue(utf8[i + 2])
-                    else {
+                          let lo = Self.hexValue(utf8[i + 2]) else {
                         return false
                     }
                     scratch.append((hi << 4) | lo)
@@ -387,9 +396,15 @@ extension ManifestBuilder {
 
     @inline(__always)
     private static func hexValue(_ byte: UInt8) -> UInt8? {
-        if byte >= 0x30 && byte <= 0x39 { return byte - 0x30 }
-        if byte >= 0x41 && byte <= 0x46 { return byte - 0x37 }
-        if byte >= 0x61 && byte <= 0x66 { return byte - 0x57 }
+        if byte >= 0x30, byte <= 0x39 {
+            return byte - 0x30
+        }
+        if byte >= 0x41, byte <= 0x46 {
+            return byte - 0x37
+        }
+        if byte >= 0x61, byte <= 0x66 {
+            return byte - 0x57
+        }
         return nil
     }
 }

@@ -56,8 +56,8 @@ struct ManifestPerfEquivalenceTests {
             Date(timeIntervalSince1970: -0.5),
             Date(timeIntervalSince1970: -1),
             Date(timeIntervalSince1970: -1.9),
-            Date(timeIntervalSince1970: -86_400),
-            Date(timeIntervalSince1970: -86_401.25),
+            Date(timeIntervalSince1970: -86400),
+            Date(timeIntervalSince1970: -86401.25),
             Date(timeIntervalSince1970: -1_000_000_000),
             // 1900-02-28T23:59:59Z (1900 is not a leap year)
             Date(timeIntervalSince1970: -2_203_977_601),
@@ -154,19 +154,19 @@ struct ManifestPerfEquivalenceTests {
             "not a url",
         ]
 
-        for u in urls {
-            let expected = Self.referenceRelPath(for: u, roots: roots)
-            #expect(ManifestBuilder.relPath(for: u, roots: roots) == expected, "roots mismatch for \(u)")
-            #expect(ManifestBuilder.relPath(for: u, preparedRoots: prepared) == expected, "prepared mismatch for \(u)")
+        for url in urls {
+            let expected = Self.referenceRelPath(for: url, roots: roots)
+            #expect(ManifestBuilder.relPath(for: url, roots: roots) == expected, "roots mismatch for \(url)")
+            #expect(ManifestBuilder.relPath(for: url, preparedRoots: prepared) == expected, "prepared mismatch for \(url)")
         }
 
         // Root "/" edge case
         let slashRoot = [LibraryRoot(path: "/", bookmark: Data([0x01]), addedAt: 0)]
         let slashPrepared = slashRoot.map(ManifestBuilder.PreparedRoot.init)
-        for u in ["file:///a/b.flac", "file:///"] {
-            let expected = Self.referenceRelPath(for: u, roots: slashRoot)
-            #expect(ManifestBuilder.relPath(for: u, roots: slashRoot) == expected)
-            #expect(ManifestBuilder.relPath(for: u, preparedRoots: slashPrepared) == expected)
+        for url in ["file:///a/b.flac", "file:///"] {
+            let expected = Self.referenceRelPath(for: url, roots: slashRoot)
+            #expect(ManifestBuilder.relPath(for: url, roots: slashRoot) == expected)
+            #expect(ManifestBuilder.relPath(for: url, preparedRoots: slashPrepared) == expected)
         }
     }
 
@@ -191,6 +191,19 @@ struct ManifestPerfEquivalenceTests {
 
     // MARK: - Sidecar & priority resolution
 
+    private static func makeTrack(_ id: Int64) -> ManifestTrack {
+        ManifestTrack(
+            id: id,
+            relPath: "track\(id).flac",
+            size: 1,
+            sha256: "h\(id)",
+            format: "flac",
+            durationMs: 1000,
+            rating: 0,
+            loved: false
+        )
+    }
+
     @Test("populateLyricsHashes honors sidecar .lrc and source priority")
     func sidecarAndPriority() throws {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("sync-lrc-eq-\(UUID().uuidString)")
@@ -207,19 +220,6 @@ struct ManifestPerfEquivalenceTests {
         let expectedEmbedded = Self.referenceSHA256Hex(Data(LRCParser.parseDocument(embeddedText).toLRC().utf8))
         let userText = "[00:04.00]User wins"
         let expectedUser = Self.referenceSHA256Hex(Data(LRCParser.parseDocument(userText).toLRC().utf8))
-
-        let makeTrack: (Int64) -> ManifestTrack = { id in
-            ManifestTrack(
-                id: id,
-                relPath: "track\(id).flac",
-                size: 1,
-                sha256: "h\(id)",
-                format: "flac",
-                durationMs: 1000,
-                rating: 0,
-                loved: false
-            )
-        }
         let paths = [
             dir.appendingPathComponent("track1.flac").path,
             dir.appendingPathComponent("track2.flac").path,
@@ -228,14 +228,14 @@ struct ManifestPerfEquivalenceTests {
             dir.appendingPathComponent("track1.flac").path, // empty user override -> nil
         ]
         let preparedRoots = [ManifestBuilder.PreparedRoot(LibraryRoot(path: dir.path, bookmark: Data([0x01]), addedAt: 0))]
-
-        // preferSynced: sidecar beats embedded synced, user always wins (even empty -> nil).
-        var syncedTracks = [makeTrack(1), makeTrack(2), makeTrack(3), makeTrack(4), makeTrack(5)]
         let lyricsMap: [Int64: Lyrics] = [
             1: Lyrics(trackID: 1, lyricsText: embeddedText, isSynced: true, source: "embedded"),
             4: Lyrics(trackID: 4, lyricsText: userText, isSynced: true, source: "user"),
             5: Lyrics(trackID: 5, lyricsText: "", isSynced: false, source: "user"),
         ]
+
+        // preferSynced: sidecar beats embedded synced, user always wins (even empty -> nil).
+        var syncedTracks = (1 ... 5).map { Self.makeTrack(Int64($0)) }
         ManifestBuilder.populateLyricsHashes(
             in: &syncedTracks,
             filePaths: paths,
@@ -243,14 +243,10 @@ struct ManifestPerfEquivalenceTests {
             priority: .preferSynced,
             preparedRoots: preparedRoots
         )
-        #expect(syncedTracks[0].lyricsHash == expectedSidecar1)
-        #expect(syncedTracks[1].lyricsHash == expectedSidecar2)
-        #expect(syncedTracks[2].lyricsHash == nil)
-        #expect(syncedTracks[3].lyricsHash == expectedUser)
-        #expect(syncedTracks[4].lyricsHash == nil)
+        #expect(syncedTracks.map(\.lyricsHash) == [expectedSidecar1, expectedSidecar2, nil, expectedUser, nil])
 
         // preferEmbedded: embedded synced beats sidecar.
-        var embeddedTracks = [makeTrack(1), makeTrack(2), makeTrack(3), makeTrack(4), makeTrack(5)]
+        var embeddedTracks = (1 ... 5).map { Self.makeTrack(Int64($0)) }
         ManifestBuilder.populateLyricsHashes(
             in: &embeddedTracks,
             filePaths: paths,
@@ -258,11 +254,7 @@ struct ManifestPerfEquivalenceTests {
             priority: .preferEmbedded,
             preparedRoots: preparedRoots
         )
-        #expect(embeddedTracks[0].lyricsHash == expectedEmbedded)
-        #expect(embeddedTracks[1].lyricsHash == expectedSidecar2)
-        #expect(embeddedTracks[2].lyricsHash == nil)
-        #expect(embeddedTracks[3].lyricsHash == expectedUser)
-        #expect(embeddedTracks[4].lyricsHash == nil)
+        #expect(embeddedTracks.map(\.lyricsHash) == [expectedEmbedded, expectedSidecar2, nil, expectedUser, nil])
     }
 
     // MARK: - ProfileMembership nested folder + bulk map
@@ -280,8 +272,22 @@ struct ManifestPerfEquivalenceTests {
         _ = try await trackRepo.insert(Track(fileURL: "file:///Music/3.flac", contentHash: "h3", addedAt: 0, updatedAt: 0))
 
         let folder = try await playlistRepo.insert(Playlist(name: "Root", sortOrder: 0, createdAt: 0, updatedAt: 0, kind: .folder))
-        let sub = try await playlistRepo.insert(Playlist(name: "Sub", sortOrder: 1, createdAt: 0, updatedAt: 0, parentID: folder, kind: .folder))
-        let manual = try await playlistRepo.insert(Playlist(name: "M", sortOrder: 2, createdAt: 0, updatedAt: 0, parentID: sub, kind: .manual))
+        let sub = try await playlistRepo.insert(Playlist(
+            name: "Sub",
+            sortOrder: 1,
+            createdAt: 0,
+            updatedAt: 0,
+            parentID: folder,
+            kind: .folder
+        ))
+        let manual = try await playlistRepo.insert(Playlist(
+            name: "M",
+            sortOrder: 2,
+            createdAt: 0,
+            updatedAt: 0,
+            parentID: sub,
+            kind: .manual
+        ))
         try await playlistRepo.insertRows(
             [
                 PlaylistTrack(playlistID: manual, trackID: t1, position: 0),
@@ -333,9 +339,10 @@ struct ManifestPerfEquivalenceTests {
     }
 
     @Test("HttpRequestParser handles percent-encoded targets, repeated headers, and malformed input")
-    func httpParserEdgeCases() {
+    func httpParserEdgeCases() throws {
         var parser = HttpRequestParser()
-        let raw = "get /v1/track%20info?a=hello%20world&flag&b=1&&empty= HTTP/1.1\r\nX-Test: first\r\nx-test: second\r\nX-Note: caf\u{00E9}\r\n\r\n"
+        let raw = "get /v1/track%20info?a=hello%20world&flag&b=1&&empty= HTTP/1.1\r\n"
+            + "X-Test: first\r\nx-test: second\r\nX-Note: caf\u{00E9}\r\n\r\n"
         guard case let .request(req, _) = parser.feed(Data(raw.utf8)) else {
             Issue.record("expected parsed request")
             return
@@ -343,9 +350,11 @@ struct ManifestPerfEquivalenceTests {
         #expect(req.method == "GET")
         #expect(req.path == "/v1/track info")
         #expect(req.query["a"] == "hello world")
-        #expect(req.query["flag"] == "")
+        let flag = try #require(req.query["flag"])
+        #expect(flag.isEmpty)
         #expect(req.query["b"] == "1")
-        #expect(req.query["empty"] == "")
+        let emptyVal = try #require(req.query["empty"])
+        #expect(emptyVal.isEmpty)
         #expect(req.header("x-test") == "second")
         #expect(req.header("x-note") == "caf\u{00E9}")
 
