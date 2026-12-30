@@ -472,12 +472,13 @@ struct FeedParserUnreadableDateTests {
 
     @Test("The repair counts what it rewrote and what it dropped")
     func outcomeCounts() throws {
-        let outcome = try #require(FeedDateRepair().repair(self.rss(badDate: "2024-06-01")))
+        // Use a non-W3CDTF date: FeedKit 10.10.5 parses date-only W3CDTF ("2024-06-01") natively.
+        let outcome = try #require(FeedDateRepair().repair(self.rss(badDate: "01 Sept 2024")))
         // `lastBuildDate` ("yesterday") is dropped; the bad pubDate is rewritten.
         #expect(outcome.rewritten == 1)
         #expect(outcome.dropped == 1)
         let text = try #require(String(bytes: outcome.data, encoding: .utf8))
-        #expect(text.contains("<pubDate>2024-06-01T00:00:00Z</pubDate>"))
+        #expect(text.contains("<pubDate>2024-09-01T00:00:00Z</pubDate>"))
         #expect(!text.contains("lastBuildDate"))
         #expect(text.contains("<pubDate>Wed, 01 Jan 2025 10:00:00 BST</pubDate>"))
     }
