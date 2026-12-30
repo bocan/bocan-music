@@ -20,6 +20,7 @@ extension QueuePlayer {
                     repeatMode: repeatMode,
                     shuffleState: shuffleState
                 )
+
             default:
                 let items = await queue.items
                 let currentIndex = await queue.currentIndex

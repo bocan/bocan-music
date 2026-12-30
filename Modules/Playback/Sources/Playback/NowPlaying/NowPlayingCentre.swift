@@ -1,10 +1,10 @@
 import AppKit
-import ImageIO
-import UniformTypeIdentifiers
 import Foundation
+import ImageIO
 import MediaPlayer
 import Observability
 import Persistence
+import UniformTypeIdentifiers
 
 // MARK: - ArtworkPayload
 

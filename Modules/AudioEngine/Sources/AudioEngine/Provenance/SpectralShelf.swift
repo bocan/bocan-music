@@ -113,13 +113,15 @@ enum SpectralShelf {
                 let need = fftSize - self.carryCount
                 let take = min(need, total)
                 self.carry.withUnsafeMutableBufferPointer { cBuf in
-                    cBuf.baseAddress!.advanced(by: self.carryCount).update(from: base, count: take)
+                    guard let carryBase = cBuf.baseAddress else { return }
+                    carryBase.advanced(by: self.carryCount).update(from: base, count: take)
                 }
                 self.carryCount += take
                 offset += take
                 if self.carryCount == fftSize {
                     self.carry.withUnsafeBufferPointer { cBuf in
-                        self.processFrame(cBuf.baseAddress!)
+                        guard let carryBase = cBuf.baseAddress else { return }
+                        self.processFrame(carryBase)
                     }
                     self.carryCount = 0
                 }
@@ -133,7 +135,8 @@ enum SpectralShelf {
             let rem = total - offset
             if rem > 0 {
                 self.carry.withUnsafeMutableBufferPointer { cBuf in
-                    cBuf.baseAddress!.update(from: base + offset, count: rem)
+                    guard let carryBase = cBuf.baseAddress else { return }
+                    carryBase.update(from: base + offset, count: rem)
                 }
                 self.carryCount = rem
             }
@@ -143,12 +146,21 @@ enum SpectralShelf {
             if self.segmentFrames > 0 {
                 var frameScale = 1.0 / Float(self.segmentFrames)
                 vDSP_vsmul(
-                    self.segmentAccum, 1, &frameScale,
-                    &self.segmentAccum, 1, vDSP_Length(SpectralShelf.binCount)
+                    self.segmentAccum,
+                    1,
+                    &frameScale,
+                    &self.segmentAccum,
+                    1,
+                    vDSP_Length(SpectralShelf.binCount)
                 )
                 vDSP_vadd(
-                    self.totalMean, 1, self.segmentAccum, 1,
-                    &self.totalMean, 1, vDSP_Length(SpectralShelf.binCount)
+                    self.totalMean,
+                    1,
+                    self.segmentAccum,
+                    1,
+                    &self.totalMean,
+                    1,
+                    vDSP_Length(SpectralShelf.binCount)
                 )
                 self.completedSegments += 1
             }
@@ -186,8 +198,13 @@ enum SpectralShelf {
                 }
             }
             vDSP_vadd(
-                self.segmentAccum, 1, self.magnitudes, 1,
-                &self.segmentAccum, 1, vDSP_Length(SpectralShelf.binCount)
+                self.segmentAccum,
+                1,
+                self.magnitudes,
+                1,
+                &self.segmentAccum,
+                1,
+                vDSP_Length(SpectralShelf.binCount)
             )
             self.segmentFrames += 1
         }

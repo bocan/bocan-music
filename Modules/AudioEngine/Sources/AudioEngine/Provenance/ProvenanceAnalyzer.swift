@@ -1,4 +1,5 @@
 import Accelerate
+
 // @preconcurrency: AVAudioPCMBuffer lacks Sendable; the analyzer owns each
 // buffer exclusively for the duration of a read loop.
 // Remove once AVFoundation adopts Sendable annotations (FB13119463).
@@ -186,21 +187,13 @@ public struct ProvenanceAnalyzer: Sendable {
                 if channels == 1 {
                     accum.appendMono(UnsafeBufferPointer(start: channelData[0], count: usable))
                 } else {
-                    var scale = 1.0 / Float(channels)
-                    monoScratch.withUnsafeMutableBufferPointer { dst in
-                        guard let dstPtr = dst.baseAddress else { return }
-                        let len = vDSP_Length(usable)
-                        if channels == 2 {
-                            // Single-pass fused add-and-scale: dst[i] = (L[i] + R[i]) * 0.5.
-                            vDSP_vasm(channelData[0], 1, channelData[1], 1, &scale, dstPtr, 1, len)
-                        } else {
-                            vDSP_vsmul(channelData[0], 1, &scale, dstPtr, 1, len)
-                            for channel in 1 ..< channels {
-                                vDSP_vsma(channelData[channel], 1, &scale, dstPtr, 1, dstPtr, 1, len)
-                            }
-                        }
-                        accum.appendMono(UnsafeBufferPointer(start: dstPtr, count: usable))
-                    }
+                    Self.mixToMono(
+                        channelData: channelData,
+                        channels: channels,
+                        usable: usable,
+                        scratch: &monoScratch,
+                        into: accum
+                    )
                 }
                 remaining -= usable
             }
@@ -218,5 +211,29 @@ public struct ProvenanceAnalyzer: Sendable {
             }
         }
         return accum.finalizeSpectrumDB()
+    }
+
+    private static func mixToMono(
+        channelData: UnsafePointer<UnsafeMutablePointer<Float>>,
+        channels: Int,
+        usable: Int,
+        scratch: inout [Float],
+        into accum: SpectralShelf.StreamingAccumulator
+    ) {
+        var scale = 1.0 / Float(channels)
+        scratch.withUnsafeMutableBufferPointer { dst in
+            guard let dstPtr = dst.baseAddress else { return }
+            let len = vDSP_Length(usable)
+            if channels == 2 {
+                // Single-pass fused add-and-scale: dst[i] = (L[i] + R[i]) * 0.5.
+                vDSP_vasm(channelData[0], 1, channelData[1], 1, &scale, dstPtr, 1, len)
+            } else {
+                vDSP_vsmul(channelData[0], 1, &scale, dstPtr, 1, len)
+                for channel in 1 ..< channels {
+                    vDSP_vsma(channelData[channel], 1, &scale, dstPtr, 1, dstPtr, 1, len)
+                }
+            }
+            accum.appendMono(UnsafeBufferPointer(start: dstPtr, count: usable))
+        }
     }
 }

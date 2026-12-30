@@ -54,6 +54,7 @@ private struct PersistedQueueItemV2: Codable {
         switch item.playableSource {
         case .localBookmark:
             self.playableSource = .localBookmark(Data())
+
         default:
             self.playableSource = item.playableSource
         }
@@ -218,29 +219,6 @@ private struct QueuePayloadV1: Codable {
     var shuffleState: ShuffleState
 }
 
-// MARK: - RestoredQueue
-
-/// What `QueuePersistence.restore()` read back from the settings table.
-public struct RestoredQueue: Sendable {
-    /// The queue's items, in order.
-    public let items: [QueueItem]
-    /// The index of the item that was current, if one was.
-    public let currentIndex: Int?
-    /// The repeat mode in effect when the queue was saved.
-    public let repeatMode: RepeatMode
-    /// The shuffle state in effect when the queue was saved.
-    public let shuffleState: ShuffleState
-    /// A message for the user when the saved queue was discarded because a
-    /// newer build wrote it; `nil` otherwise.
-    public let schemaWarning: String?
-}
-
-private struct QueueCursorState: Codable, Sendable {
-    var currentIndex: Int?
-    var repeatMode: RepeatMode
-    var shuffleState: ShuffleState
-}
-
 // MARK: - QueuePersistence
 
 /// Saves and restores the playback queue from the `settings` table.
@@ -353,79 +331,87 @@ public actor QueuePersistence {
     public func restore() async -> RestoredQueue? {
         do {
             if let payload: QueuePayloadV2 = try await repo.get(QueuePayloadV2.self, for: Self.settingsKeyV2) {
-                // Guard against future-version blobs written by a newer build.
-                if payload.version > Self.currentSchemaVersion {
-                    return await self.discardFutureSchemaBlob(onDiskVersion: payload.version)
-                }
-                let items = payload.items.map { $0.toQueueItem() }
-                self.log.debug("queue.restore", ["count": items.count, "schema": payload.version])
-                if !payload.droppedItemFailures.isEmpty {
-                    // The rest of the queue restores; these items are gone.
-                    self.log.warning("queue.restore.itemsDropped", [
-                        "dropped": payload.droppedItemFailures.count,
-                        "firstError": payload.droppedItemFailures[0],
-                    ])
-                }
-                var currentIndex = payload.currentIndex
-                var repeatMode = payload.repeatMode
-                var shuffleState = payload.shuffleState
-                do {
-                    if let cursor: QueueCursorState = try await self.repo.get(
-                        QueueCursorState.self,
-                        for: Self.settingsKeyCursor
-                    ) {
-                        if let idx = cursor.currentIndex, items.indices.contains(idx) {
-                            currentIndex = idx
-                        } else if cursor.currentIndex == nil {
-                            currentIndex = nil
-                        }
-                        repeatMode = cursor.repeatMode
-                        shuffleState = cursor.shuffleState
-                    }
-                } catch {
-                    self.log.warning("queue.restore.cursorReadFailed", [
-                        "error": String(reflecting: error),
-                    ])
-                }
-                return RestoredQueue(
-                    items: items,
-                    currentIndex: currentIndex,
-                    repeatMode: repeatMode,
-                    shuffleState: shuffleState,
-                    schemaWarning: nil
-                )
+                return await self.restoreV2Payload(payload)
             }
             if let legacy: QueuePayloadV1 = try await repo.get(QueuePayloadV1.self, for: Self.settingsKeyV1) {
-                let items = legacy.items.map { $0.toQueueItem() }
-                self.log.info("queue.restore.migrate.v1.v2", ["count": items.count])
-                await self.flush(
-                    items: items,
-                    currentIndex: legacy.currentIndex,
-                    repeatMode: legacy.repeatMode,
-                    shuffleState: legacy.shuffleState
-                )
-                do {
-                    try await self.repo.remove(key: Self.settingsKeyV1)
-                } catch {
-                    // The v1 blob survives, so this migration runs again on
-                    // the next launch, and the one after (#494).
-                    self.log.warning("queue.restore.legacyBlobRemoveFailed", [
-                        "error": String(reflecting: error),
-                    ])
-                }
-                return RestoredQueue(
-                    items: items,
-                    currentIndex: legacy.currentIndex,
-                    repeatMode: legacy.repeatMode,
-                    shuffleState: legacy.shuffleState,
-                    schemaWarning: nil
-                )
+                return await self.restoreLegacyPayload(legacy)
             }
             return nil
         } catch {
             self.log.error("queue.restore.failed", ["error": String(reflecting: error)])
             return nil
         }
+    }
+
+    private func restoreV2Payload(_ payload: QueuePayloadV2) async -> RestoredQueue {
+        // Guard against future-version blobs written by a newer build.
+        if payload.version > Self.currentSchemaVersion {
+            return await self.discardFutureSchemaBlob(onDiskVersion: payload.version)
+        }
+        let items = payload.items.map { $0.toQueueItem() }
+        self.log.debug("queue.restore", ["count": items.count, "schema": payload.version])
+        if !payload.droppedItemFailures.isEmpty {
+            // The rest of the queue restores; these items are gone.
+            self.log.warning("queue.restore.itemsDropped", [
+                "dropped": payload.droppedItemFailures.count,
+                "firstError": payload.droppedItemFailures[0],
+            ])
+        }
+        var currentIndex = payload.currentIndex
+        var repeatMode = payload.repeatMode
+        var shuffleState = payload.shuffleState
+        do {
+            if let cursor: QueueCursorState = try await self.repo.get(
+                QueueCursorState.self,
+                for: Self.settingsKeyCursor
+            ) {
+                if let idx = cursor.currentIndex, items.indices.contains(idx) {
+                    currentIndex = idx
+                } else if cursor.currentIndex == nil {
+                    currentIndex = nil
+                }
+                repeatMode = cursor.repeatMode
+                shuffleState = cursor.shuffleState
+            }
+        } catch {
+            self.log.warning("queue.restore.cursorReadFailed", [
+                "error": String(reflecting: error),
+            ])
+        }
+        return RestoredQueue(
+            items: items,
+            currentIndex: currentIndex,
+            repeatMode: repeatMode,
+            shuffleState: shuffleState,
+            schemaWarning: nil
+        )
+    }
+
+    private func restoreLegacyPayload(_ legacy: QueuePayloadV1) async -> RestoredQueue {
+        let items = legacy.items.map { $0.toQueueItem() }
+        self.log.info("queue.restore.migrate.v1.v2", ["count": items.count])
+        await self.flush(
+            items: items,
+            currentIndex: legacy.currentIndex,
+            repeatMode: legacy.repeatMode,
+            shuffleState: legacy.shuffleState
+        )
+        do {
+            try await self.repo.remove(key: Self.settingsKeyV1)
+        } catch {
+            // The v1 blob survives, so this migration runs again on
+            // the next launch, and the one after (#494).
+            self.log.warning("queue.restore.legacyBlobRemoveFailed", [
+                "error": String(reflecting: error),
+            ])
+        }
+        return RestoredQueue(
+            items: items,
+            currentIndex: legacy.currentIndex,
+            repeatMode: legacy.repeatMode,
+            shuffleState: legacy.shuffleState,
+            schemaWarning: nil
+        )
     }
 
     /// Logs and deletes a blob written by a newer build, and returns the
