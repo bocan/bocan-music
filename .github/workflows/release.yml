@@ -286,6 +286,7 @@ jobs:
           ACOUSTID_API_KEY: ${{ secrets.ACOUSTID_API_KEY }}
           BOCAN_LASTFM_API_KEY: ${{ secrets.BOCAN_LASTFM_API_KEY }}
           BOCAN_LASTFM_SHARED_SECRET: ${{ secrets.BOCAN_LASTFM_SHARED_SECRET }}
+          BOCAN_DISCORD_CLIENT_ID: ${{ secrets.BOCAN_DISCORD_CLIENT_ID }}
           PODCAST_INDEX_API_KEY: ${{ secrets.PODCAST_INDEX_API_KEY }}
           PODCAST_INDEX_API_SECRET: ${{ secrets.PODCAST_INDEX_API_SECRET }}
         run: |
@@ -306,6 +307,9 @@ jobs:
           fi
           if [[ -n "${PODCAST_INDEX_API_SECRET:-}" ]]; then
             /usr/bin/sed -i '' "s|^PODCAST_INDEX_API_SECRET.*|PODCAST_INDEX_API_SECRET = ${PODCAST_INDEX_API_SECRET}|" Secrets.xcconfig
+          fi
+          if [[ -n "${BOCAN_DISCORD_CLIENT_ID:-}" ]]; then
+            /usr/bin/sed -i '' "s|^BOCAN_DISCORD_CLIENT_ID.*|BOCAN_DISCORD_CLIENT_ID = ${BOCAN_DISCORD_CLIENT_ID}|" Secrets.xcconfig
           fi
 
       - name: Generate Xcode project
