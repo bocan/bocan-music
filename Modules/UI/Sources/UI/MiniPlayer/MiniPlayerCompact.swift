@@ -53,7 +53,9 @@ struct MiniPlayerCompact: View {
             // construct (.frame(maxWidth: .infinity)), not a Spacer: a Spacer is a
             // weaker claim and collapses next to a .frame(maxWidth: .infinity)
             // sibling, leaving the controls pinned right. Two equal frames split the
-            // slack 50/50, centring the transport + scrubber group.
+            // slack 50/50, centring the transport + scrubber group. Keep both at
+            // the same layout priority: a lower-priority title collapses to its
+            // minimum and truncates even a short title.
             Color.clear.frame(maxWidth: .infinity)
         }
         .padding(.horizontal, 10)

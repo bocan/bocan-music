@@ -50,7 +50,7 @@ public struct VisualizerPane: View {
                         fadeAfter: 3,
                         refreshTrigger: self.overlayTrigger
                     )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
                 .onHover { _ in self.overlayTrigger += 1 }
             }

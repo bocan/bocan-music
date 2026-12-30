@@ -129,8 +129,6 @@ public struct MiniPlayerView: View {
             )
             .layoutPriority(-1)
 
-            Spacer()
-
             MiniPlayerTransport(
                 np: self.vm.nowPlaying,
                 musicLayout: .strip,
