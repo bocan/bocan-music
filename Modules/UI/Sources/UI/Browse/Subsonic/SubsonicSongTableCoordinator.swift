@@ -194,12 +194,6 @@ final class SubsonicSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
 
     // MARK: NSTableViewDelegate
 
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        let itemID = self.dataSource?.itemIdentifier(forRow: row)
-        let isNowPlaying = itemID != nil && itemID == self.parent.nowPlayingRowID
-        return TableAppearance.makeRowView(in: tableView, row: row, isNowPlaying: isNowPlaying)
-    }
-
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         TableAppearance.rowHeight(for: UserDefaults.standard.string(forKey: "appearance.rowDensity"))
     }

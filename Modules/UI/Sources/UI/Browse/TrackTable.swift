@@ -160,6 +160,18 @@ public struct TrackTable: NSViewRepresentable {
                 cellCoord.cellView(for: column, trackID: itemID, in: tv) ?? NSTableCellView()
             }
         }
+        // A diffable data source ignores the delegate's tableView(_:rowViewForRow:)
+        // and uses rowViewProvider instead (docs/GOTCHAS.md).
+        dataSource.rowViewProvider = { tableView, row, itemID in
+            MainActor.assumeIsolated {
+                let nowPlayingID: Int64? = cellCoord.parent.nowPlayingTrackID.flatMap(\.self)
+                return TableAppearance.makeRowView(
+                    in: tableView,
+                    row: row,
+                    isNowPlaying: (itemID as? Int64) == nowPlayingID
+                )
+            }
+        }
         coordinator.dataSource = dataSource
         dataSource.coordinator = coordinator
         dataSource.onMove = self.onMove

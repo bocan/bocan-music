@@ -119,10 +119,6 @@ final class HistoryTableCoordinator: NSObject, NSTableViewDelegate, NSMenuDelega
 
     // MARK: NSTableViewDelegate
 
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        TableAppearance.makeRowView(in: tableView, row: row)
-    }
-
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         TableAppearance.rowHeight(for: UserDefaults.standard.string(forKey: "appearance.rowDensity"))
     }

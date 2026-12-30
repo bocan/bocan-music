@@ -77,6 +77,11 @@ struct HistoryTable: NSViewRepresentable {
         let dataSource = HistoryDiffableDataSource(tableView: tableView) { tv, col, _, key in
             context.coordinator.cellView(for: col, key: key, in: tv) ?? NSTableCellView()
         }
+        // A diffable data source ignores the delegate's tableView(_:rowViewForRow:)
+        // and uses rowViewProvider instead (docs/GOTCHAS.md).
+        dataSource.rowViewProvider = { tableView, row, _ in
+            TableAppearance.makeRowView(in: tableView, row: row)
+        }
         dataSource.coordinator = context.coordinator
         tableView.dataSource = dataSource
         tableView.delegate = context.coordinator

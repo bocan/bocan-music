@@ -167,12 +167,6 @@ public final class TrackTableCoordinator: NSObject, NSTableViewDelegate {
 
     // MARK: NSTableViewDelegate — sort / selection / layout
 
-    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        let itemID = self.dataSource?.itemIdentifier(forRow: row)
-        let isNowPlaying = itemID != nil && itemID == self.parent.nowPlayingTrackID.flatMap(\.self)
-        return TableAppearance.makeRowView(in: tableView, row: row, isNowPlaying: isNowPlaying)
-    }
-
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         TableAppearance.rowHeight(for: UserDefaults.standard.string(forKey: "appearance.rowDensity"))
     }

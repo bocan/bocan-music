@@ -195,6 +195,15 @@ struct SubsonicSongTable: NSViewRepresentable {
         let dataSource = SubsonicSongDiffableDataSource(tableView: tableView) { tv, col, _, id in
             context.coordinator.cellView(for: col, songID: id, in: tv) ?? NSTableCellView()
         }
+        // A diffable data source ignores the delegate's tableView(_:rowViewForRow:)
+        // and uses rowViewProvider instead (docs/GOTCHAS.md).
+        dataSource.rowViewProvider = { tableView, row, id in
+            TableAppearance.makeRowView(
+                in: tableView,
+                row: row,
+                isNowPlaying: (id as? String) == context.coordinator.parent.nowPlayingRowID
+            )
+        }
         dataSource.coordinator = context.coordinator
         tableView.dataSource = dataSource
         tableView.delegate = context.coordinator

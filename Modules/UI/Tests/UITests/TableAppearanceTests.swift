@@ -96,7 +96,7 @@ struct TableAppearanceTests {
         #expect(field.textColor == .tertiaryLabelColor)
     }
 
-    @Test("All four song tables configure TableAppearance and install GlassTableRowView")
+    @Test("All four song tables configure TableAppearance and install a diffable row view provider")
     func allFourTablesUseTableAppearance() throws {
         let tables = [
             "Browse/TrackTable.swift",
@@ -104,21 +104,22 @@ struct TableAppearanceTests {
             "Browse/Jellyfin/JellyfinSongTable.swift",
             "History/HistoryTable.swift",
         ]
-        let coordinators = [
-            "Browse/TrackTableCoordinator.swift",
-            "Browse/Subsonic/SubsonicSongTableCoordinator.swift",
-            "Browse/Jellyfin/JellyfinSongTableCoordinator.swift",
-            "History/HistoryTableCoordinator.swift",
-        ]
         for path in tables {
             let text = try self.source(path)
             #expect(text.contains("TableAppearance.configure("), "\(path) must configure TableAppearance")
             #expect(text.contains("TableAppearance.applyHeaderCells("), "\(path) must apply GlassTableHeaderCell")
+            #expect(text.contains("rowViewProvider ="), "\(path) must install GlassTableRowView via rowViewProvider")
+            #expect(text.contains("TableAppearance.makeRowView("), "\(path) must build GlassTableRowView")
         }
-        for path in coordinators {
-            let text = try self.source(path)
-            #expect(text.contains("TableAppearance.makeRowView("), "\(path) must return GlassTableRowView")
-        }
+    }
+
+    @Test("TableAppearance.makeRowView returns a configured reusable GlassTableRowView")
+    func makeRowViewReturnsGlassRowView() {
+        let tableView = NSTableView()
+        let row = TableAppearance.makeRowView(in: tableView, row: 1, isNowPlaying: true)
+        #expect(row.identifier == TableAppearance.rowViewIdentifier)
+        #expect(row.isAlternateRow)
+        #expect(row.isNowPlaying)
     }
 
     @Test("Liquid Glass surface modifier gates glassEffect on macOS 26 and respects Reduce Transparency")
