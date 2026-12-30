@@ -63,7 +63,9 @@ public struct SmartShuffle: ShuffleStrategy {
                     let uniform = Double((rng.next() >> 11) &+ 1) * invScale
                     // -ln(u) / w >= 0.0; IEEE-754 non-negative Doubles preserve
                     // total numeric order under unsigned UInt64 bit comparison.
-                    let key = -log(uniform) / weight
+                    // Normalize -0.0 to +0.0 so its sign bit cannot move it last.
+                    let rawKey = -log(uniform) / weight
+                    let key = rawKey == 0 ? 0.0 : rawKey
                     keyPtr[i] = key.bitPattern
                     idxPtr[i] = srcIdx
                 }
