@@ -26,10 +26,13 @@ struct MiniPlayerLayoutBoundsTests {
         #expect(marquee.contains(".contentShape(Rectangle())"))
     }
 
-    @Test("MiniPlayerCompact gives transport and scrubber priority over track titles")
-    func compactTitleYieldsToControls() throws {
+    @Test("MiniPlayerCompact keeps the title column level with the trailing balance")
+    func compactTitleStaysBalanced() throws {
         let miniCompact = try self.source("MiniPlayer/MiniPlayerCompact.swift")
-        #expect(miniCompact.contains(".layoutPriority(-1)"))
+        #expect(
+            !miniCompact.contains(".layoutPriority(-1)"),
+            "a lower-priority title column collapses to its minimum and truncates even a short title"
+        )
     }
 
     @Test("MiniPlayerSquare contains scaledToFill artwork inside a clipped overlay")
