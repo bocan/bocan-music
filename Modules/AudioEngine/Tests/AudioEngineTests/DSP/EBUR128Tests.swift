@@ -62,6 +62,24 @@ struct EBUR128Tests {
         #expect(result.blockCount == 1)
     }
 
+    @Test("11025 Hz audio at the 400 ms boundary is measured, not floored")
+    func lowSampleRateBlockBoundary() {
+        let sampleRate = 11025.0
+        let count = 4410 // 400 ms at 11025 Hz; four rounded hops would exceed this.
+        let amplitude = Float(pow(10.0, -20.0 / 20.0))
+        let samples = (0 ..< count).map { index in
+            amplitude * sin(2.0 * .pi * Float(1000) * Float(index) / Float(sampleRate))
+        }
+        let result = EBUR128.measure(
+            leftSamples: samples,
+            rightSamples: samples,
+            sampleRate: sampleRate
+        )
+        #expect(result.integratedLUFS > -25, "measured \(result.integratedLUFS)")
+        #expect(result.integratedLUFS < -21, "measured \(result.integratedLUFS)")
+        #expect(result.blockCount == 1)
+    }
+
     @Test("short silence still yields the −70 LUFS floor")
     func shortSilenceFloors() {
         let samples = [Float](repeating: 0, count: Int(Self.sampleRate * 0.25))

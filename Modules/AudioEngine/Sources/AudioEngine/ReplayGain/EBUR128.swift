@@ -71,9 +71,12 @@ public struct EBUR128: Sendable {
         private var peakR: Float = 0
 
         public init(sampleRate: Double) {
+            let hop = max(1, Int((sampleRate * 0.1).rounded()))
             self.sampleRate = sampleRate
-            self.hopSamples = max(1, Int((sampleRate * 0.1).rounded()))
-            self.blockSamples = max(1, Int((sampleRate * 0.4).rounded()))
+            self.hopSamples = hop
+            // Keep the 400 ms block exactly four 100 ms hops so the sliding sum
+            // stays exact at every sample rate, including rates that round differently.
+            self.blockSamples = hop * 4
             self.coeffs = EBUR128.makeNativeCoeffs(sampleRate: sampleRate)
         }
 
