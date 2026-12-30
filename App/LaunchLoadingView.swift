@@ -24,7 +24,10 @@ struct AppRootGate: View {
                 .environment(graph.dspViewModel)
                 .environment(\.settingsRouter, graph.settingsRouter)
                 .environmentObject(graph.windowMode)
-                .onAppear { graph.dockTile.start(observing: graph.libraryViewModel.nowPlaying) }
+                .onAppear {
+                    graph.dockTile.start(observing: graph.libraryViewModel.nowPlaying)
+                    graph.discordRPC.start(observing: graph.libraryViewModel.nowPlaying)
+                }
             } else if self.model.failed {
                 LaunchErrorView()
             } else {

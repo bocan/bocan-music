@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- You can now show what you are listening to in Discord via Settings, General. Bòcan sends the track, artist, album, and playback state to the local Discord desktop app on your Mac. If you turn on Show album art, Bòcan sends artist, album, and title to MusicBrainz and iTunes Search to find a cover URL.
+
 - You can now hide individual sections of the sidebar, such as Local Library, Sources, Recents, Queue, or Playlists. Right-click any section header to hide it or bring hidden sections back, or toggle each section under Settings, Appearance.
 - You can now open the Up Next queue in the right-hand side pane from a new button in the toolbar, in the same spot as Lyrics and the Visualizer. You can also turn on Show Up Next in side pane under Settings, Appearance to move Up Next out of the sidebar.
 
