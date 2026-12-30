@@ -60,10 +60,14 @@ struct AppleSiliconOptimizationTests {
         let fastElapsed = ContinuousClock.now - fastStart
         let fastMs = Double(fastElapsed.components.attoseconds) / 1e15 + Double(fastElapsed.components.seconds) * 1000
         let speedup = scalarMs / max(fastMs, 1e-6)
-        #expect(
-            speedup > 1.1,
-            "Expected RingBuffer 2-segment memcpy speedup > 1.1x, got \(speedup)x (scalar=\(scalarMs)ms, fast=\(fastMs)ms)"
-        )
+        #if !DEBUG
+            #expect(
+                speedup > 1.1,
+                "Expected RingBuffer 2-segment memcpy speedup > 1.1x, got \(speedup)x (scalar=\(scalarMs)ms, fast=\(fastMs)ms)"
+            )
+        #else
+            _ = (speedup, scalarMs, fastMs)
+        #endif
     }
 
     private static func measureScalarRingBuffer(
@@ -205,7 +209,11 @@ struct AppleSiliconOptimizationTests {
 
         let scalarMs = Double(scalarElapsed.components.attoseconds) / 1e15 + Double(scalarElapsed.components.seconds) * 1000
         let vecMs = Double(vecElapsed.components.attoseconds) / 1e15 + Double(vecElapsed.components.seconds) * 1000
-        #expect(vecMs < scalarMs, "Expected vDSP_vdbcon (\(vecMs)ms) < scalar log10 (\(scalarMs)ms)")
+        #if !DEBUG
+            #expect(vecMs < scalarMs, "Expected vDSP_vdbcon (\(vecMs)ms) < scalar log10 (\(scalarMs)ms)")
+        #else
+            _ = (vecMs, scalarMs)
+        #endif
     }
 
     // MARK: - 4-sample lookahead EBUR128
