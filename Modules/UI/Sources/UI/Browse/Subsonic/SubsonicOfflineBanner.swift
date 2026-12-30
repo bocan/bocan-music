@@ -45,13 +45,14 @@ public struct SubsonicOfflineBanner: View {
                 .help(L10n.string("Re-ping this server immediately, bypassing the backoff timer"))
             }
             .padding(10)
-            .background(Color.orange.opacity(0.12))
-            .overlay(
-                Rectangle()
-                    .fill(Color.orange.opacity(0.35))
-                    .frame(height: 1),
-                alignment: .bottom
-            )
+            .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .liquidGlassCard(cornerRadius: 12)
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.5)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(L10n.string("\(self.headline): \(self.state.displayLabel)"))
         }

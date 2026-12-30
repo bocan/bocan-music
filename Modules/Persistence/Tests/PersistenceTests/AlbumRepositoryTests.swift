@@ -146,7 +146,7 @@ struct AlbumRepositoryTests {
         let artistID = try await ArtistRepository(database: db).insert(Artist(name: "UniqueTest"))
         _ = try await repo.insert(self.makeAlbum(title: "Dup", artistID: artistID))
         await #expect(throws: (any Error).self) {
-            _ = try await repo.insert(makeAlbum(title: "Dup", artistID: artistID))
+            _ = try await repo.insert(self.makeAlbum(title: "Dup", artistID: artistID))
         }
     }
 

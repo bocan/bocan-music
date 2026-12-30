@@ -24,7 +24,10 @@ struct AppRootGate: View {
                 .environment(graph.dspViewModel)
                 .environment(\.settingsRouter, graph.settingsRouter)
                 .environmentObject(graph.windowMode)
-                .onAppear { graph.dockTile.start(observing: graph.libraryViewModel.nowPlaying) }
+                .onAppear {
+                    graph.dockTile.start(observing: graph.libraryViewModel.nowPlaying)
+                    graph.discordRPC.start(observing: graph.libraryViewModel.nowPlaying)
+                }
             } else if self.model.failed {
                 LaunchErrorView()
             } else {
@@ -89,12 +92,14 @@ struct LaunchErrorView: View {
                 .foregroundStyle(.orange)
             Text("Couldn’t open your library")
                 .font(.headline)
-            Text("Bòcan was unable to open its database. Please relaunch the app. "
-                + "If the problem persists, restoring from a backup may be required.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 360)
+            Text(
+                "Bòcan was unable to open its database. Please relaunch the app. "
+                    + "If the problem persists, restoring from a backup may be required."
+            )
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 360)
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
