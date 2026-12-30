@@ -25,7 +25,7 @@ let package = Package(
         .package(path: "../Metadata"),
         .package(path: "../Podcasts"),
         .package(url: "https://github.com/apple/swift-certificates.git", from: "1.23.1"),
-        .package(url: "https://github.com/apple/swift-crypto.git", from: "5.2.0"),
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "5.4.0"),
         .package(url: "https://github.com/apple/swift-asn1.git", from: "1.8.1"),
     ],
     targets: [
