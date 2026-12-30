@@ -64,9 +64,9 @@ public struct EBUR128: Sendable {
 
         private var hopSums: [Double] = []
         private var currentHopSum: Double = 0
-        private var currentHopCount: Int = 0
+        private var currentHopCount = 0
         private var totalSum: Double = 0
-        public private(set) var totalSamples: Int = 0
+        public private(set) var totalSamples = 0
         private var peakL: Float = 0
         private var peakR: Float = 0
 
@@ -101,10 +101,18 @@ public struct EBUR128: Sendable {
                     rb.advanced(by: idx),
                     UInt32(take),
                     &self.coeffs,
-                    &self.s1L, &self.s2L, &self.s1R, &self.s2R,
-                    &self.t1L, &self.t2L, &self.t1R, &self.t2R,
-                    &sumSqL, &sumSqR,
-                    &self.peakL, &self.peakR
+                    &self.s1L,
+                    &self.s2L,
+                    &self.s1R,
+                    &self.s2R,
+                    &self.t1L,
+                    &self.t2L,
+                    &self.t1R,
+                    &self.t2R,
+                    &sumSqL,
+                    &sumSqR,
+                    &self.peakL,
+                    &self.peakR
                 )
                 let pairSum = sumSqL + sumSqR
                 self.currentHopSum += pairSum
@@ -135,79 +143,51 @@ public struct EBUR128: Sendable {
             guard self.totalSamples > 0 else {
                 return Result(integratedLUFS: -70.0, truePeakLinear: 0, blockCount: 0)
             }
-
             let absoluteThreshold = pow(10.0, (-70.0 + 0.691) / 10.0)
             let peak = Double(max(self.peakL, self.peakR))
-
             if self.totalSamples < self.blockSamples {
-                // Shorter than one gating block. BS.1770 leaves that undefined,
-                // and "no block" used to read as the -70 LUFS floor, which
-                // ReplayGain turned into a +52 dB track gain for any jingle or
-                // sound effect (#526). Measure the whole input as its one block.
                 let ms = self.totalSum / (2.0 * Double(self.totalSamples))
                 guard ms >= absoluteThreshold else {
                     return Result(integratedLUFS: -70.0, truePeakLinear: peak, blockCount: 0)
                 }
-                let lufs = -0.691 + 10.0 * log10(ms)
-                return Result(integratedLUFS: lufs, truePeakLinear: peak, blockCount: 1)
+                return Result(integratedLUFS: -0.691 + 10.0 * log10(ms), truePeakLinear: peak, blockCount: 1)
             }
-
-            // Sliding sum of 4 consecutive 100 ms hops (400 ms block, 75% overlap).
-            // Each hop's sum-of-squares was computed once, eliminating the 4×
-            // redundant recomputation over overlapping slices.
-            let hopCount = self.hopSums.count
-            guard hopCount >= 4 else {
+            guard self.hopSums.count >= 4 else {
                 return Result(integratedLUFS: -70.0, truePeakLinear: peak, blockCount: 0)
             }
 
             let invBlock = 1.0 / (2.0 * Double(self.blockSamples))
-            var ungatedSum = 0.0
-            var ungatedCount = 0
+            let ungated = self.gatePass(threshold: absoluteThreshold, invBlock: invBlock)
+            guard ungated.blockCount > 0 else {
+                return Result(integratedLUFS: -70.0, truePeakLinear: peak, blockCount: 0)
+            }
+            let relativeThreshold = (ungated.sum / Double(ungated.blockCount)) * 0.1
+            let gated = self.gatePass(threshold: max(absoluteThreshold, relativeThreshold), invBlock: invBlock)
+            guard gated.blockCount > 0 else {
+                return Result(integratedLUFS: -70.0, truePeakLinear: peak, blockCount: 0)
+            }
+            let lufs = -0.691 + 10.0 * log10(gated.sum / Double(gated.blockCount))
+            return Result(integratedLUFS: lufs, truePeakLinear: peak, blockCount: gated.blockCount)
+        }
 
-            // Pass 1: absolute gate (-70 LUFS) using O(1) sliding window sum.
+        private func gatePass(threshold: Double, invBlock: Double) -> (sum: Double, blockCount: Int) {
+            var total = 0.0
+            var kept = 0
             var windowSum = self.hopSums[0] + self.hopSums[1] + self.hopSums[2] + self.hopSums[3]
             let firstMS = windowSum * invBlock
-            if firstMS >= absoluteThreshold {
-                ungatedSum += firstMS
-                ungatedCount += 1
+            if firstMS >= threshold {
+                total += firstMS
+                kept += 1
             }
-            for i in 4 ..< hopCount {
+            for i in 4 ..< self.hopSums.count {
                 windowSum += self.hopSums[i] - self.hopSums[i - 4]
                 let ms = windowSum * invBlock
-                if ms >= absoluteThreshold {
-                    ungatedSum += ms
-                    ungatedCount += 1
+                if ms >= threshold {
+                    total += ms
+                    kept += 1
                 }
             }
-
-            guard ungatedCount > 0 else {
-                return Result(integratedLUFS: -70.0, truePeakLinear: peak, blockCount: 0)
-            }
-
-            // Pass 2: relative gate (-10 LU below ungated mean).
-            let relativeThreshold = (ungatedSum / Double(ungatedCount)) * 0.1
-            var relSum = 0.0
-            var relCount = 0
-
-            windowSum = self.hopSums[0] + self.hopSums[1] + self.hopSums[2] + self.hopSums[3]
-            if firstMS >= absoluteThreshold, firstMS >= relativeThreshold {
-                relSum += firstMS
-                relCount += 1
-            }
-            for i in 4 ..< hopCount {
-                windowSum += self.hopSums[i] - self.hopSums[i - 4]
-                let ms = windowSum * invBlock
-                if ms >= absoluteThreshold, ms >= relativeThreshold {
-                    relSum += ms
-                    relCount += 1
-                }
-            }
-
-            guard relCount > 0 else {
-                return Result(integratedLUFS: -70.0, truePeakLinear: peak, blockCount: 0)
-            }
-            let lufs = -0.691 + 10.0 * log10(relSum / Double(relCount))
-            return Result(integratedLUFS: lufs, truePeakLinear: peak, blockCount: relCount)
+            return (total, kept)
         }
     }
 
@@ -254,8 +234,16 @@ public struct EBUR128: Sendable {
         var native = BocanEBUR128Coeffs()
         BocanEBUR128InitCoeffs(
             &native,
-            b0s1, b1s1, b2s1, a1s1, a2s1,
-            b0s2, b1s2, b2s2, a1s2, a2s2
+            b0s1,
+            b1s1,
+            b2s1,
+            a1s1,
+            a2s1,
+            b0s2,
+            b1s2,
+            b2s2,
+            a1s2,
+            a2s2
         )
         return native
     }

@@ -5,10 +5,22 @@ import Synchronization
 /// (`hw.cachelinesize = 128` on arm64 Macs) to keep SPSC producer and consumer
 /// atomics on separate cache lines and avoid false sharing.
 private struct CacheLinePad {
-    let p0: UInt64 = 0; let p1: UInt64 = 0; let p2: UInt64 = 0; let p3: UInt64 = 0
-    let p4: UInt64 = 0; let p5: UInt64 = 0; let p6: UInt64 = 0; let p7: UInt64 = 0
-    let p8: UInt64 = 0; let p9: UInt64 = 0; let p10: UInt64 = 0; let p11: UInt64 = 0
-    let p12: UInt64 = 0; let p13: UInt64 = 0; let p14: UInt64 = 0; let p15: UInt64 = 0
+    let p0: UInt64 = 0
+    let p1: UInt64 = 0
+    let p2: UInt64 = 0
+    let p3: UInt64 = 0
+    let p4: UInt64 = 0
+    let p5: UInt64 = 0
+    let p6: UInt64 = 0
+    let p7: UInt64 = 0
+    let p8: UInt64 = 0
+    let p9: UInt64 = 0
+    let p10: UInt64 = 0
+    let p11: UInt64 = 0
+    let p12: UInt64 = 0
+    let p13: UInt64 = 0
+    let p14: UInt64 = 0
+    let p15: UInt64 = 0
 }
 
 /// A lock-free, single-producer / single-consumer ring buffer of `Float` samples.
@@ -35,9 +47,9 @@ public final class RingBuffer: @unchecked Sendable {
 
     /// Number of samples currently available to read.
     public var availableToRead: Int {
-        let w = self.writeHead.load(ordering: .acquiring)
+        let writeIdx = self.writeHead.load(ordering: .acquiring)
         let r = self.readHead.load(ordering: .acquiring)
-        return (w - r + self.capacity) & (self.capacity - 1)
+        return (writeIdx - r + self.capacity) & (self.capacity - 1)
     }
 
     /// Number of additional samples that can be written.
@@ -68,23 +80,23 @@ public final class RingBuffer: @unchecked Sendable {
     /// Write `count` floats from `source`. Returns number actually written.
     @discardableResult
     public func write(_ source: UnsafeBufferPointer<Float>, count: Int) -> Int {
-        let w = self.writeHead.load(ordering: .relaxed)
+        let writeIdx = self.writeHead.load(ordering: .relaxed)
         let r = self.readHead.load(ordering: .acquiring)
         let mask = self.capacity - 1
-        let used = (w - r + self.capacity) & mask
+        let used = (writeIdx - r + self.capacity) & mask
         let free = self.capacity - 1 - used
         let toWrite = min(count, free)
         guard toWrite > 0,
               let src = source.baseAddress,
               let dst = self.storage.baseAddress else { return 0 }
 
-        let first = min(toWrite, self.capacity - w)
-        dst.advanced(by: w).update(from: src, count: first)
+        let first = min(toWrite, self.capacity - writeIdx)
+        dst.advanced(by: writeIdx).update(from: src, count: first)
         let second = toWrite - first
         if second > 0 {
             dst.update(from: src.advanced(by: first), count: second)
         }
-        self.writeHead.store((w + toWrite) & mask, ordering: .releasing)
+        self.writeHead.store((writeIdx + toWrite) & mask, ordering: .releasing)
         return toWrite
     }
 
@@ -92,9 +104,9 @@ public final class RingBuffer: @unchecked Sendable {
     @discardableResult
     public func read(_ dest: UnsafeMutableBufferPointer<Float>, count: Int) -> Int {
         let r = self.readHead.load(ordering: .relaxed)
-        let w = self.writeHead.load(ordering: .acquiring)
+        let writeIdx = self.writeHead.load(ordering: .acquiring)
         let mask = self.capacity - 1
-        let available = (w - r + self.capacity) & mask
+        let available = (writeIdx - r + self.capacity) & mask
         let toRead = min(count, available)
         guard toRead > 0,
               let src = self.storage.baseAddress,
@@ -112,7 +124,7 @@ public final class RingBuffer: @unchecked Sendable {
 
     /// Remove all pending samples.
     public func clear() {
-        let w = self.writeHead.load(ordering: .acquiring)
-        self.readHead.store(w, ordering: .releasing)
+        let writeIdx = self.writeHead.load(ordering: .acquiring)
+        self.readHead.store(writeIdx, ordering: .releasing)
     }
 }

@@ -59,11 +59,11 @@ public struct SmartShuffle: ShuffleStrategy {
                 guard let keyPtr = kp.baseAddress, let idxPtr = ip.baseAddress else { return }
                 for i in 0 ..< count {
                     let srcIdx = eligibleIndices[i]
-                    let w = Self.weight(for: items[Int(srcIdx)], now: now, daySeconds: daySeconds)
-                    let u = Double((rng.next() >> 11) &+ 1) * invScale
+                    let weight = Self.weight(for: items[Int(srcIdx)], now: now, daySeconds: daySeconds)
+                    let uniform = Double((rng.next() >> 11) &+ 1) * invScale
                     // -ln(u) / w >= 0.0; IEEE-754 non-negative Doubles preserve
                     // total numeric order under unsigned UInt64 bit comparison.
-                    let key = -log(u) / w
+                    let key = -log(uniform) / weight
                     keyPtr[i] = key.bitPattern
                     idxPtr[i] = srcIdx
                 }
@@ -73,11 +73,10 @@ public struct SmartShuffle: ShuffleStrategy {
         if count <= 256 {
             var order = Array(0 ..< count)
             order.sort { keysA[$0] < keysA[$1] }
-            var sortedIndices = [UInt32](unsafeUninitializedCapacity: count) { buf, initialized in
-                for i in 0 ..< count {
-                    buf[i] = indicesA[order[i]]
-                }
-                initialized = count
+            var sortedIndices = [UInt32]()
+            sortedIndices.reserveCapacity(count)
+            for idx in order {
+                sortedIndices.append(indicesA[idx])
             }
             Self.decluster(&sortedIndices, items: items)
             return Self.gather(sortedIndices, from: items)
@@ -133,35 +132,21 @@ public struct SmartShuffle: ShuffleStrategy {
                             var dstI = ibBase
 
                             for pass in 0 ..< passes {
-                                let shift = pass * bits
-                                countBuf.initialize(repeating: 0)
-                                for i in 0 ..< count {
-                                    cPtr[Int((srcK[i] >> shift) & mask)] &+= 1
+                                let didSwap = Self.runRadixPass(
+                                    countBuf: countBuf,
+                                    srcKeys: srcK,
+                                    dstKeys: dstK,
+                                    srcIndices: srcI,
+                                    dstIndices: dstI,
+                                    count: count,
+                                    shift: pass * bits,
+                                    buckets: buckets,
+                                    mask: mask
+                                )
+                                if didSwap {
+                                    swap(&srcK, &dstK)
+                                    swap(&srcI, &dstI)
                                 }
-
-                                var sum = 0
-                                var trivial = false
-                                for b in 0 ..< buckets {
-                                    let c = cPtr[b]
-                                    if c == count {
-                                        trivial = true
-                                        break
-                                    }
-                                    cPtr[b] = sum
-                                    sum &+= c
-                                }
-                                if trivial { continue }
-
-                                for i in 0 ..< count {
-                                    let key = srcK[i]
-                                    let bucket = Int((key >> shift) & mask)
-                                    let pos = cPtr[bucket]
-                                    cPtr[bucket] = pos &+ 1
-                                    dstK[pos] = key
-                                    dstI[pos] = srcI[i]
-                                }
-                                swap(&srcK, &dstK)
-                                swap(&srcI, &dstI)
                             }
 
                             if srcI != iaBase {
@@ -172,6 +157,43 @@ public struct SmartShuffle: ShuffleStrategy {
                 }
             }
         }
+    }
+
+    // swiftlint:disable:next function_parameter_count
+    private static func runRadixPass(
+        countBuf: UnsafeMutableBufferPointer<Int>,
+        srcKeys: UnsafeMutablePointer<UInt64>,
+        dstKeys: UnsafeMutablePointer<UInt64>,
+        srcIndices: UnsafeMutablePointer<UInt32>,
+        dstIndices: UnsafeMutablePointer<UInt32>,
+        count: Int,
+        shift: Int,
+        buckets: Int,
+        mask: UInt64
+    ) -> Bool {
+        guard let cPtr = countBuf.baseAddress else { return false }
+        countBuf.initialize(repeating: 0)
+        for i in 0 ..< count {
+            cPtr[Int((srcKeys[i] >> shift) & mask)] &+= 1
+        }
+        var sum = 0
+        for b in 0 ..< buckets {
+            let bucketCount = cPtr[b]
+            if bucketCount == count {
+                return false
+            }
+            cPtr[b] = sum
+            sum &+= bucketCount
+        }
+        for i in 0 ..< count {
+            let key = srcKeys[i]
+            let bucket = Int((key >> shift) & mask)
+            let pos = cPtr[bucket]
+            cPtr[bucket] = pos &+ 1
+            dstKeys[pos] = key
+            dstIndices[pos] = srcIndices[i]
+        }
+        return true
     }
 
     /// Single-pass O(N) album de-clustering with bounded lookahead.

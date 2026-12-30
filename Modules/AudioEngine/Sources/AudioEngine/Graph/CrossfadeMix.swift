@@ -97,67 +97,104 @@ public enum CrossfadeMix {
 
         // Fast path for stereo (non-interleaved Float32, zero heap allocations).
         if channels == 2 {
-            var idx = 0
-            // Region 1: before overlap (frame <= 0) -> (1, 0) exact.
-            if startFrame <= 0 {
-                let preCount = min(frames, 1 - startFrame)
-                let both = min(preCount, outgoingFrames)
-                if let outgoingData, both > 0 {
-                    outputData[0].update(from: outgoingData[0], count: both)
-                    outputData[1].update(from: outgoingData[1], count: both)
-                }
-                if both < preCount {
-                    outputData[0].advanced(by: both).initialize(repeating: 0, count: preCount - both)
-                    outputData[1].advanced(by: both).initialize(repeating: 0, count: preCount - both)
-                }
-                idx = preCount
-            }
-
-            // Region 2: active fade (0 < frame < length).
-            if idx < frames {
-                let fadeEnd = min(frames, length - startFrame)
-                if fadeEnd > idx {
-                    let bothEnd = min(fadeEnd, outgoingFrames)
-                    if let outgoingData, bothEnd > idx {
-                        BocanCrossfadeMixStereoF64(
-                            outgoingData[0].advanced(by: idx),
-                            outgoingData[1].advanced(by: idx),
-                            incomingData[0].advanced(by: idx),
-                            incomingData[1].advanced(by: idx),
-                            outputData[0].advanced(by: idx),
-                            outputData[1].advanced(by: idx),
-                            Int64(startFrame + idx),
-                            Int64(length),
-                            UInt32(bothEnd - idx)
-                        )
-                        idx = bothEnd
-                    }
-                    if fadeEnd > idx {
-                        BocanCrossfadeFadeInStereoF64(
-                            incomingData[0].advanced(by: idx),
-                            incomingData[1].advanced(by: idx),
-                            outputData[0].advanced(by: idx),
-                            outputData[1].advanced(by: idx),
-                            Int64(startFrame + idx),
-                            Int64(length),
-                            UInt32(fadeEnd - idx)
-                        )
-                        idx = fadeEnd
-                    }
-                }
-            }
-
-            // Region 3: after overlap (frame >= length) -> (0, 1) exact.
-            if idx < frames {
-                let rem = frames - idx
-                outputData[0].advanced(by: idx).update(from: incomingData[0].advanced(by: idx), count: rem)
-                outputData[1].advanced(by: idx).update(from: incomingData[1].advanced(by: idx), count: rem)
-            }
+            Self.mixStereo(
+                outgoing: outgoingData,
+                outgoingFrames: outgoingFrames,
+                incoming: incomingData,
+                output: outputData,
+                frames: frames,
+                startFrame: startFrame,
+                length: length
+            )
             return
         }
 
-        // General N-channel path using a stack-allocated 256-sample gain chunk
-        // vectorized via Accelerate (`vDSP_vramp` + `vForce.cos`/`vForce.sin`).
+        Self.mixGeneral(
+            outgoing: outgoingData,
+            outgoingFrames: outgoingFrames,
+            incoming: incomingData,
+            output: outputData,
+            channels: channels,
+            frames: frames,
+            startFrame: startFrame,
+            length: length
+        )
+    }
+
+    // MARK: - Private
+
+    // swiftlint:disable:next function_parameter_count
+    private static func mixStereo(
+        outgoing outgoingData: UnsafePointer<UnsafeMutablePointer<Float>>?,
+        outgoingFrames: Int,
+        incoming incomingData: UnsafePointer<UnsafeMutablePointer<Float>>,
+        output outputData: UnsafePointer<UnsafeMutablePointer<Float>>,
+        frames: Int,
+        startFrame: Int,
+        length: Int
+    ) {
+        var idx = 0
+        if startFrame <= 0 {
+            let preCount = min(frames, 1 - startFrame)
+            let both = min(preCount, outgoingFrames)
+            if let outgoingData, both > 0 {
+                outputData[0].update(from: outgoingData[0], count: both)
+                outputData[1].update(from: outgoingData[1], count: both)
+            }
+            if both < preCount {
+                outputData[0].advanced(by: both).initialize(repeating: 0, count: preCount - both)
+                outputData[1].advanced(by: both).initialize(repeating: 0, count: preCount - both)
+            }
+            idx = preCount
+        }
+        let fadeEnd = min(frames, length - startFrame)
+        if fadeEnd > idx {
+            let bothEnd = min(fadeEnd, outgoingFrames)
+            if let outgoingData, bothEnd > idx {
+                BocanCrossfadeMixStereoF64(
+                    outgoingData[0].advanced(by: idx),
+                    outgoingData[1].advanced(by: idx),
+                    incomingData[0].advanced(by: idx),
+                    incomingData[1].advanced(by: idx),
+                    outputData[0].advanced(by: idx),
+                    outputData[1].advanced(by: idx),
+                    Int64(startFrame + idx),
+                    Int64(length),
+                    UInt32(bothEnd - idx)
+                )
+                idx = bothEnd
+            }
+            if fadeEnd > idx {
+                BocanCrossfadeFadeInStereoF64(
+                    incomingData[0].advanced(by: idx),
+                    incomingData[1].advanced(by: idx),
+                    outputData[0].advanced(by: idx),
+                    outputData[1].advanced(by: idx),
+                    Int64(startFrame + idx),
+                    Int64(length),
+                    UInt32(fadeEnd - idx)
+                )
+                idx = fadeEnd
+            }
+        }
+        if idx < frames {
+            let rem = frames - idx
+            outputData[0].advanced(by: idx).update(from: incomingData[0].advanced(by: idx), count: rem)
+            outputData[1].advanced(by: idx).update(from: incomingData[1].advanced(by: idx), count: rem)
+        }
+    }
+
+    // swiftlint:disable:next function_parameter_count
+    private static func mixGeneral(
+        outgoing outgoingData: UnsafePointer<UnsafeMutablePointer<Float>>?,
+        outgoingFrames: Int,
+        incoming incomingData: UnsafePointer<UnsafeMutablePointer<Float>>,
+        output outputData: UnsafePointer<UnsafeMutablePointer<Float>>,
+        channels: Int,
+        frames: Int,
+        startFrame: Int,
+        length: Int
+    ) {
         let chunkSize = 256
         withUnsafeTemporaryAllocation(of: Float.self, capacity: chunkSize * 3) { tmp in
             guard let gOut = tmp.baseAddress else { return }
@@ -175,40 +212,76 @@ public enum CrossfadeMix {
                     }
                     break
                 }
-                if baseFrame > 0, baseFrame + count <= length {
-                    var startAngle = Float(baseFrame) * dt
-                    var step = dt
-                    vDSP_vramp(&startAngle, &step, angles, 1, vDSP_Length(count))
-                    var n = Int32(count)
-                    vvcosf(gOut, angles, &n)
-                    vvsinf(gIn, angles, &n)
-                } else {
-                    for offset in 0 ..< count {
-                        let pair = self.gains(atFrame: baseFrame + offset, of: length)
-                        gOut[offset] = pair.outgoing
-                        gIn[offset] = pair.incoming
-                    }
-                }
-                for channel in 0 ..< channels {
-                    let dst = outputData[channel].advanced(by: idx)
-                    let inc = incomingData[channel].advanced(by: idx)
-                    if let outgoingData, idx < outgoingFrames {
-                        let both = min(count, outgoingFrames - idx)
-                        vDSP_vmul(outgoingData[channel].advanced(by: idx), 1, gOut, 1, dst, 1, vDSP_Length(both))
-                        vDSP_vma(inc, 1, gIn, 1, dst, 1, dst, 1, vDSP_Length(both))
-                        if both < count {
-                            vDSP_vmul(inc.advanced(by: both), 1, gIn.advanced(by: both), 1, dst.advanced(by: both), 1, vDSP_Length(count - both))
-                        }
-                    } else {
-                        vDSP_vmul(inc, 1, gIn, 1, dst, 1, vDSP_Length(count))
-                    }
-                }
+                Self.fillGainChunk(gOut: gOut, gIn: gIn, angles: angles, baseFrame: baseFrame, count: count, length: length, dt: dt)
+                Self.applyGainChunk(
+                    outgoing: outgoingData,
+                    outgoingFrames: outgoingFrames,
+                    incoming: incomingData,
+                    output: outputData,
+                    channels: channels,
+                    idx: idx,
+                    count: count,
+                    gOut: gOut,
+                    gIn: gIn
+                )
                 idx += count
             }
         }
     }
 
-    // MARK: - Private
+    // swiftlint:disable:next function_parameter_count
+    private static func fillGainChunk(
+        gOut: UnsafeMutablePointer<Float>,
+        gIn: UnsafeMutablePointer<Float>,
+        angles: UnsafeMutablePointer<Float>,
+        baseFrame: Int,
+        count: Int,
+        length: Int,
+        dt: Float
+    ) {
+        if baseFrame > 0, baseFrame + count <= length {
+            var startAngle = Float(baseFrame) * dt
+            var step = dt
+            vDSP_vramp(&startAngle, &step, angles, 1, vDSP_Length(count))
+            var n = Int32(count)
+            vvcosf(gOut, angles, &n)
+            vvsinf(gIn, angles, &n)
+        } else {
+            for offset in 0 ..< count {
+                let pair = self.gains(atFrame: baseFrame + offset, of: length)
+                gOut[offset] = pair.outgoing
+                gIn[offset] = pair.incoming
+            }
+        }
+    }
+
+    // swiftlint:disable:next function_parameter_count
+    private static func applyGainChunk(
+        outgoing outgoingData: UnsafePointer<UnsafeMutablePointer<Float>>?,
+        outgoingFrames: Int,
+        incoming incomingData: UnsafePointer<UnsafeMutablePointer<Float>>,
+        output outputData: UnsafePointer<UnsafeMutablePointer<Float>>,
+        channels: Int,
+        idx: Int,
+        count: Int,
+        gOut: UnsafeMutablePointer<Float>,
+        gIn: UnsafeMutablePointer<Float>
+    ) {
+        for channel in 0 ..< channels {
+            let dst = outputData[channel].advanced(by: idx)
+            let inc = incomingData[channel].advanced(by: idx)
+            if let outgoingData, idx < outgoingFrames {
+                let both = min(count, outgoingFrames - idx)
+                vDSP_vmul(outgoingData[channel].advanced(by: idx), 1, gOut, 1, dst, 1, vDSP_Length(both))
+                vDSP_vma(inc, 1, gIn, 1, dst, 1, dst, 1, vDSP_Length(both))
+                if both < count {
+                    vDSP_vmul(inc.advanced(by: both), 1, gIn.advanced(by: both), 1, dst.advanced(by: both), 1, vDSP_Length(count - both))
+                }
+            } else {
+                vDSP_vmul(inc, 1, gIn, 1, dst, 1, vDSP_Length(count))
+            }
+        }
+    }
 
     private static func validate(
         outgoing: AVAudioPCMBuffer?,

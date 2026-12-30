@@ -304,7 +304,11 @@ public final class FFTAnalyzer {
                             let peak = max(sVal, pk[i] * self.peakDecay)
                             pk[i] = peak
                             var norm: Float = peak > 1e-4 ? sVal / peak : 0
-                            if norm < 0 { norm = 0 } else if norm > 1 { norm = 1 }
+                            if norm < 0 {
+                                norm = 0
+                            } else if norm > 1 {
+                                norm = 1
+                            }
                             res[i] = norm
 
                             if i < 10 {

@@ -24,8 +24,12 @@ final class PCMFrameQueue {
     let format: AVAudioFormat
     private var channels: [UnsafeMutablePointer<Float>]
     private var capacity: Int
-    private var head: Int = 0
-    private(set) var count: Int = 0
+    private var head = 0
+    private(set) var count = 0
+    var isEmpty: Bool {
+        // swiftlint:disable:next empty_count
+        self.count == 0
+    }
 
     init(format: AVAudioFormat, initialCapacity: Int = 8192) {
         self.format = format

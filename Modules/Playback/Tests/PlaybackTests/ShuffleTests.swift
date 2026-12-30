@@ -170,10 +170,10 @@ struct ShuffleTests {
         let fixedNow: Int64 = 1_750_000_000
         for count in [2, 256, 257, 2048, 2049] {
             let items = self.makeItems(count: count)
-            let a = shuffle.shuffled(items, seed: 1337, now: fixedNow)
-            let b = shuffle.shuffled(items, seed: 1337, now: fixedNow)
-            #expect(a.map(\.id) == b.map(\.id), "non-deterministic at count=\(count)")
-            #expect(Set(a.map(\.id)) == Set(items.map(\.id)), "lost/duplicated items at count=\(count)")
+            let first = shuffle.shuffled(items, seed: 1337, now: fixedNow)
+            let second = shuffle.shuffled(items, seed: 1337, now: fixedNow)
+            #expect(first.map(\.id) == second.map(\.id), "non-deterministic at count=\(count)")
+            #expect(Set(first.map(\.id)) == Set(items.map(\.id)), "lost/duplicated items at count=\(count)")
         }
     }
 
@@ -200,7 +200,7 @@ struct ShuffleTests {
         #expect(result.count == 400)
         var adjacentSameAlbum = 0
         for i in 1 ..< result.count {
-            if let a = result[i - 1].albumID, a == result[i].albumID {
+            if let prevAlbum = result[i - 1].albumID, prevAlbum == result[i].albumID {
                 adjacentSameAlbum += 1
             }
         }

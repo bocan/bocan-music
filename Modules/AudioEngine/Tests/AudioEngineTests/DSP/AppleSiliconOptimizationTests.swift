@@ -1,9 +1,9 @@
 import Accelerate
-@testable import AudioEngine
 import AudioEngineKernels
 @preconcurrency import AVFoundation
 import Foundation
 import Testing
+@testable import AudioEngine
 
 // MARK: - AppleSiliconOptimizationTests
 
@@ -45,14 +45,40 @@ struct AppleSiliconOptimizationTests {
             }
         }
 
-        // Scalar baseline (the previous element-by-element masked loop).
+        let scalarMs = Self.measureScalarRingBuffer(
+            input: input, output: &output, capacity: capacity, iterations: iterations
+        )
+        let fastStart = ContinuousClock.now
+        input.withUnsafeBufferPointer { src in
+            output.withUnsafeMutableBufferPointer { dst in
+                for _ in 0 ..< iterations {
+                    ring.write(src, count: chunkSize)
+                    ring.read(dst, count: chunkSize)
+                }
+            }
+        }
+        let fastElapsed = ContinuousClock.now - fastStart
+        let fastMs = Double(fastElapsed.components.attoseconds) / 1e15 + Double(fastElapsed.components.seconds) * 1000
+        let speedup = scalarMs / max(fastMs, 1e-6)
+        #expect(
+            speedup > 1.1,
+            "Expected RingBuffer 2-segment memcpy speedup > 1.1x, got \(speedup)x (scalar=\(scalarMs)ms, fast=\(fastMs)ms)"
+        )
+    }
+
+    private static func measureScalarRingBuffer(
+        input: [Float],
+        output: inout [Float],
+        capacity: Int,
+        iterations: Int
+    ) -> Double {
+        let chunkSize = input.count
         let scalarStorage = UnsafeMutableBufferPointer<Float>.allocate(capacity: capacity)
         defer { scalarStorage.deallocate() }
         scalarStorage.initialize(repeating: 0)
         let mask = capacity - 1
         var sw = 0
         var sr = 0
-
         let scalarStart = ContinuousClock.now
         input.withUnsafeBufferPointer { src in
             output.withUnsafeMutableBufferPointer { dst in
@@ -68,23 +94,8 @@ struct AppleSiliconOptimizationTests {
                 }
             }
         }
-        let scalarElapsed = ContinuousClock.now - scalarStart
-
-        let fastStart = ContinuousClock.now
-        input.withUnsafeBufferPointer { src in
-            output.withUnsafeMutableBufferPointer { dst in
-                for _ in 0 ..< iterations {
-                    ring.write(src, count: chunkSize)
-                    ring.read(dst, count: chunkSize)
-                }
-            }
-        }
-        let fastElapsed = ContinuousClock.now - fastStart
-
-        let scalarMs = Double(scalarElapsed.components.attoseconds) / 1e15 + Double(scalarElapsed.components.seconds) * 1000
-        let fastMs = Double(fastElapsed.components.attoseconds) / 1e15 + Double(fastElapsed.components.seconds) * 1000
-        let speedup = scalarMs / max(fastMs, 1e-6)
-        #expect(speedup > 1.1, "Expected RingBuffer 2-segment memcpy speedup > 1.1x, got \(speedup)x (scalar=\(scalarMs)ms, fast=\(fastMs)ms)")
+        let elapsed = ContinuousClock.now - scalarStart
+        return Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1000
     }
 
     // MARK: - Single-pass NEON AudioTap kernel
@@ -123,7 +134,7 @@ struct AppleSiliconOptimizationTests {
         #expect(abs(peakNEON - peakVDSP) < 1e-6)
 
         // Timing check across 20,000 callbacks (~7.7 minutes of audio taps).
-        let iters = 20_000
+        let iters = 20000
         let vdspStart = ContinuousClock.now
         for _ in 0 ..< iters {
             vDSP_vadd(left, 1, right, 1, &monoVDSP, 1, vDSP_Length(count))
@@ -142,9 +153,9 @@ struct AppleSiliconOptimizationTests {
         let vdspMs = Double(vdspElapsed.components.attoseconds) / 1e15 + Double(vdspElapsed.components.seconds) * 1000
         let neonMs = Double(neonElapsed.components.attoseconds) / 1e15 + Double(neonElapsed.components.seconds) * 1000
         #if !DEBUG
-        #expect(neonMs < vdspMs, "Expected fused NEON tap (\(neonMs)ms) < 4-pass vDSP (\(vdspMs)ms)")
+            #expect(neonMs < vdspMs, "Expected fused NEON tap (\(neonMs)ms) < 4-pass vDSP (\(vdspMs)ms)")
         #else
-        _ = (vdspMs, neonMs)
+            _ = (vdspMs, neonMs)
         #endif
     }
 
@@ -212,56 +223,74 @@ struct AppleSiliconOptimizationTests {
         }
 
         // 48 kHz pinned coefficients from EBU Tech 3341.
-        let b0_1 = 1.53512485958697, b1_1 = -2.69169618940638, b2_1 = 1.19839281085285
-        let a1_1 = -1.69065929318241, a2_1 = 0.73248077421585
-        let b0_2 = 1.0, b1_2 = -2.0, b2_2 = 1.0
-        let a1_2 = -1.99004745483398, a2_2 = 0.99007225036621
+        let b0s1 = 1.53512485958697, b1s1 = -2.69169618940638, b2s1 = 1.19839281085285
+        let a1s1 = -1.69065929318241, a2s1 = 0.73248077421585
+        let b0s2 = 1.0, b1s2 = -2.0, b2s2 = 1.0
+        let a1s2 = -1.99004745483398, a2s2 = 0.99007225036621
 
-        // Scalar DF2T reference.
-        var s1L = 0.0, s2L = 0.0, t1L = 0.0, t2L = 0.0
-        var s1R = 0.0, s2R = 0.0, t1R = 0.0, t2R = 0.0
-        var refSumL = 0.0, refSumR = 0.0
-        var refPeakL: Float = 0, refPeakR: Float = 0
-        for i in 0 ..< count {
-            refPeakL = max(refPeakL, abs(left[i]))
-            refPeakR = max(refPeakR, abs(right[i]))
-            let l = Double(left[i]), r = Double(right[i])
-            let y1L = b0_1 * l + s1L
-            s1L = b1_1 * l - a1_1 * y1L + s2L
-            s2L = b2_1 * l - a2_1 * y1L
-            let y2L = b0_2 * y1L + t1L
-            t1L = b1_2 * y1L - a1_2 * y2L + t2L
-            t2L = b2_2 * y1L - a2_2 * y2L
-            refSumL += y2L * y2L
+        var refSumL = 0.0, refSumR = 0.0, refPeakL: Float = 0, refPeakR: Float = 0
+        Self.scalarEBUR128Channel(left, b0s1, b1s1, b2s1, a1s1, a2s1, b0s2, b1s2, b2s2, a1s2, a2s2, &refSumL, &refPeakL)
+        Self.scalarEBUR128Channel(right, b0s1, b1s1, b2s1, a1s1, a2s1, b0s2, b1s2, b2s2, a1s2, a2s2, &refSumR, &refPeakR)
 
-            let y1R = b0_1 * r + s1R
-            s1R = b1_1 * r - a1_1 * y1R + s2R
-            s2R = b2_1 * r - a2_1 * y1R
-            let y2R = b0_2 * y1R + t1R
-            t1R = b1_2 * y1R - a1_2 * y2R + t2R
-            t2R = b2_2 * y1R - a2_2 * y2R
-            refSumR += y2R * y2R
-        }
-
-        // 4-sample lookahead NEON kernel.
         var coeffs = BocanEBUR128Coeffs()
-        BocanEBUR128InitCoeffs(&coeffs, b0_1, b1_1, b2_1, a1_1, a2_1, b0_2, b1_2, b2_2, a1_2, a2_2)
+        BocanEBUR128InitCoeffs(&coeffs, b0s1, b1s1, b2s1, a1s1, a2s1, b0s2, b1s2, b2s2, a1s2, a2s2)
         var ns1L = 0.0, ns2L = 0.0, ns1R = 0.0, ns2R = 0.0
         var nt1L = 0.0, nt2L = 0.0, nt1R = 0.0, nt2R = 0.0
         var neonSumL = 0.0, neonSumR = 0.0
         var neonPeakL: Float = 0, neonPeakR: Float = 0
         BocanEBUR128ProcessChunk(
-            left, right, UInt32(count), &coeffs,
-            &ns1L, &ns2L, &ns1R, &ns2R,
-            &nt1L, &nt2L, &nt1R, &nt2R,
-            &neonSumL, &neonSumR,
-            &neonPeakL, &neonPeakR
+            left,
+            right,
+            UInt32(count),
+            &coeffs,
+            &ns1L,
+            &ns2L,
+            &ns1R,
+            &ns2R,
+            &nt1L,
+            &nt2L,
+            &nt1R,
+            &nt2R,
+            &neonSumL,
+            &neonSumR,
+            &neonPeakL,
+            &neonPeakR
         )
 
         #expect(abs(neonSumL - refSumL) < 1e-8)
         #expect(abs(neonSumR - refSumR) < 1e-8)
         #expect(neonPeakL == refPeakL)
         #expect(neonPeakR == refPeakR)
+    }
+
+    // swiftlint:disable:next function_parameter_count
+    private static func scalarEBUR128Channel(
+        _ samples: [Float],
+        _ b0s1: Double,
+        _ b1s1: Double,
+        _ b2s1: Double,
+        _ a1s1: Double,
+        _ a2s1: Double,
+        _ b0s2: Double,
+        _ b1s2: Double,
+        _ b2s2: Double,
+        _ a1s2: Double,
+        _ a2s2: Double,
+        _ sum: inout Double,
+        _ peak: inout Float
+    ) {
+        var s1 = 0.0, s2 = 0.0, t1 = 0.0, t2 = 0.0
+        for sample in samples {
+            peak = max(peak, abs(sample))
+            let val = Double(sample)
+            let y1 = b0s1 * val + s1
+            s1 = b1s1 * val - a1s1 * y1 + s2
+            s2 = b2s1 * val - a2s1 * y1
+            let y2 = b0s2 * y1 + t1
+            t1 = b1s2 * y1 - a1s2 * y2 + t2
+            t2 = b2s2 * y1 - a2s2 * y2
+            sum += y2 * y2
+        }
     }
 
     // MARK: - 8-wide NEON CrossfadeMix
@@ -289,9 +318,9 @@ struct AppleSiliconOptimizationTests {
         let dt = (Double.pi * 0.5) / Double(length)
         var maxErr: Float = 0
         for i in 0 ..< count {
-            let a = Double(startFrame + i) * dt
-            let go = Float(cos(a))
-            let gi = Float(sin(a))
+            let angle = Double(startFrame + i) * dt
+            let go = Float(cos(angle))
+            let gi = Float(sin(angle))
             let expL = outL[i] * go + inL[i] * gi
             let expR = outR[i] * go + inR[i] * gi
             maxErr = max(maxErr, abs(dstL[i] - expL), abs(dstR[i] - expR))

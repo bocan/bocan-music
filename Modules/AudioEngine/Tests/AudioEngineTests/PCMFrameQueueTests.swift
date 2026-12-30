@@ -17,9 +17,9 @@ struct PCMFrameQueueTests {
             buf.frameLength = AVAudioFrameCount(count)
             let data = try #require(buf.floatChannelData)
             for i in 0 ..< count {
-                let v = Float(nextWrite + i)
-                data[0][i] = v
-                data[1][i] = -v
+                let sample = Float(nextWrite + i)
+                data[0][i] = sample
+                data[1][i] = -sample
             }
             nextWrite += count
             return buf
@@ -45,13 +45,13 @@ struct PCMFrameQueueTests {
         let rem = queue.count
         let tail = try #require(queue.take(rem + 100))
         #expect(Int(tail.frameLength) == rem)
-        #expect(queue.count == 0)
+        #expect(queue.isEmpty)
         #expect(queue.take(4) == nil)
 
         // removeAll drops queued frames in O(1) and keeps queue reusable.
         try queue.append(makeRamp(12))
         queue.removeAll()
-        #expect(queue.count == 0)
+        #expect(queue.isEmpty)
         nextRead = nextWrite
         try queue.append(makeRamp(7))
         let after = try #require(queue.take(7))

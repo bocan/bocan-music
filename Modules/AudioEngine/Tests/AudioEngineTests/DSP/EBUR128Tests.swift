@@ -135,42 +135,16 @@ struct EBUR128Tests {
 
     // MARK: - Streaming & differential equivalence
 
+    private struct ReferenceMeasurement {
+        let lufs: Double
+        let peak: Double
+        let blocks: Int
+    }
+
     /// Naive scalar DF2T + 4x linear-interpolated true-peak reference.
-    private static func referenceMeasure(left: [Float], right: [Float], sampleRate fs: Double)
-        -> (lufs: Double, peak: Double, blocks: Int) {
-        guard !left.isEmpty else { return (-70.0, 0.0, 0) }
-        let f0s1 = 1681.974_450_955_533
-        let vh = 1.584_893_192_461_114
-        let vb = pow(vh, 0.4996_116_095_109_7)
-        let q = 0.7071_067_811_865_5
-        let ks1 = tan(.pi * f0s1 / fs)
-        let d1 = 1.0 + ks1 / q + ks1 * ks1
-        let b1 = [(vh + vb * ks1 / q + ks1 * ks1) / d1, 2.0 * (ks1 * ks1 - vh) / d1, (vh - vb * ks1 / q + ks1 * ks1) / d1]
-        let a1 = [2.0 * (ks1 * ks1 - 1.0) / d1, (1.0 - ks1 / q + ks1 * ks1) / d1]
-        let f0s2 = 38.134_510_787_970_75
-        let ks2 = tan(.pi * f0s2 / fs)
-        let d2 = 1.0 + ks2 / q + ks2 * ks2
-        let b2 = [1.0 / d2, -2.0 / d2, 1.0 / d2]
-        let a2 = [2.0 * (ks2 * ks2 - 1.0) / d2, (1.0 - ks2 / q + ks2 * ks2) / d2]
-
-        var s1L = (0.0, 0.0), s2L = (0.0, 0.0), s1R = (0.0, 0.0), s2R = (0.0, 0.0)
-        var outL = [Double](repeating: 0, count: left.count)
-        var outR = [Double](repeating: 0, count: right.count)
-        for i in 0 ..< left.count {
-            let l = Double(left[i])
-            let y1L = b1[0] * l + s1L.0
-            s1L = (b1[1] * l - a1[0] * y1L + s1L.1, b1[2] * l - a1[1] * y1L)
-            let y2L = b2[0] * y1L + s2L.0
-            s2L = (b2[1] * y1L - a2[0] * y2L + s2L.1, b2[2] * y1L - a2[1] * y2L)
-            outL[i] = y2L
-
-            let r = Double(right[i])
-            let y1R = b1[0] * r + s1R.0
-            s1R = (b1[1] * r - a1[0] * y1R + s1R.1, b1[2] * r - a1[1] * y1R)
-            let y2R = b2[0] * y1R + s2R.0
-            s2R = (b2[1] * y1R - a2[0] * y2R + s2R.1, b2[2] * y1R - a2[1] * y2R)
-            outR[i] = y2R
-        }
+    private static func referenceMeasure(left: [Float], right: [Float], sampleRate fs: Double) -> ReferenceMeasurement {
+        guard !left.isEmpty else { return ReferenceMeasurement(lufs: -70.0, peak: 0.0, blocks: 0) }
+        let (outL, outR) = Self.referenceFilter(left: left, right: right, sampleRate: fs)
         let blk = Int((fs * 0.4).rounded())
         let hop = Int((fs * 0.1).rounded())
         var msArr: [Double] = []
@@ -193,7 +167,51 @@ struct EBUR128Tests {
         let relT = (absG.isEmpty ? 0 : absG.reduce(0, +) / Double(absG.count)) * 0.1
         let relG = absG.filter { $0 >= relT }
         let lufs = relG.isEmpty ? -70.0 : (-0.691 + 10.0 * log10(relG.reduce(0, +) / Double(relG.count)))
+        let peak = Self.referenceTruePeak(left: left, right: right)
+        return ReferenceMeasurement(lufs: lufs, peak: peak, blocks: relG.count)
+    }
 
+    private static func referenceFilter(left: [Float], right: [Float], sampleRate fs: Double) -> ([Double], [Double]) {
+        let f0s1 = 1681.974_450_955_533
+        let vh = 1.584_893_192_461_114
+        let vb = pow(vh, 0.4996_116_095_109_7)
+        let qFactor = 0.7071_067_811_865_5
+        let ks1 = tan(.pi * f0s1 / fs)
+        let d1 = 1.0 + ks1 / qFactor + ks1 * ks1
+        let b1 = [
+            (vh + vb * ks1 / qFactor + ks1 * ks1) / d1,
+            2.0 * (ks1 * ks1 - vh) / d1,
+            (vh - vb * ks1 / qFactor + ks1 * ks1) / d1,
+        ]
+        let a1 = [2.0 * (ks1 * ks1 - 1.0) / d1, (1.0 - ks1 / qFactor + ks1 * ks1) / d1]
+        let f0s2 = 38.134_510_787_970_75
+        let ks2 = tan(.pi * f0s2 / fs)
+        let d2 = 1.0 + ks2 / qFactor + ks2 * ks2
+        let b2 = [1.0 / d2, -2.0 / d2, 1.0 / d2]
+        let a2 = [2.0 * (ks2 * ks2 - 1.0) / d2, (1.0 - ks2 / qFactor + ks2 * ks2) / d2]
+
+        var s1L = (0.0, 0.0), s2L = (0.0, 0.0), s1R = (0.0, 0.0), s2R = (0.0, 0.0)
+        var outL = [Double](repeating: 0, count: left.count)
+        var outR = [Double](repeating: 0, count: right.count)
+        for i in 0 ..< left.count {
+            let l = Double(left[i])
+            let y1L = b1[0] * l + s1L.0
+            s1L = (b1[1] * l - a1[0] * y1L + s1L.1, b1[2] * l - a1[1] * y1L)
+            let y2L = b2[0] * y1L + s2L.0
+            s2L = (b2[1] * y1L - a2[0] * y2L + s2L.1, b2[2] * y1L - a2[1] * y2L)
+            outL[i] = y2L
+
+            let r = Double(right[i])
+            let y1R = b1[0] * r + s1R.0
+            s1R = (b1[1] * r - a1[0] * y1R + s1R.1, b1[2] * r - a1[1] * y1R)
+            let y2R = b2[0] * y1R + s2R.0
+            s2R = (b2[1] * y1R - a2[0] * y2R + s2R.1, b2[2] * y1R - a2[1] * y2R)
+            outR[i] = y2R
+        }
+        return (outL, outR)
+    }
+
+    private static func referenceTruePeak(left: [Float], right: [Float]) -> Double {
         var peak = 0.0
         for ch in [left, right] {
             if ch.count == 1 {
@@ -205,10 +223,12 @@ struct EBUR128Tests {
                         peak = max(peak, abs(Double(ch[i]) * (1 - t) + Double(ch[i + 1]) * t))
                     }
                 }
-                if let last = ch.last { peak = max(peak, abs(Double(last))) }
+                if let last = ch.last {
+                    peak = max(peak, abs(Double(last)))
+                }
             }
         }
-        return (lufs, peak, relG.count)
+        return peak
     }
 
     @Test("Lookahead NEON kernel matches scalar reference and uneven chunk streaming")
