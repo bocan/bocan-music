@@ -23,7 +23,7 @@ public struct QueuePane: View {
 
     // MARK: - State
 
-    @AppStorage(QueuePane.widthKey) private var paneWidth: Double = 300
+    @AppStorage(Self.widthKey) private var paneWidth: Double = 300
     @State private var resizeDragStart: Double?
     @State private var upcomingCount = 0
     @State private var remainingDuration: TimeInterval = 0
