@@ -12,6 +12,7 @@ public final class DiscordRPCController {
     public let service: DiscordRPCService
 
     private weak var vm: NowPlayingViewModel?
+    private let defaults: UserDefaults
     private var workerTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
     private var triggerContinuation: AsyncStream<Void>.Continuation?
@@ -19,8 +20,12 @@ public final class DiscordRPCController {
     private var isTracking = false
 
     /// Creates a controller forwarding state updates to `service`.
-    public init(service: DiscordRPCService = DiscordRPCService()) {
+    public init(
+        service: DiscordRPCService = DiscordRPCService(),
+        defaults: UserDefaults = .standard
+    ) {
         self.service = service
+        self.defaults = defaults
     }
 
     deinit {
@@ -120,11 +125,11 @@ public final class DiscordRPCController {
     }
 
     private func pushCurrentState() async {
-        let defaults = UserDefaults.standard
+        let defaults = self.defaults
         let enabled = defaults.bool(forKey: DiscordRPCConfig.enabledKey)
         let showWhenPaused = defaults.bool(forKey: DiscordRPCConfig.showWhenPausedKey)
         let showPodcastsAndRadio = defaults.object(forKey: DiscordRPCConfig.showPodcastsAndRadioKey) as? Bool ?? true
-        let fetchArtwork = defaults.object(forKey: DiscordRPCConfig.fetchArtworkKey) as? Bool ?? true
+        let fetchArtwork = defaults.object(forKey: DiscordRPCConfig.fetchArtworkKey) as? Bool ?? false
         let displayMode = defaults.string(forKey: DiscordRPCConfig.statusDisplayKey)
             .flatMap(DiscordStatusDisplayMode.init(rawValue:)) ?? .song
         let customClientID = defaults.string(forKey: DiscordRPCConfig.customClientIDKey)
