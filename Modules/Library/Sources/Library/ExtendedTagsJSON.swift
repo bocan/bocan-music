@@ -13,26 +13,32 @@ enum ExtendedTagsJSON {
     /// `[.sortedKeys]` while avoiding per-track `JSONEncoder` allocation.
     /// An empty map encodes as `{}`.
     static func encode(_ map: [String: [String]]) throws -> String {
-        if map.isEmpty { return "{}" }
+        if map.isEmpty {
+            return "{}"
+        }
         var out: [UInt8] = []
         out.reserveCapacity(map.count * 48)
         out.append(0x7B) // '{'
         let sortedKeys = map.keys.sorted()
         for (ki, key) in sortedKeys.enumerated() {
-            if ki > 0 { out.append(0x2C) } // ','
+            if ki > 0 {
+                out.append(0x2C)
+            } // ','
             Self.appendJSONString(key, to: &out)
             out.append(0x3A) // ':'
             out.append(0x5B) // '['
             if let values = map[key] {
                 for (vi, val) in values.enumerated() {
-                    if vi > 0 { out.append(0x2C) } // ','
+                    if vi > 0 {
+                        out.append(0x2C)
+                    } // ','
                     Self.appendJSONString(val, to: &out)
                 }
             }
             out.append(0x5D) // ']'
         }
         out.append(0x7D) // '}'
-        return String(decoding: out, as: UTF8.self)
+        return String(bytes: out, encoding: .utf8) ?? ""
     }
 
     private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
@@ -41,20 +47,42 @@ enum ExtendedTagsJSON {
         out.append(0x22) // '"'
         for b in s.utf8 {
             switch b {
-            case 0x22: out.append(0x5C); out.append(0x22) // \"
-            case 0x5C: out.append(0x5C); out.append(0x5C) // \\
-            case 0x08: out.append(0x5C); out.append(0x62) // \b
-            case 0x0C: out.append(0x5C); out.append(0x66) // \f
-            case 0x0A: out.append(0x5C); out.append(0x6E) // \n
-            case 0x0D: out.append(0x5C); out.append(0x72) // \r
-            case 0x09: out.append(0x5C); out.append(0x74) // \t
+            case 0x22:
+                out.append(0x5C)
+                out.append(0x22) // \"
+
+            case 0x5C:
+                out.append(0x5C)
+                out.append(0x5C) // \\
+
+            case 0x08:
+                out.append(0x5C)
+                out.append(0x62) // \b
+
+            case 0x0C:
+                out.append(0x5C)
+                out.append(0x66) // \f
+
+            case 0x0A:
+                out.append(0x5C)
+                out.append(0x6E) // \n
+
+            case 0x0D:
+                out.append(0x5C)
+                out.append(0x72) // \r
+
+            case 0x09:
+                out.append(0x5C)
+                out.append(0x74) // \t
+
             case 0x00 ..< 0x20:
                 out.append(0x5C) // \u00XX
                 out.append(0x75)
                 out.append(0x30)
                 out.append(0x30)
-                out.append(Self.hexDigits[Int(b >> 4)])
-                out.append(Self.hexDigits[Int(b & 0x0F)])
+                out.append(self.hexDigits[Int(b >> 4)])
+                out.append(self.hexDigits[Int(b & 0x0F)])
+
             default:
                 out.append(b)
             }

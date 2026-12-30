@@ -44,13 +44,13 @@ actor TrackImporter {
         }
     }
 
-    private struct AlbumKey: Hashable {
+    struct AlbumKey: Hashable {
         let title: String
         let albumArtistID: Int64?
     }
 
     /// Pre-transaction work prepared outside the SQLite write lock.
-    private struct PreparedItem {
+    struct PreparedItem {
         let request: ImportRequest
         let fileURLString: String
         let sortKey: String
@@ -63,7 +63,7 @@ actor TrackImporter {
         let shouldCheckSidecar: Bool
     }
 
-    private struct BatchContext {
+    struct BatchContext {
         var artistCache: [String: Artist] = [:]
         var albumCache: [AlbumKey: Album] = [:]
         var sidecarCheckedDirs: Set<String> = []
@@ -136,11 +136,49 @@ actor TrackImporter {
         guard !requests.isEmpty else { return [] }
 
         var pendingArtByHash: [String: CoverArtCache.PreparedArt] = [:]
+        let preparedItems = try await self.prepareBatchItems(requests, pendingArtByHash: &pendingArtByHash)
+        let capturedSidecar = await self.prepareSidecars(for: preparedItems, pendingArtByHash: &pendingArtByHash)
+        let pendingArtList = Array(pendingArtByHash.values)
+        let now = Int64(Date.now.timeIntervalSince1970)
+        let logger = self.log
+
+        let ids: [Int64] = try await self.database.write { db in
+            for art in pendingArtList {
+                if let record = art.record {
+                    try CoverArtRepository.save(db, record)
+                }
+            }
+            var ctx = BatchContext()
+            ctx.artistCache.reserveCapacity(preparedItems.count)
+            ctx.albumCache.reserveCapacity(preparedItems.count)
+            var outIDs: [Int64] = []
+            outIDs.reserveCapacity(preparedItems.count)
+            let env = PersistEnv(capturedSidecar: capturedSidecar, now: now, log: logger)
+            for item in preparedItems {
+                let id = try Self.persistSingleItem(db, item: item, env: env, ctx: &ctx)
+                outIDs.append(id)
+            }
+            for albumID in ctx.dirtyTotalsAlbums {
+                try AlbumRepository.recomputeTotals(db, albumID: albumID)
+            }
+            for albumID in ctx.dirtyMBIDAlbums {
+                try AlbumRepository.recomputeMusicBrainzIDs(db, albumID: albumID)
+            }
+            return outIDs
+        }
+
+        if !pendingArtList.isEmpty {
+            await self.coverArtCache.recordPersisted(pendingArtList)
+        }
+        return ids
+    }
+
+    private func prepareBatchItems(
+        _ requests: [ImportRequest],
+        pendingArtByHash: inout [String: CoverArtCache.PreparedArt]
+    ) async throws -> [PreparedItem] {
         var preparedItems: [PreparedItem] = []
         preparedItems.reserveCapacity(requests.count)
-
-        // Step 1: Prepare cover art files, JSON encoding, sort keys, and lyrics
-        // OUTSIDE the SQLite write lock.
         for req in requests {
             let tags = req.tags
             var coverArt: (hash: String, path: String)?
@@ -151,351 +189,62 @@ actor TrackImporter {
                     pendingArtByHash[item.hash] = item
                 }
             }
-
-            let artistValues = tags.extendedTags["ARTIST"] ?? []
-            let artistName = artistValues.first ?? tags.artist ?? "Unknown Artist"
-            let albumArtistValues = tags.extendedTags["ALBUMARTIST"] ?? []
-            let explicitAlbumArtist = (albumArtistValues.first ?? tags.albumArtist)
+            let artistName = (tags.extendedTags["ARTIST"] ?? []).first ?? tags.artist ?? "Unknown Artist"
+            let explicitAlbumArtist = ((tags.extendedTags["ALBUMARTIST"] ?? []).first ?? tags.albumArtist)
                 .flatMap { $0.isEmpty ? nil : $0 }
-            let albumTitle = tags.album ?? "Unknown Album"
-
             let rawURL = req.url.absoluteString
-            let fileURLString = rawURL.utf8.allSatisfy({ $0 < 0x80 })
+            let fileURLString = rawURL.utf8.allSatisfy { $0 < 0x80 }
                 ? rawURL
                 : rawURL.precomposedStringWithCanonicalMapping
-
-            let sortKey = Self.formatSortKey(disc: tags.discNumber ?? 0, track: tags.trackNumber ?? 0)
-            let extendedTagsJSON = self.encodeExtendedTags(tags.extendedTags)
-
-            let lyricsRecord: (text: String, isSynced: Bool)?
-            if let lyricsText = tags.lyrics, !lyricsText.isEmpty {
-                lyricsRecord = (text: lyricsText, isSynced: Self.hasLRCTimestamp(lyricsText))
+            let lyricsRecord: (text: String, isSynced: Bool)? = if let text = tags.lyrics, !text.isEmpty {
+                (text: text, isSynced: Self.hasLRCTimestamp(text))
             } else {
-                lyricsRecord = nil
+                nil
             }
-
             preparedItems.append(PreparedItem(
                 request: req,
                 fileURLString: fileURLString,
-                sortKey: sortKey,
-                extendedTagsJSON: extendedTagsJSON,
+                sortKey: Self.formatSortKey(disc: tags.discNumber ?? 0, track: tags.trackNumber ?? 0),
+                extendedTagsJSON: self.encodeExtendedTags(tags.extendedTags),
                 artistName: artistName,
                 explicitAlbumArtist: explicitAlbumArtist,
-                albumTitle: albumTitle,
+                albumTitle: tags.album ?? "Unknown Album",
                 coverArt: coverArt,
                 lyricsRecord: lyricsRecord,
                 shouldCheckSidecar: coverArt == nil
             ))
         }
+        return preparedItems
+    }
 
-        // Handle sidecar art fallback outside the write transaction only for
-        // items with no embedded art.
-        let now = Int64(Date.now.timeIntervalSince1970)
+    private func prepareSidecars(
+        for preparedItems: [PreparedItem],
+        pendingArtByHash: inout [String: CoverArtCache.PreparedArt]
+    ) async -> [String: (hash: String, path: String)?] {
         var sidecarCheckedDirs: Set<String> = []
         var sidecarByDir: [String: (hash: String, path: String)?] = [:]
-        for idx in preparedItems.indices where preparedItems[idx].shouldCheckSidecar {
-            let url = preparedItems[idx].request.url
+        for item in preparedItems where item.shouldCheckSidecar {
+            let url = item.request.url
             let dir = url.deletingLastPathComponent().path
-            // Defer actual sidecar disk check until we know if the album lacks art.
-            // To avoid reading DB before the tx for single-file imports, we check
-            // sidecar only for folders with a sidecar image file; usually fast.
-            if !sidecarCheckedDirs.contains(dir) {
-                sidecarCheckedDirs.insert(dir)
-                let artURL = SidecarArt.findURL(inDirectory: url.deletingLastPathComponent())
-                if let artURL {
-                    let persisted = await self.prepareSidecarArt(at: artURL)
-                    if let p = persisted {
-                        sidecarByDir[dir] = p.first
-                        for item in p.pending where pendingArtByHash[item.hash] == nil {
-                            pendingArtByHash[item.hash] = item
-                        }
-                    } else {
-                        sidecarByDir[dir] = nil
-                    }
-                } else {
-                    sidecarByDir[dir] = nil
-                }
+            guard sidecarCheckedDirs.insert(dir).inserted else { continue }
+            guard let artURL = SidecarArt.findURL(inDirectory: url.deletingLastPathComponent()),
+                  let persisted = await self.prepareSidecarArt(at: artURL) else {
+                sidecarByDir[dir] = nil
+                continue
+            }
+            sidecarByDir[dir] = persisted.first
+            for pending in persisted.pending where pendingArtByHash[pending.hash] == nil {
+                pendingArtByHash[pending.hash] = pending
             }
         }
-
-        let pendingArtList = Array(pendingArtByHash.values)
-        let capturedSidecar = sidecarByDir
-        let capturedItems = preparedItems
-        let logger = self.log
-
-        // Step 2: Execute ALL database work in ONE single write transaction.
-        let ids: [Int64] = try await self.database.write { db in
-            // Persist new cover_art rows first to satisfy FK constraints.
-            for art in pendingArtList {
-                if let record = art.record {
-                    try CoverArtRepository.save(db, record)
-                }
-            }
-
-            var ctx = BatchContext()
-            ctx.artistCache.reserveCapacity(capturedItems.count)
-            ctx.albumCache.reserveCapacity(capturedItems.count)
-
-            var outIDs: [Int64] = []
-            outIDs.reserveCapacity(capturedItems.count)
-
-            for item in capturedItems {
-                let req = item.request
-                let tags = req.tags
-
-                // Artist lookup (deduped in-memory per batch).
-                let artist = try Self.cachedFindOrCreateArtist(
-                    db,
-                    cache: &ctx.artistCache,
-                    name: item.artistName,
-                    sortName: tags.sortArtist,
-                    musicbrainzID: tags.musicbrainzArtistID
-                )
-
-                // Album artist resolution.
-                let albumArtistID: Int64?
-                if let explicit = item.explicitAlbumArtist {
-                    let albumArtist = (explicit == item.artistName)
-                        ? artist
-                        : try Self.cachedFindOrCreateArtist(
-                            db,
-                            cache: &ctx.artistCache,
-                            name: explicit,
-                            sortName: tags.sortAlbumArtist,
-                            musicbrainzID: tags.musicbrainzAlbumArtistID
-                        )
-                    albumArtistID = albumArtist.id
-                } else if tags.isCompilation {
-                    albumArtistID = nil // Various Artists
-                } else {
-                    albumArtistID = artist.id
-                }
-
-                // Album lookup (deduped in-memory per batch).
-                let albumKey = AlbumKey(title: item.albumTitle, albumArtistID: albumArtistID)
-                var album: Album
-                if let cached = ctx.albumCache[albumKey] {
-                    album = cached
-                } else {
-                    album = try AlbumRepository.findOrCreate(db, title: item.albumTitle, albumArtistID: albumArtistID)
-                    ctx.albumCache[albumKey] = album
-                }
-
-                // Cover art: embedded always wins; otherwise use sidecar if the album has none yet.
-                var coverArt = item.coverArt
-                if coverArt == nil, album.coverArtHash == nil {
-                    let dir = req.url.deletingLastPathComponent().path
-                    if let maybeArt = capturedSidecar[dir], let art = maybeArt {
-                        coverArt = art
-                    }
-                }
-
-                // Sync album-level metadata only when changed.
-                if let albumID = album.id {
-                    if let art = coverArt, album.coverArtHash != art.hash || album.coverArtPath == nil {
-                        try AlbumRepository.setCoverArt(db, albumID: albumID, hash: art.hash, path: art.path)
-                        album.coverArtHash = art.hash
-                        album.coverArtPath = art.path
-                    }
-                    if let trackYear = tags.year, album.year != trackYear {
-                        try AlbumRepository.setYear(db, albumID: albumID, year: trackYear)
-                        album.year = trackYear
-                    }
-                    if let kind = tags.releaseType, !kind.isEmpty, album.releaseType != kind {
-                        try AlbumRepository.setReleaseType(db, albumID: albumID, releaseType: kind)
-                        album.releaseType = kind
-                    }
-                    ctx.albumCache[albumKey] = album
-                }
-
-                // Reuse already-fetched existingTrack when caller supplied it.
-                let existing: Track?
-                switch req.existing {
-                case let .known(track):
-                    existing = track
-                case .lookup:
-                    existing = try TrackRepository.fetchOne(db, fileURL: item.fileURLString)
-                }
-
-                let audioUnchanged = existing?.fileMtime == req.fileMtime
-                let file = ImportedFile(
-                    url: req.url,
-                    bookmark: req.bookmark,
-                    tags: tags,
-                    fileMtime: req.fileMtime,
-                    fileSize: req.fileSize
-                )
-
-                // User-edited track: refresh file-level fields only.
-                if var ex = existing, ex.userEdited {
-                    Self.restorePrunedLinks(on: &ex, albumID: album.id, albumArtistID: albumArtistID, artistID: artist.id)
-                    let id = try Self.refreshUserEditedTrackInTx(
-                        db,
-                        ex,
-                        file: file,
-                        extendedTagsJSON: item.extendedTagsJSON,
-                        audioUnchanged: audioUnchanged,
-                        now: now,
-                        log: logger
-                    )
-                    outIDs.append(id)
-                    continue
-                }
-
-                let links = TrackLinks(
-                    fileURLString: item.fileURLString,
-                    artistID: artist.id,
-                    albumArtistID: albumArtistID,
-                    albumID: album.id,
-                    sortKey: item.sortKey,
-                    coverArtHash: coverArt?.hash,
-                    extendedTagsJSON: item.extendedTagsJSON
-                )
-                var importedTrack = Self.makeTrack(file: file, links: links, existing: existing, now: now)
-                Self.carryOverExistingState(into: &importedTrack, existing: existing, tags: tags, audioUnchanged: audioUnchanged)
-
-                let id = try TrackRepository.upsert(db, importedTrack)
-                outIDs.append(id)
-
-                if let albumID = album.id {
-                    if tags.trackTotal != nil || tags.discTotal != nil,
-                       album.totalTracks != tags.trackTotal || album.totalDiscs != tags.discTotal {
-                        ctx.dirtyTotalsAlbums.insert(albumID)
-                    }
-                    if tags.musicbrainzReleaseID != nil || tags.musicbrainzReleaseGroupID != nil,
-                       album.musicbrainzReleaseID != tags.musicbrainzReleaseID
-                       || album.musicbrainzReleaseGroupID != tags.musicbrainzReleaseGroupID {
-                        ctx.dirtyMBIDAlbums.insert(albumID)
-                    }
-                }
-
-                if let lyrics = item.lyricsRecord {
-                    let record = Lyrics(
-                        trackID: id,
-                        lyricsText: lyrics.text,
-                        isSynced: lyrics.isSynced,
-                        source: "embedded"
-                    )
-                    try LyricsRepository.save(db, record)
-                }
-            }
-
-            // Roll up totals and MusicBrainz IDs ONCE per affected album per batch.
-            for albumID in ctx.dirtyTotalsAlbums {
-                try AlbumRepository.recomputeTotals(db, albumID: albumID)
-            }
-            for albumID in ctx.dirtyMBIDAlbums {
-                try AlbumRepository.recomputeMusicBrainzIDs(db, albumID: albumID)
-            }
-
-            return outIDs
-        }
-
-        // Step 3: Update cover art cache only after the DB transaction commits.
-        if !pendingArtList.isEmpty {
-            await self.coverArtCache.recordPersisted(pendingArtList)
-        }
-        return ids
-    }
-
-    // MARK: - Transaction helpers
-
-    private static func cachedFindOrCreateArtist(
-        _ db: GRDB.Database,
-        cache: inout [String: Artist],
-        name: String,
-        sortName: String?,
-        musicbrainzID: String?
-    ) throws -> Artist {
-        if let existing = cache[name] {
-            let taggedSort = sortName.flatMap { $0.isEmpty ? nil : $0 }
-            let taggedMBID = musicbrainzID.flatMap { $0.isEmpty ? nil : $0 }
-            let needsMBIDUpdate = taggedMBID != nil && (
-                existing.musicbrainzArtistID == nil
-                || existing.musicbrainzIDSource != Artist.MBIDSource.tag.rawValue
-            ) && (
-                existing.musicbrainzArtistID != taggedMBID
-                || existing.musicbrainzIDSource != Artist.MBIDSource.tag.rawValue
-            )
-            let needsSortUpdate = (taggedSort != nil && existing.sortName != taggedSort)
-            if !needsMBIDUpdate && !needsSortUpdate {
-                return existing
-            }
-        }
-        let artist = try ArtistRepository.findOrCreate(
-            db,
-            name: name,
-            sortName: sortName,
-            musicbrainzID: musicbrainzID
-        )
-        cache[name] = artist
-        return artist
-    }
-
-    /// Zero-allocation check matching `LRCParser`'s `\[(\d{1,3}):(\d{2})\.(\d{2,3})\]`
-    /// timestamp pattern directly over UTF-8 bytes.
-    private static func hasLRCTimestamp(_ text: String) -> Bool {
-        text.utf8.withContiguousStorageIfAvailable { buf -> Bool in
-            let count = buf.count
-            guard let base = buf.baseAddress else { return false }
-            var i = 0
-            while i < count {
-                if base[i] == 0x5B { // '['
-                    var j = i + 1
-                    var minDigits = 0
-                    while j < count && minDigits < 3 && base[j] >= 0x30 && base[j] <= 0x39 {
-                        j += 1
-                        minDigits += 1
-                    }
-                    if minDigits >= 1 && j + 5 < count && base[j] == 0x3A { // ':'
-                        j += 1
-                        if base[j] >= 0x30 && base[j] <= 0x39
-                            && base[j + 1] >= 0x30 && base[j + 1] <= 0x39
-                            && base[j + 2] == 0x2E { // '.'
-                            j += 3
-                            var fracDigits = 0
-                            while j < count && fracDigits < 3 && base[j] >= 0x30 && base[j] <= 0x39 {
-                                j += 1
-                                fracDigits += 1
-                            }
-                            if fracDigits >= 2 && j < count && base[j] == 0x5D { // ']'
-                                return true
-                            }
-                        }
-                    }
-                }
-                i += 1
-            }
-            return false
-        } ?? {
-            if case .synced = LRCParser.parseDocument(text) {
-                return true
-            }
-            return false
-        }()
-    }
-
-    private static func formatSortKey(disc: Int, track: Int) -> String {
-        guard disc >= 0, disc <= 99, track >= 0, track <= 9999 else {
-            return String(format: "%02d.%04d", disc, track)
-        }
-        let bytes: [UInt8] = [
-            0x30 + UInt8(disc / 10),
-            0x30 + UInt8(disc % 10),
-            0x2E, // '.'
-            0x30 + UInt8((track / 1000) % 10),
-            0x30 + UInt8((track / 100) % 10),
-            0x30 + UInt8((track / 10) % 10),
-            0x30 + UInt8(track % 10),
-        ]
-        return String(decoding: bytes, as: UTF8.self)
+        return sidecarByDir
     }
 
     // MARK: - Import steps
 
     /// The file-level inputs of one import, grouped so the helpers below take
     /// one value in place of five.
-    private struct ImportedFile {
+    struct ImportedFile {
         let url: URL
         let bookmark: Data?
         let tags: TrackTags
@@ -504,7 +253,7 @@ actor TrackImporter {
     }
 
     /// The values `importTrack` resolved before it builds the track row.
-    private struct TrackLinks {
+    struct TrackLinks {
         let fileURLString: String
         let artistID: Int64?
         let albumArtistID: Int64?
@@ -520,7 +269,7 @@ actor TrackImporter {
     /// which clears the link on the row. Such a row comes back under the
     /// album and artist the file's tags name: the edited names went with the
     /// pruned rows.
-    private static func restorePrunedLinks(
+    static func restorePrunedLinks(
         on track: inout Track,
         albumID: Int64?,
         albumArtistID: Int64?,
@@ -532,16 +281,20 @@ actor TrackImporter {
         track.artistID = track.artistID ?? artistID
     }
 
+    struct UserEditRefresh {
+        let extendedTagsJSON: String?
+        let audioUnchanged: Bool
+        let now: Int64
+        let log: AppLogger
+    }
+
     /// Updates the file-level fields of a track whose tags the user edited
     /// inside an open transaction, leaving tag-owned columns alone.
-    private static func refreshUserEditedTrackInTx(
+    static func refreshUserEditedTrackInTx(
         _ db: GRDB.Database,
         _ ex: Track,
         file: ImportedFile,
-        extendedTagsJSON: String?,
-        audioUnchanged: Bool,
-        now: Int64,
-        log: AppLogger
+        context: UserEditRefresh
     ) throws -> Int64 {
         var updated = ex
         updated.fileSize = file.fileSize
@@ -552,22 +305,22 @@ actor TrackImporter {
         updated.bitDepth = file.tags.bitDepth
         updated.bitrate = file.tags.bitrate
         updated.channelCount = file.tags.channels
-        if let json = extendedTagsJSON {
+        if let json = context.extendedTagsJSON {
             updated.extendedTags = json
         }
-        updated.updatedAt = now
+        updated.updatedAt = context.now
         updated.disabled = false
-        if !audioUnchanged {
+        if !context.audioUnchanged {
             updated.clearProvenance()
         }
         try TrackRepository.update(db, updated)
-        log.debug("track.user_edited_skip", ["url": file.url.lastPathComponent])
+        context.log.debug("track.user_edited_skip", ["url": file.url.lastPathComponent])
         return ex.id ?? 0
     }
 
     /// Builds the track row from the file and its tags. The play statistics
     /// and the other preserved state are set by `carryOverExistingState`.
-    private static func makeTrack(file: ImportedFile, links: TrackLinks, existing: Track?, now: Int64) -> Track {
+    static func makeTrack(file: ImportedFile, links: TrackLinks, existing: Track?, now: Int64) -> Track {
         let url = file.url
         let tags = file.tags
         let format = url.pathExtension.lowercased()
@@ -622,7 +375,7 @@ actor TrackImporter {
 
     /// Copies the state a rescan must keep from the existing row onto the
     /// freshly built one.
-    private static func carryOverExistingState(
+    static func carryOverExistingState(
         into importedTrack: inout Track,
         existing: Track?,
         tags: TrackTags,

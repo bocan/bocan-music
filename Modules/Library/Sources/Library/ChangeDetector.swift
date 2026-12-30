@@ -61,7 +61,7 @@ public actor ChangeDetector {
         var dict: [String: KnownFile] = [:]
         dict.reserveCapacity(entries.count)
         for entry in entries {
-            let key = entry.url.utf8.allSatisfy({ $0 < 0x80 })
+            let key = entry.url.utf8.allSatisfy { $0 < 0x80 }
                 ? entry.url
                 : entry.url.precomposedStringWithCanonicalMapping
             dict[key] = entry
@@ -77,7 +77,7 @@ public actor ChangeDetector {
     ///   `.unchangedWithoutTagMap` for an unchanged file whose row has no tag map.
     public func check(url: URL, mtime: Int64, size: Int64) -> ChangeStatus {
         let raw = url.absoluteString
-        let key = raw.utf8.allSatisfy({ $0 < 0x80 })
+        let key = raw.utf8.allSatisfy { $0 < 0x80 }
             ? raw
             : raw.precomposedStringWithCanonicalMapping
         self.visited.insert(key)
