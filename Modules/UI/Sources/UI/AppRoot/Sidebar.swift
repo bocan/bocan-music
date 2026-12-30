@@ -15,6 +15,7 @@ public struct Sidebar: View {
     @ObservedObject private var jellyfin: JellyfinSourceModel
     @Environment(\.openSettings) private var openSettings
     @Environment(\.settingsRouter) private var settingsRouter
+    private var sectionVisibility = SidebarSectionVisibilityStorage()
 
     public init(vm: LibraryViewModel) {
         self.vm = vm
@@ -32,107 +33,165 @@ public struct Sidebar: View {
                 }
             }
         )) {
-            Section {
-                if self.vm.sectionExpansion.localLibrary {
-                    self.sidebarRow(.songs, symbol: "music.note", label: L10n.string("Songs"))
-                    self.sidebarRow(.albums, symbol: "square.grid.2x2", label: L10n.string("Albums"))
-                    self.sidebarRow(.artists, symbol: "music.mic", label: L10n.string("Artists"))
-                    self.sidebarRow(.genres, symbol: "tag", label: L10n.string("Genres"))
-                    self.sidebarRow(.composers, symbol: "music.note.list", label: L10n.string("Composers"))
-                    self.sidebarRow(
-                        .podcasts,
-                        symbol: "antenna.radiowaves.left.and.right",
-                        label: L10n.string("Podcasts")
-                    )
-                    self.sidebarRow(
-                        .radio,
-                        symbol: "dot.radiowaves.left.and.right",
-                        label: L10n.string("Radio")
-                    )
+            if self.sectionVisibility.allHidden {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(localized: "All sidebar sections are hidden.")
+                            .font(Typography.footnote)
+                            .foregroundStyle(Color.textTertiary)
+                        Button(L10n.string("Show All Sections")) {
+                            self.sectionVisibility.showAll()
+                        }
+                        .buttonStyle(.link)
+                        .help(L10n.string("Restore every hidden section to the sidebar."))
+                        .accessibilityIdentifier(A11y.SidebarSections.showAllButton)
+                    }
+                    .padding(.vertical, 4)
                 }
-            } header: {
-                SidebarSectionHeader(
-                    title: L10n.string("Local Library"),
-                    isExpanded: Binding(
-                        get: { self.vm.sectionExpansion.localLibrary },
-                        set: { self.vm.sectionExpansion.localLibrary = $0 }
-                    ),
-                    // Persistent "Add Folder" entry point, so adding music is reachable
-                    // from any destination (not only the empty state / File menu) (#308).
-                    action: .init(
-                        title: L10n.string("Add Folder"),
-                        identifier: A11y.Sidebar.addFolderButton
-                    ) { Task { await self.vm.addFolderByPicker() } }
-                )
             }
 
-            SubsonicSidebarSection(
-                sectionExpanded: Binding(
-                    get: { self.vm.sectionExpansion.sources },
-                    set: { self.vm.sectionExpansion.sources = $0 }
-                ),
-                expandedServers: Binding(
-                    get: { self.vm.sectionExpansion.expandedServers },
-                    set: { self.vm.sectionExpansion.expandedServers = $0 }
-                ),
-                servers: self.vm.subsonicServers,
-                hiddenServers: self.vm.hiddenSubsonicServers,
-                connectionStates: self.vm.subsonicConnectionStates,
-                onAddSource: self.openAddSource,
-                onManageSources: self.openManageSources,
-                onRefreshServer: self.refreshServer,
-                onTestServerConnection: self.testServerConnection,
-                onEditServer: self.editServer,
-                onDisableServerInSidebar: self.disableServerInSidebar,
-                onEnableServerInSidebar: self.enableServerInSidebar,
-                onRemoveServer: self.removeServer,
-                extraServerRows: AnyView(self.jellyfinRows),
-                extraHiddenMenuItems: self.jellyfin.hiddenServers.isEmpty ? nil : AnyView(
-                    JellyfinHiddenServerMenuItems(model: self.jellyfin, onEnable: self.enableJellyfinServerInSidebar)
-                ),
-                hasOtherServers: !self.jellyfin.servers.isEmpty
-            )
-
-            Section {
-                if self.vm.sectionExpansion.recents {
-                    self.sidebarRow(.recentlyAdded, symbol: "clock", label: L10n.string("Recently Added"))
-                    self.sidebarRow(.recentlyPlayed, symbol: "clock.arrow.circlepath", label: L10n.string("Recently Played"))
-                    self.sidebarRow(.mostPlayed, symbol: "chart.bar", label: L10n.string("Most Played"))
-                    self.sidebarRow(.history, symbol: "clock.badge.checkmark", label: L10n.string("History"))
-                }
-            } header: {
-                SidebarSectionHeader(
-                    title: L10n.string("Recents"),
-                    isExpanded: Binding(
-                        get: { self.vm.sectionExpansion.recents },
-                        set: { self.vm.sectionExpansion.recents = $0 }
-                    )
-                )
-            }
-
-            Section {
-                if self.vm.sectionExpansion.queue {
-                    self.sidebarRow(.upNext, symbol: "list.bullet.indent", label: L10n.string("Up Next"))
-                        .overlay(TrackDropTarget { ids in
-                            Task { await self.vm.addToQueue(trackIDs: ids) }
-                        })
-                        // ADR-006 audit L4: announce that this row is also a drop
-                        // target for tracks dragged from the library.
-                        .accessibilityHint(
-                            L10n.string("Shows the playback queue. Drop tracks here to add them to the end of the queue.")
+            if self.sectionVisibility.localLibrary {
+                Section {
+                    if self.vm.sectionExpansion.localLibrary {
+                        self.sidebarRow(.songs, symbol: "music.note", label: L10n.string("Songs"))
+                        self.sidebarRow(.albums, symbol: "square.grid.2x2", label: L10n.string("Albums"))
+                        self.sidebarRow(.artists, symbol: "music.mic", label: L10n.string("Artists"))
+                        self.sidebarRow(.genres, symbol: "tag", label: L10n.string("Genres"))
+                        self.sidebarRow(.composers, symbol: "music.note.list", label: L10n.string("Composers"))
+                        self.sidebarRow(
+                            .podcasts,
+                            symbol: "antenna.radiowaves.left.and.right",
+                            label: L10n.string("Podcasts")
                         )
-                }
-            } header: {
-                SidebarSectionHeader(
-                    title: L10n.string("Queue"),
-                    isExpanded: Binding(
-                        get: { self.vm.sectionExpansion.queue },
-                        set: { self.vm.sectionExpansion.queue = $0 }
+                        self.sidebarRow(
+                            .radio,
+                            symbol: "dot.radiowaves.left.and.right",
+                            label: L10n.string("Radio")
+                        )
+                    }
+                } header: {
+                    SidebarSectionHeader(
+                        title: L10n.string("Local Library"),
+                        isExpanded: Binding(
+                            get: { self.vm.sectionExpansion.localLibrary },
+                            set: { self.vm.sectionExpansion.localLibrary = $0 }
+                        ),
+                        // Persistent "Add Folder" entry point, so adding music is reachable
+                        // from any destination (not only the empty state / File menu) (#308).
+                        action: .init(
+                            title: L10n.string("Add Folder"),
+                            identifier: A11y.Sidebar.addFolderButton
+                        ) { Task { await self.vm.addFolderByPicker() } },
+                        section: .localLibrary,
+                        hiddenSections: self.sectionVisibility.hiddenSections,
+                        onHideSection: { self.sectionVisibility.setVisible(false, for: .localLibrary) },
+                        onShowSection: { self.sectionVisibility.setVisible(true, for: $0) },
+                        onShowAllSections: { self.sectionVisibility.showAll() },
+                        onOpenSidebarSettings: self.openAppearanceSettings
                     )
+                }
+            }
+
+            if self.sectionVisibility.sources {
+                SubsonicSidebarSection(
+                    sectionExpanded: Binding(
+                        get: { self.vm.sectionExpansion.sources },
+                        set: { self.vm.sectionExpansion.sources = $0 }
+                    ),
+                    expandedServers: Binding(
+                        get: { self.vm.sectionExpansion.expandedServers },
+                        set: { self.vm.sectionExpansion.expandedServers = $0 }
+                    ),
+                    servers: self.vm.subsonicServers,
+                    hiddenServers: self.vm.hiddenSubsonicServers,
+                    connectionStates: self.vm.subsonicConnectionStates,
+                    onAddSource: self.openAddSource,
+                    onManageSources: self.openManageSources,
+                    onRefreshServer: self.refreshServer,
+                    onTestServerConnection: self.testServerConnection,
+                    onEditServer: self.editServer,
+                    onDisableServerInSidebar: self.disableServerInSidebar,
+                    onEnableServerInSidebar: self.enableServerInSidebar,
+                    onRemoveServer: self.removeServer,
+                    extraServerRows: AnyView(self.jellyfinRows),
+                    extraHiddenMenuItems: self.jellyfin.hiddenServers.isEmpty ? nil : AnyView(
+                        JellyfinHiddenServerMenuItems(model: self.jellyfin, onEnable: self.enableJellyfinServerInSidebar)
+                    ),
+                    hasOtherServers: !self.jellyfin.servers.isEmpty,
+                    hiddenSections: self.sectionVisibility.hiddenSections,
+                    onHideSection: { self.sectionVisibility.setVisible(false, for: .sources) },
+                    onShowSection: { self.sectionVisibility.setVisible(true, for: $0) },
+                    onShowAllSections: { self.sectionVisibility.showAll() },
+                    onOpenSidebarSettings: self.openAppearanceSettings
                 )
             }
 
-            PlaylistSidebarSection(vm: self.vm.playlistSidebar, smartPlaylistService: self.vm.smartPlaylistService)
+            if self.sectionVisibility.recents {
+                Section {
+                    if self.vm.sectionExpansion.recents {
+                        self.sidebarRow(.recentlyAdded, symbol: "clock", label: L10n.string("Recently Added"))
+                        self.sidebarRow(.recentlyPlayed, symbol: "clock.arrow.circlepath", label: L10n.string("Recently Played"))
+                        self.sidebarRow(.mostPlayed, symbol: "chart.bar", label: L10n.string("Most Played"))
+                        self.sidebarRow(.history, symbol: "clock.badge.checkmark", label: L10n.string("History"))
+                    }
+                } header: {
+                    SidebarSectionHeader(
+                        title: L10n.string("Recents"),
+                        isExpanded: Binding(
+                            get: { self.vm.sectionExpansion.recents },
+                            set: { self.vm.sectionExpansion.recents = $0 }
+                        ),
+                        section: .recents,
+                        hiddenSections: self.sectionVisibility.hiddenSections,
+                        onHideSection: { self.sectionVisibility.setVisible(false, for: .recents) },
+                        onShowSection: { self.sectionVisibility.setVisible(true, for: $0) },
+                        onShowAllSections: { self.sectionVisibility.showAll() },
+                        onOpenSidebarSettings: self.openAppearanceSettings
+                    )
+                }
+            }
+
+            if self.sectionVisibility.queue {
+                Section {
+                    if self.vm.sectionExpansion.queue {
+                        self.sidebarRow(.upNext, symbol: "list.bullet.indent", label: L10n.string("Up Next"))
+                            .overlay(TrackDropTarget { ids in
+                                Task { await self.vm.addToQueue(trackIDs: ids) }
+                            })
+                            // ADR-006 audit L4: announce that this row is also a drop
+                            // target for tracks dragged from the library.
+                            .accessibilityHint(
+                                L10n.string("Shows the playback queue. Drop tracks here to add them to the end of the queue.")
+                            )
+                    }
+                } header: {
+                    SidebarSectionHeader(
+                        title: L10n.string("Queue"),
+                        isExpanded: Binding(
+                            get: { self.vm.sectionExpansion.queue },
+                            set: { self.vm.sectionExpansion.queue = $0 }
+                        ),
+                        section: .queue,
+                        hiddenSections: self.sectionVisibility.hiddenSections,
+                        onHideSection: { self.sectionVisibility.setVisible(false, for: .queue) },
+                        onShowSection: { self.sectionVisibility.setVisible(true, for: $0) },
+                        onShowAllSections: { self.sectionVisibility.showAll() },
+                        onOpenSidebarSettings: self.openAppearanceSettings
+                    )
+                }
+            }
+
+            if self.sectionVisibility.playlists {
+                PlaylistSidebarSection(
+                    vm: self.vm.playlistSidebar,
+                    smartPlaylistService: self.vm.smartPlaylistService,
+                    hiddenSections: self.sectionVisibility.hiddenSections,
+                    onHideSection: { self.sectionVisibility.setVisible(false, for: .playlists) },
+                    onShowSection: { self.sectionVisibility.setVisible(true, for: $0) },
+                    onShowAllSections: { self.sectionVisibility.showAll() },
+                    onOpenSidebarSettings: self.openAppearanceSettings
+                )
+            }
         }
         .listStyle(.sidebar)
         .frame(minWidth: Theme.sidebarMinWidth)
@@ -223,6 +282,11 @@ public struct Sidebar: View {
 
     private func openManageSources() {
         self.openAddSource()
+    }
+
+    private func openAppearanceSettings() {
+        self.settingsRouter?.open(.appearance)
+        self.openSettings()
     }
 
     private func refreshServer(_: UUID) {

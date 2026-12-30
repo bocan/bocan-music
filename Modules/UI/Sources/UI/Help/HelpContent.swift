@@ -104,6 +104,11 @@ enum HelpContent {
                 + " drilled into: an album returns to the artist you opened it from, then to Artists."
         ),
         HelpTopic(
+            title: "Hiding sidebar sections",
+            body: "Right-click any sidebar section header to hide it or bring hidden sections back,"
+                + " or toggle each section under Bòcan → Settings… → Appearance."
+        ),
+        HelpTopic(
             title: "Recently added albums",
             body: "Recently Added lists the songs you added in the last 30 days. Switch its toolbar"
                 + " from Songs to Albums to see one cover per album instead, newest addition first."

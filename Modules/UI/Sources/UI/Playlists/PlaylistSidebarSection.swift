@@ -12,12 +12,35 @@ import SwiftUI
 public struct PlaylistSidebarSection: View {
     @ObservedObject public var vm: PlaylistSidebarViewModel
     public let smartPlaylistService: SmartPlaylistService
+    /// Hidden top-level sidebar sections for the header's restore submenu.
+    public var hiddenSections: [SidebarSection]
+    /// Called when the user hides the Playlists section from its header menu.
+    public var onHideSection: (() -> Void)?
+    /// Called when the user restores a single hidden section from the header menu.
+    public var onShowSection: ((SidebarSection) -> Void)?
+    /// Called when the user chooses to restore every hidden sidebar section.
+    public var onShowAllSections: (() -> Void)?
+    /// Called when the user opens Sidebar Settings from the header menu.
+    public var onOpenSidebarSettings: (() -> Void)?
 
     @AppStorage("ui.sidebar.playlistsCollapsed") private var isCollapsed = false
 
-    public init(vm: PlaylistSidebarViewModel, smartPlaylistService: SmartPlaylistService) {
+    public init(
+        vm: PlaylistSidebarViewModel,
+        smartPlaylistService: SmartPlaylistService,
+        hiddenSections: [SidebarSection] = [],
+        onHideSection: (() -> Void)? = nil,
+        onShowSection: ((SidebarSection) -> Void)? = nil,
+        onShowAllSections: (() -> Void)? = nil,
+        onOpenSidebarSettings: (() -> Void)? = nil
+    ) {
         self.vm = vm
         self.smartPlaylistService = smartPlaylistService
+        self.hiddenSections = hiddenSections
+        self.onHideSection = onHideSection
+        self.onShowSection = onShowSection
+        self.onShowAllSections = onShowAllSections
+        self.onOpenSidebarSettings = onOpenSidebarSettings
     }
 
     public var body: some View {
@@ -35,7 +58,7 @@ public struct PlaylistSidebarSection: View {
                 }
             }
         } header: {
-            HStack {
+            let header = HStack {
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         self.isCollapsed.toggle()
@@ -69,6 +92,7 @@ public struct PlaylistSidebarSection: View {
                 .accessibilityLabel(L10n.string("New Playlist or Folder"))
                 .accessibilityIdentifier(A11y.PlaylistSidebar.addButton)
             }
+            .contentShape(Rectangle())
             // One element with named actions, so VoiceOver reaches both the
             // collapse and every item of the "+" menu (#596).
             .sidebarHeaderAccessibility(title: L10n.string("Playlists"), isExpanded: !self.isCollapsed) {
@@ -77,6 +101,25 @@ public struct PlaylistSidebarSection: View {
             .accessibilityAction(named: L10n.string("New Playlist")) { self.vm.beginNewPlaylist() }
             .accessibilityAction(named: L10n.string("New Smart Playlist")) { self.vm.beginNewSmartPlaylist() }
             .accessibilityAction(named: L10n.string("New Folder")) { self.vm.beginNewFolder() }
+
+            if let onHideSection {
+                header.contextMenu {
+                    Button(L10n.string("New Playlist")) { self.vm.beginNewPlaylist() }
+                    Button(L10n.string("New Smart Playlist")) { self.vm.beginNewSmartPlaylist() }
+                    Button(L10n.string("New Folder")) { self.vm.beginNewFolder() }
+                    Divider()
+                    SidebarSectionVisibilityMenu(
+                        section: .playlists,
+                        hiddenSections: self.hiddenSections,
+                        onHide: onHideSection,
+                        onShow: { self.onShowSection?($0) },
+                        onShowAll: { self.onShowAllSections?() },
+                        onCustomize: self.onOpenSidebarSettings
+                    )
+                }
+            } else {
+                header
+            }
         }
         // Load only if a startup trigger (LibraryViewModel setup / RootView spine)
         // has not already populated the tree; reload() also coalesces, so an
