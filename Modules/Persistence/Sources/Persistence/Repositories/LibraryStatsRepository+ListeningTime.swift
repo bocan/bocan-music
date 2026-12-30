@@ -88,38 +88,39 @@ public extension LibraryStatsRepository {
 private extension LibraryStatsRepository {
     /// Per-artist accumulator across both play sources.
     struct ArtistStats {
-        var firstPlayedAt: Int64 = Int64.max
-        var totalPlays: Int = 0
-        // 12 months indexed by month - 1
-        var monthCounts: (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-        // Bitmask for years 1970...2033 per month (zero-allocation distinct year counting)
-        var monthYearMasks: (UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        var firstPlayedAt = Int64.max
+        var totalPlays = 0
+        /// 12 months indexed by month - 1
+        var monthCounts: [Int] = Array(repeating: 0, count: 12)
+        /// Bitmask for years 1970...2033 per month (zero-allocation distinct year counting)
+        var monthYearMasks: [UInt64] = Array(repeating: 0, count: 12)
         var extraYears: [Int: Set<Int>]?
         // SQLite MAX(display) per month (BINARY UTF-8 collation)
         var displays: [String] = Array(repeating: "", count: 12)
         var hasDisplay: UInt16 = 0
 
         @inline(__always)
-        mutating func record(playedAt: Int64, year: Int, month: Int, display: String) {
+        private mutating func recordYearMonth(playedAt: Int64, year: Int, month: Int) -> Int {
             if playedAt < self.firstPlayedAt {
                 self.firstPlayedAt = playedAt
             }
             self.totalPlays &+= 1
             let mIdx = month - 1
-            withUnsafeMutableBytes(of: &self.monthCounts) { raw in
-                let ptr = raw.bindMemory(to: Int.self)
-                ptr[mIdx] &+= 1
-            }
+            self.monthCounts[mIdx] &+= 1
             if year >= 1970, year < 2034 {
-                let bit: UInt64 = 1 << (year - 1970)
-                withUnsafeMutableBytes(of: &self.monthYearMasks) { raw in
-                    let ptr = raw.bindMemory(to: UInt64.self)
-                    ptr[mIdx] |= bit
-                }
+                self.monthYearMasks[mIdx] |= UInt64(1) << (year - 1970)
             } else {
-                if self.extraYears == nil { self.extraYears = [:] }
+                if self.extraYears == nil {
+                    self.extraYears = [:]
+                }
                 self.extraYears?[mIdx, default: []].insert(year)
             }
+            return mIdx
+        }
+
+        @inline(__always)
+        mutating func record(playedAt: Int64, year: Int, month: Int, display: String) {
+            let mIdx = self.recordYearMonth(playedAt: playedAt, year: year, month: month)
             let dBit: UInt16 = 1 << mIdx
             if self.hasDisplay & dBit == 0 {
                 self.hasDisplay |= dBit
@@ -131,39 +132,21 @@ private extension LibraryStatsRepository {
 
         @inline(__always)
         mutating func recordImportedBytes(playedAt: Int64, year: Int, month: Int, rawDisplay: UnsafeBufferPointer<UInt8>) {
-            if playedAt < self.firstPlayedAt {
-                self.firstPlayedAt = playedAt
-            }
-            self.totalPlays &+= 1
-            let mIdx = month - 1
-            withUnsafeMutableBytes(of: &self.monthCounts) { raw in
-                let ptr = raw.bindMemory(to: Int.self)
-                ptr[mIdx] &+= 1
-            }
-            if year >= 1970, year < 2034 {
-                let bit: UInt64 = 1 << (year - 1970)
-                withUnsafeMutableBytes(of: &self.monthYearMasks) { raw in
-                    let ptr = raw.bindMemory(to: UInt64.self)
-                    ptr[mIdx] |= bit
-                }
-            } else {
-                if self.extraYears == nil { self.extraYears = [:] }
-                self.extraYears?[mIdx, default: []].insert(year)
-            }
+            let mIdx = self.recordYearMonth(playedAt: playedAt, year: year, month: month)
             let dBit: UInt16 = 1 << mIdx
             if self.hasDisplay & dBit == 0 {
                 self.hasDisplay |= dBit
-                self.displays[mIdx] = rawDisplay.isEmpty ? "" : String(decoding: rawDisplay, as: UTF8.self)
+                self.displays[mIdx] = rawDisplay.isEmpty ? "" : (String(bytes: rawDisplay, encoding: .utf8) ?? "")
             } else {
                 let isGreater = self.displays[mIdx].utf8.withContiguousStorageIfAvailable { existing in
                     LibraryStatsRepository.binaryBytesPrecedes(existing, rawDisplay)
                 }
                 if isGreater == true {
-                    self.displays[mIdx] = String(decoding: rawDisplay, as: UTF8.self)
+                    self.displays[mIdx] = String(bytes: rawDisplay, encoding: .utf8) ?? ""
                 } else if isGreater == nil {
-                    let s = rawDisplay.isEmpty ? "" : String(decoding: rawDisplay, as: UTF8.self)
-                    if LibraryStatsRepository.binaryPrecedes(self.displays[mIdx], s) {
-                        self.displays[mIdx] = s
+                    let str = rawDisplay.isEmpty ? "" : (String(bytes: rawDisplay, encoding: .utf8) ?? "")
+                    if LibraryStatsRepository.binaryPrecedes(self.displays[mIdx], str) {
+                        self.displays[mIdx] = str
                     }
                 }
             }
@@ -171,192 +154,162 @@ private extension LibraryStatsRepository {
 
         @inline(__always)
         func monthCount(_ mIdx: Int) -> Int {
-            withUnsafeBytes(of: self.monthCounts) { raw in
-                raw.bindMemory(to: Int.self)[mIdx]
-            }
+            self.monthCounts[mIdx]
         }
 
         @inline(__always)
         func distinctYearCount(_ mIdx: Int) -> Int {
-            let maskCount = withUnsafeBytes(of: self.monthYearMasks) { raw in
-                raw.bindMemory(to: UInt64.self)[mIdx].nonzeroBitCount
-            }
-            return maskCount + (self.extraYears?[mIdx]?.count ?? 0)
+            self.monthYearMasks[mIdx].nonzeroBitCount + (self.extraYears?[mIdx]?.count ?? 0)
         }
     }
 
-    // swiftlint:disable function_body_length
-    static func computeListeningTime(_ db: GRDB.Database) throws -> LibraryListeningTimeReport {
-        // 1. Preload artists with normalized keys (matching SQLite lower(trim(name))).
-        let maxArtistHint = try Self.maxRowID(db, table: "artists")
-        let denseArtistLimit = min(max(maxArtistHint + 1, 64), 500_001)
-        var artistStatsIdxByDenseID = Array(repeating: -1, count: denseArtistLimit)
-        var artistStatsIdxOverflow: [Int64: Int] = [:]
-        var artistDisplayDense = Array(repeating: "", count: denseArtistLimit)
-        var artistDisplayOverflow: [Int64: String] = [:]
-
-        var interner = ASCIILowerInterner(initialBuckets: max(64, maxArtistHint * 2))
+    private struct ArtistLookup {
+        let denseLimit: Int
+        var statsIdxDense: [Int]
+        var statsIdxOverflow: [Int64: Int] = [:]
+        var displayDense: [String]
+        var displayOverflow: [Int64: String] = [:]
+        var interner: ASCIILowerInterner
         var stats: [ArtistStats] = []
-        stats.reserveCapacity(maxArtistHint + 64)
+    }
 
+    private static func loadArtistLookup(_ db: GRDB.Database) throws -> ArtistLookup {
+        let maxArtistHint = try Self.maxRowID(db, table: "artists")
+        let denseLimit = min(max(maxArtistHint + 1, 64), 500_001)
+        var lookup = ArtistLookup(
+            denseLimit: denseLimit,
+            statsIdxDense: Array(repeating: -1, count: denseLimit),
+            displayDense: Array(repeating: "", count: denseLimit),
+            interner: ASCIILowerInterner(initialBuckets: max(64, maxArtistHint * 2))
+        )
+        lookup.stats.reserveCapacity(maxArtistHint + 64)
         try Self.forEachRow(db, sql: "SELECT id, name FROM artists") { stmt in
             let id = sqlite3_column_int64(stmt, 0)
-            let ptr = sqlite3_column_text(stmt, 1)
-            let len = Int(sqlite3_column_bytes(stmt, 1))
-            let raw = UnsafeBufferPointer(start: ptr, count: len)
-            let trimmed = Self.sqliteTrimmedSlice(raw)
-            let statsIdx = interner.intern(trimmed)
-            if statsIdx >= stats.count {
-                stats.append(ArtistStats())
+            let raw = UnsafeBufferPointer(start: sqlite3_column_text(stmt, 1), count: Int(sqlite3_column_bytes(stmt, 1)))
+            let statsIdx = lookup.interner.intern(Self.sqliteTrimmedSlice(raw))
+            if statsIdx >= lookup.stats.count {
+                lookup.stats.append(ArtistStats())
             }
-            let display = raw.isEmpty ? "" : String(decoding: raw, as: UTF8.self)
-            if id >= 0, id < Int64(denseArtistLimit) {
-                artistStatsIdxByDenseID[Int(id)] = statsIdx
-                artistDisplayDense[Int(id)] = display
+            let display = raw.isEmpty ? "" : (String(bytes: raw, encoding: .utf8) ?? "")
+            if id >= 0, id < Int64(denseLimit) {
+                lookup.statsIdxDense[Int(id)] = statsIdx
+                lookup.displayDense[Int(id)] = display
             } else {
-                artistStatsIdxOverflow[id] = statsIdx
-                artistDisplayOverflow[id] = display
+                lookup.statsIdxOverflow[id] = statsIdx
+                lookup.displayOverflow[id] = display
             }
         }
+        return lookup
+    }
 
-        // 2. Preload track_id -> artist_id (ALL tracks, not just enabled!).
+    private static func loadTrackArtists(_ db: GRDB.Database) throws -> (dense: [Int64], overflow: [Int64: Int64]) {
         let maxTrackHint = try Self.maxRowID(db, table: "tracks")
-        let denseTrackLimit = min(max(maxTrackHint + 1, 64), 500_001)
-        var trackArtistDense = Array(repeating: Int64(-1), count: denseTrackLimit)
-        var trackArtistOverflow: [Int64: Int64] = [:]
+        let denseLimit = min(max(maxTrackHint + 1, 64), 500_001)
+        var dense = Array(repeating: Int64(-1), count: denseLimit)
+        var overflow: [Int64: Int64] = [:]
         try Self.forEachRow(db, sql: "SELECT id, artist_id FROM tracks") { stmt in
-            if sqlite3_column_type(stmt, 1) != SQLITE_NULL {
-                let tid = sqlite3_column_int64(stmt, 0)
-                let aid = sqlite3_column_int64(stmt, 1)
-                if tid >= 0, tid < Int64(denseTrackLimit), aid >= 0 {
-                    trackArtistDense[Int(tid)] = aid
-                } else {
-                    trackArtistOverflow[tid] = aid
-                }
+            guard sqlite3_column_type(stmt, 1) != SQLITE_NULL else { return }
+            let tid = sqlite3_column_int64(stmt, 0)
+            let aid = sqlite3_column_int64(stmt, 1)
+            if tid >= 0, tid < Int64(denseLimit), aid >= 0 {
+                dense[Int(tid)] = aid
+            } else {
+                overflow[tid] = aid
             }
         }
+        return (dense, overflow)
+    }
 
+    static func computeListeningTime(_ db: GRDB.Database) throws -> LibraryListeningTimeReport {
+        var lookup = try Self.loadArtistLookup(db)
+        let trackArtists = try Self.loadTrackArtists(db)
         var bucketer = LocalTimeBucketer()
         var heatmapGrid = Array(repeating: 0, count: 7 * 24)
         var totalPlays = 0
 
-        // 3. Single scan of play_history.
         try Self.forEachRow(db, sql: "SELECT track_id, played_at FROM play_history") { stmt in
             let trackID = sqlite3_column_int64(stmt, 0)
             let playedAt = sqlite3_column_int64(stmt, 1)
             let comps = bucketer.decompose(playedAt)
             heatmapGrid[comps.weekday * 24 + comps.hour] &+= 1
             totalPlays &+= 1
-
-            let artistID: Int64
-            if trackID >= 0, trackID < Int64(denseTrackLimit) {
-                artistID = trackArtistDense[Int(trackID)]
-            } else {
-                artistID = trackArtistOverflow[trackID] ?? -1
-            }
-            if artistID >= 0 {
-                let sIdx: Int
-                let display: String
-                if artistID < Int64(denseArtistLimit) {
-                    sIdx = artistStatsIdxByDenseID[Int(artistID)]
-                    display = artistDisplayDense[Int(artistID)]
-                } else {
-                    sIdx = artistStatsIdxOverflow[artistID] ?? -1
-                    display = artistDisplayOverflow[artistID] ?? ""
-                }
-                if sIdx >= 0 {
-                    stats[sIdx].record(playedAt: playedAt, year: comps.year, month: comps.month, display: display)
-                }
-            }
+            let artistID = (trackID >= 0 && trackID < Int64(trackArtists.dense.count))
+                ? trackArtists.dense[Int(trackID)]
+                : (trackArtists.overflow[trackID] ?? -1)
+            guard artistID >= 0 else { return }
+            let sIdx = artistID < Int64(lookup.denseLimit)
+                ? lookup.statsIdxDense[Int(artistID)]
+                : (lookup.statsIdxOverflow[artistID] ?? -1)
+            guard sIdx >= 0 else { return }
+            let display = artistID < Int64(lookup.denseLimit)
+                ? lookup.displayDense[Int(artistID)]
+                : (lookup.displayOverflow[artistID] ?? "")
+            lookup.stats[sIdx].record(playedAt: playedAt, year: comps.year, month: comps.month, display: display)
         }
 
-        // 4. Single scan of imported_listens.
         try Self.forEachRow(db, sql: "SELECT played_at, artist FROM imported_listens") { stmt in
             let playedAt = sqlite3_column_int64(stmt, 0)
             let comps = bucketer.decompose(playedAt)
             heatmapGrid[comps.weekday * 24 + comps.hour] &+= 1
             totalPlays &+= 1
-
-            let ptr = sqlite3_column_text(stmt, 1)
-            let len = Int(sqlite3_column_bytes(stmt, 1))
-            let raw = UnsafeBufferPointer(start: ptr, count: len)
-            let trimmed = Self.sqliteTrimmedSlice(raw)
-            let sIdx = interner.intern(trimmed)
-            if sIdx >= stats.count {
-                stats.append(ArtistStats())
+            let raw = UnsafeBufferPointer(start: sqlite3_column_text(stmt, 1), count: Int(sqlite3_column_bytes(stmt, 1)))
+            let sIdx = lookup.interner.intern(Self.sqliteTrimmedSlice(raw))
+            if sIdx >= lookup.stats.count {
+                lookup.stats.append(ArtistStats())
             }
-            stats[sIdx].recordImportedBytes(playedAt: playedAt, year: comps.year, month: comps.month, rawDisplay: raw)
+            lookup.stats[sIdx].recordImportedBytes(playedAt: playedAt, year: comps.year, month: comps.month, rawDisplay: raw)
         }
 
-        // 5. Finalize heatmap (already in weekday ASC, hour ASC order).
+        return Self.finalizeListeningTime(
+            totalPlays: totalPlays,
+            heatmapGrid: heatmapGrid,
+            stats: lookup.stats,
+            bucketer: &bucketer
+        )
+    }
+
+    private static func finalizeListeningTime(
+        totalPlays: Int,
+        heatmapGrid: [Int],
+        stats: [ArtistStats],
+        bucketer: inout LocalTimeBucketer
+    ) -> LibraryListeningTimeReport {
         var heatmap: [LibraryListeningTimeReport.HourWeekdayCount] = []
         heatmap.reserveCapacity(168)
-        for wd in 0 ..< 7 {
-            let base = wd * 24
-            for hr in 0 ..< 24 {
-                let c = heatmapGrid[base + hr]
-                if c > 0 {
-                    heatmap.append(.init(weekday: wd, hour: hr, count: c))
-                }
+        for weekday in 0 ..< 7 {
+            for hour in 0 ..< 24 where heatmapGrid[weekday * 24 + hour] > 0 {
+                heatmap.append(.init(weekday: weekday, hour: hour, count: heatmapGrid[weekday * 24 + hour]))
             }
         }
-
-        // 6. Finalize discovery by month and seasonal artists.
         var discoveryCounts: [Int: Int] = [:]
         var seasonal: [LibraryListeningTimeReport.SeasonalArtist] = []
-        let minPlays = Self.seasonalMinimumPlays
-        let minYears = Self.seasonalMinimumYears
-        let minShare = Self.seasonalMinimumShare
-
-        for sIdx in 0 ..< stats.count {
-            let st = stats[sIdx]
-            guard st.totalPlays > 0 else { continue }
+        for st in stats where st.totalPlays > 0 {
             let first = bucketer.decompose(st.firstPlayedAt)
-            let ymKey = first.year * 12 + (first.month - 1)
-            discoveryCounts[ymKey, default: 0] &+= 1
-
-            if st.totalPlays >= minPlays {
-                let totalDouble = Double(st.totalPlays)
-                for mIdx in 0 ..< 12 {
-                    let cnt = st.monthCount(mIdx)
-                    if cnt > 0,
-                       Double(cnt) / totalDouble >= minShare,
-                       st.distinctYearCount(mIdx) >= minYears
-                    {
-                        seasonal.append(.init(
-                            name: st.displays[mIdx],
-                            peakMonth: mIdx + 1,
-                            peakMonthPlays: cnt,
-                            totalPlays: st.totalPlays
-                        ))
-                    }
-                }
-            }
+            discoveryCounts[first.year * 12 + (first.month - 1), default: 0] &+= 1
+            Self.appendSeasonal(st, into: &seasonal)
         }
-
-        let discoveryByMonth = discoveryCounts
-            .sorted { $0.key < $1.key }
-            .map { key, cnt in
-                let year = key >= 0 ? key / 12 : (key - 11) / 12
-                let month = key - year * 12 + 1
-                return LibraryListeningTimeReport.MonthlyDiscovery(year: year, month: month, newArtists: cnt)
-            }
-
-        seasonal.sort {
-            if $0.share != $1.share { return $0.share > $1.share }
-            return $0.totalPlays > $1.totalPlays
+        let discoveryByMonth = discoveryCounts.sorted { $0.key < $1.key }.map { key, cnt in
+            let year = key >= 0 ? key / 12 : (key - 11) / 12
+            return LibraryListeningTimeReport.MonthlyDiscovery(year: year, month: key - year * 12 + 1, newArtists: cnt)
         }
-        if seasonal.count > LibraryHygieneReport.maxExamples {
-            seasonal.removeSubrange(LibraryHygieneReport.maxExamples...)
-        }
-
+        seasonal.sort { $0.share != $1.share ? $0.share > $1.share : $0.totalPlays > $1.totalPlays }
         return LibraryListeningTimeReport(
             totalPlays: totalPlays,
             heatmap: heatmap,
             discoveryByMonth: discoveryByMonth,
-            seasonalArtists: seasonal
+            seasonalArtists: Array(seasonal.prefix(LibraryHygieneReport.maxExamples))
         )
     }
 
-    // swiftlint:enable function_body_length
+    private static func appendSeasonal(_ st: ArtistStats, into seasonal: inout [LibraryListeningTimeReport.SeasonalArtist]) {
+        guard st.totalPlays >= self.seasonalMinimumPlays else { return }
+        let totalDouble = Double(st.totalPlays)
+        for mIdx in 0 ..< 12 {
+            let cnt = st.monthCount(mIdx)
+            if cnt > 0, Double(cnt) / totalDouble >= Self.seasonalMinimumShare,
+               st.distinctYearCount(mIdx) >= Self.seasonalMinimumYears {
+                seasonal.append(.init(name: st.displays[mIdx], peakMonth: mIdx + 1, peakMonthPlays: cnt, totalPlays: st.totalPlays))
+            }
+        }
+    }
 }

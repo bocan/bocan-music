@@ -115,7 +115,7 @@ extension LibraryStatsRepository {
         _ db: GRDB.Database,
         sql: String,
         bind: ((OpaquePointer) throws -> Void)? = nil,
-        _ onRow: (OpaquePointer) throws -> Void
+        onRow: (OpaquePointer) throws -> Void
     ) throws {
         guard let conn = db.sqliteConnection else {
             throw DatabaseError(
@@ -158,7 +158,7 @@ extension LibraryStatsRepository {
         ids: [Int64],
         chunkSize: Int = 500,
         sqlBuilder: (String) -> String,
-        _ onRow: (OpaquePointer) throws -> Void
+        onRow: (OpaquePointer) throws -> Void
     ) throws {
         guard !ids.isEmpty else { return }
         var start = 0
@@ -174,7 +174,7 @@ extension LibraryStatsRepository {
                         sqlite3_bind_int64(stmt, Int32(i + 1), ids[start + i])
                     }
                 },
-                onRow
+                onRow: onRow
             )
             start = end
         }
@@ -201,14 +201,16 @@ extension LibraryStatsRepository {
     static func columnString(_ stmt: OpaquePointer, _ index: Int32) -> String {
         guard let ptr = sqlite3_column_text(stmt, index) else { return "" }
         let len = Int(sqlite3_column_bytes(stmt, index))
-        if len == 0 { return "" }
-        return String(decoding: UnsafeBufferPointer(start: ptr, count: len), as: UTF8.self)
+        if len == 0 {
+            return ""
+        }
+        return String(bytes: UnsafeBufferPointer(start: ptr, count: len), encoding: .utf8) ?? ""
     }
 
     @inline(__always)
     static func columnOptionalString(_ stmt: OpaquePointer, _ index: Int32) -> String? {
         guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
-        return Self.columnString(stmt, index)
+        return self.columnString(stmt, index)
     }
 
     @inline(__always)
@@ -237,9 +239,9 @@ extension LibraryStatsRepository {
 
     @inline(__always)
     static func binaryBytesPrecedes(_ lhs: UnsafeBufferPointer<UInt8>, _ rhs: UnsafeBufferPointer<UInt8>) -> Bool {
-        let n = min(lhs.count, rhs.count)
-        for i in 0 ..< n {
-            if lhs[i] != rhs[i] { return lhs[i] < rhs[i] }
+        let count = min(lhs.count, rhs.count)
+        for idx in 0 ..< count where lhs[idx] != rhs[idx] {
+            return lhs[idx] < rhs[idx]
         }
         return lhs.count < rhs.count
     }
@@ -247,33 +249,35 @@ extension LibraryStatsRepository {
     /// FNV-1a 64-bit hash over ASCII-lowercased bytes.
     @inline(__always)
     static func fnv1aASCIILower(_ bytes: UnsafeBufferPointer<UInt8>) -> UInt64 {
-        var h: UInt64 = 0xCBF2_9CE4_8422_2325
-        for b in bytes {
-            let lb = (b >= 65 && b <= 90) ? (b &+ 32) : b
-            h ^= UInt64(lb)
-            h &*= 0x0100_0000_01B3
+        var hash: UInt64 = 0xCBF2_9CE4_8422_2325
+        for byte in bytes {
+            let lower = (byte >= 65 && byte <= 90) ? (byte &+ 32) : byte
+            hash ^= UInt64(lower)
+            hash &*= 0x0100_0000_01B3
         }
-        return h
+        return hash
     }
 
     /// Matches SQLite's `lower(text)`: lowercases ASCII A-Z only, leaving
     /// non-ASCII UTF-8 bytes intact.
     static func sqliteLowerString(_ bytes: UnsafeBufferPointer<UInt8>) -> String {
-        if bytes.isEmpty { return "" }
+        if bytes.isEmpty {
+            return ""
+        }
         var hasUpper = false
-        for b in bytes where b >= 65 && b <= 90 {
+        for byte in bytes where byte >= 65 && byte <= 90 {
             hasUpper = true
             break
         }
         if !hasUpper {
-            return String(decoding: bytes, as: UTF8.self)
+            return String(bytes: bytes, encoding: .utf8) ?? ""
         }
         return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: bytes.count) { buf in
-            for i in 0 ..< bytes.count {
-                let b = bytes[i]
-                buf[i] = (b >= 65 && b <= 90) ? (b &+ 32) : b
+            for idx in 0 ..< bytes.count {
+                let byte = bytes[idx]
+                buf[idx] = (byte >= 65 && byte <= 90) ? (byte &+ 32) : byte
             }
-            return String(decoding: buf, as: UTF8.self)
+            return String(bytes: buf, encoding: .utf8) ?? ""
         }
     }
 
@@ -283,9 +287,15 @@ extension LibraryStatsRepository {
     static func sqliteTrimmedSlice(_ bytes: UnsafeBufferPointer<UInt8>) -> UnsafeBufferPointer<UInt8> {
         var start = 0
         var end = bytes.count
-        while start < end, bytes[start] == 0x20 { start &+= 1 }
-        while end > start, bytes[end &- 1] == 0x20 { end &-= 1 }
-        if start == 0, end == bytes.count { return bytes }
+        while start < end, bytes[start] == 0x20 {
+            start &+= 1
+        }
+        while end > start, bytes[end &- 1] == 0x20 {
+            end &-= 1
+        }
+        if start == 0, end == bytes.count {
+            return bytes
+        }
         guard let base = bytes.baseAddress else { return UnsafeBufferPointer(start: nil, count: 0) }
         return UnsafeBufferPointer(start: base.advanced(by: start), count: end - start)
     }
@@ -314,7 +324,9 @@ extension LibraryStatsRepository {
                 let idx = Int(id)
                 let word = idx >> 6
                 let mask: UInt64 = 1 << (idx & 63)
-                if self.bits[word] & mask != 0 { return false }
+                if self.bits[word] & mask != 0 {
+                    return false
+                }
                 self.bits[word] |= mask
                 self.denseCount &+= 1
                 return true
@@ -358,223 +370,6 @@ extension LibraryStatsRepository {
                 return nil
             }
             return self.overflow[key]
-        }
-    }
-
-    /// Zero-allocation byte interner keyed by ASCII-lowercased UTF-8 bytes
-    /// (matching SQLite's `LOWER()`). Returns dense integer IDs `0..<count`.
-    struct ASCIILowerInterner {
-        private struct Entry {
-            var offset: Int = 0
-            var length: Int = 0
-            var hash: UInt64 = 0
-            var id: Int = -1
-        }
-
-        private var arena: [UInt8] = []
-        private var slots: [Entry]
-        private var mask: Int
-        private(set) var strings: [String] = []
-
-        init(initialBuckets: Int = 64) {
-            var cap = 16
-            while cap < initialBuckets { cap <<= 1 }
-            self.slots = Array(repeating: Entry(), count: cap)
-            self.mask = cap - 1
-        }
-
-        var count: Int {
-            self.strings.count
-        }
-
-        @inline(__always)
-        mutating func intern(_ raw: UnsafeBufferPointer<UInt8>) -> Int {
-            let hash = LibraryStatsRepository.fnv1aASCIILower(raw)
-            var idx = Int(truncatingIfNeeded: hash) & self.mask
-            while true {
-                let entry = self.slots[idx]
-                if entry.id == -1 {
-                    break
-                }
-                if entry.hash == hash, entry.length == raw.count, self.matches(entry, raw) {
-                    return entry.id
-                }
-                idx = (idx &+ 1) & self.mask
-            }
-            let newID = self.strings.count
-            let offset = self.arena.count
-            self.arena.reserveCapacity(offset + raw.count)
-            for b in raw {
-                self.arena.append((b >= 65 && b <= 90) ? (b &+ 32) : b)
-            }
-            let str = raw.isEmpty ? "" : String(decoding: self.arena[offset ..< (offset + raw.count)], as: UTF8.self)
-            self.strings.append(str)
-            self.slots[idx] = Entry(offset: offset, length: raw.count, hash: hash, id: newID)
-            if self.strings.count * 2 >= self.slots.count {
-                self.grow()
-            }
-            return newID
-        }
-
-        @inline(__always)
-        private func matches(_ entry: Entry, _ raw: UnsafeBufferPointer<UInt8>) -> Bool {
-            self.arena.withUnsafeBufferPointer { buf in
-                for i in 0 ..< entry.length {
-                    let b = raw[i]
-                    let lb = (b >= 65 && b <= 90) ? (b &+ 32) : b
-                    if buf[entry.offset &+ i] != lb { return false }
-                }
-                return true
-            }
-        }
-
-        private mutating func grow() {
-            let newCap = self.slots.count << 1
-            let newMask = newCap - 1
-            var newSlots = Array(repeating: Entry(), count: newCap)
-            for entry in self.slots where entry.id != -1 {
-                var idx = Int(truncatingIfNeeded: entry.hash) & newMask
-                while newSlots[idx].id != -1 {
-                    idx = (idx &+ 1) & newMask
-                }
-                newSlots[idx] = entry
-            }
-            self.slots = newSlots
-            self.mask = newMask
-        }
-    }
-
-    /// Fast local-time calendar bucketer matching SQLite's
-    /// `strftime(..., ts, 'unixepoch', 'localtime')`. Caches `tm_gmtoff` per
-    /// UTC day when the day's start and end share the same offset (true for
-    /// ~363/365 days/year), and falls back directly to `localtime_r` on DST
-    /// transition days or dates outside 1970...2100.
-    struct LocalTimeBucketer {
-        struct Components {
-            let year: Int
-            let month: Int
-            let weekday: Int // 0 = Sun ... 6 = Sat
-            let hour: Int
-        }
-
-        // Flat day-offset cache: day -> offsetSeconds (sentinel Int32.min = unknown, Int32.max = variable/DST day)
-        private var dayCache: [Int64: Int32] = [:]
-        var lastDay: Int64 = Int64.min
-        var lastOffset: Int32 = 0
-        // Fast flat array covering 2015-01-01 .. 2031-12-31 (~6210 days, ~24 KB, L1-friendly).
-        // Sentinels: Int32.min = uncached, Int32.max = DST transition day (call localtime_r).
-        private static let flatBaseDay: Int64 = 16_436 // 2015-01-01
-        private static let flatDayCount = 6_210
-        private var flatDays: [Int32]
-
-        init() {
-            tzset()
-            self.flatDays = Array(repeating: Int32.min, count: Self.flatDayCount)
-        }
-
-        @inline(__always)
-        mutating func decompose(_ epoch: Int64) -> Components {
-            if epoch >= 0, epoch <= 4_102_444_800 {
-                let day = epoch / 86_400
-                let offset: Int32
-                if day == self.lastDay {
-                    offset = self.lastOffset
-                } else {
-                    let flatIdx = Int(day - Self.flatBaseDay)
-                    if flatIdx >= 0, flatIdx < Self.flatDayCount {
-                        let cached = self.flatDays[flatIdx]
-                        if cached == Int32.max {
-                            return self.decomposeSlow(epoch)
-                        } else if cached != Int32.min {
-                            offset = cached
-                            self.lastDay = day
-                            self.lastOffset = cached
-                        } else {
-                            guard let off = self.resolveDayOffset(day) else {
-                                self.flatDays[flatIdx] = Int32.max
-                                return self.decomposeSlow(epoch)
-                            }
-                            self.flatDays[flatIdx] = off
-                            self.lastDay = day
-                            self.lastOffset = off
-                            offset = off
-                        }
-                    } else if let cached = self.dayCache[day] {
-                        if cached == Int32.max {
-                            return self.decomposeSlow(epoch)
-                        }
-                        offset = cached
-                        self.lastDay = day
-                        self.lastOffset = cached
-                    } else {
-                        guard let off = self.resolveDayOffset(day) else {
-                            self.dayCache[day] = Int32.max
-                            return self.decomposeSlow(epoch)
-                        }
-                        self.dayCache[day] = off
-                        self.lastDay = day
-                        self.lastOffset = off
-                        offset = off
-                    }
-                }
-                let localEpoch = epoch + Int64(offset)
-                let localDay = Self.floorDiv(localEpoch, 86_400)
-                let secOfDay = localEpoch - localDay * 86_400
-                let weekday = Int(((localDay + 4) % 7 + 7) % 7)
-                let hour = Int(secOfDay / 3600)
-                let (year, month) = Self.civilYearMonth(fromDays: localDay)
-                return Components(year: year, month: month, weekday: weekday, hour: hour)
-            }
-            return self.decomposeSlow(epoch)
-        }
-
-        private func resolveDayOffset(_ day: Int64) -> Int32? {
-            var t0 = time_t(day * 86_400)
-            var t1 = time_t(day * 86_400 + 86_399)
-            var tm0 = tm()
-            var tm1 = tm()
-            localtime_r(&t0, &tm0)
-            localtime_r(&t1, &tm1)
-            return tm0.tm_gmtoff == tm1.tm_gmtoff ? Int32(tm0.tm_gmtoff) : nil
-        }
-
-        @inline(__always)
-        mutating func year(of epoch: Int64) -> Int {
-            self.decompose(epoch).year
-        }
-
-        private func decomposeSlow(_ epoch: Int64) -> Components {
-            var t = time_t(epoch)
-            var out = tm()
-            localtime_r(&t, &out)
-            return Components(
-                year: Int(out.tm_year) + 1900,
-                month: Int(out.tm_mon) + 1,
-                weekday: Int(out.tm_wday),
-                hour: Int(out.tm_hour)
-            )
-        }
-
-        @inline(__always)
-        private static func floorDiv(_ a: Int64, _ b: Int64) -> Int64 {
-            let q = a / b
-            let r = a % b
-            return (r != 0 && (r < 0) != (b < 0)) ? (q - 1) : q
-        }
-
-        /// Howard Hinnant's proleptic Gregorian civil_from_days algorithm.
-        @inline(__always)
-        private static func civilYearMonth(fromDays zInput: Int64) -> (Int, Int) {
-            let z = zInput + 719_468
-            let era = (z >= 0 ? z : z - 146_096) / 146_097
-            let doe = z - era * 146_097
-            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
-            let y = yoe + era * 400
-            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-            let mp = (5 * doy + 2) / 153
-            let m = mp < 10 ? mp + 3 : mp - 9
-            let year = y + (m <= 2 ? 1 : 0)
-            return (Int(year), Int(m))
         }
     }
 }

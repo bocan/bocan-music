@@ -102,7 +102,6 @@ private extension LibraryStatsRepository {
         var count = 0
     }
 
-    // swiftlint:disable function_body_length
     static func computePodcastBehaviour(_ db: GRDB.Database) throws -> LibraryPodcastBehaviourReport {
         var titlesByID: [Int64: String] = [:]
         try Self.forEachRow(db, sql: "SELECT id, title FROM podcasts") { stmt in
@@ -112,41 +111,60 @@ private extension LibraryStatsRepository {
             return LibraryPodcastBehaviourReport(completions: [], creeps: [], timeToListen: [])
         }
 
-        // 1. Single scan of podcast_episodes: published_at map + yearly duration means.
-        var bucketer = LocalTimeBucketer()
         var pubByEpisode: [EpisodeKey: Double] = [:]
         var creepByShowYear: [Int64: [Int: YearAgg]] = [:]
+        try Self.scanBehaviourEpisodes(db, titlesByID: titlesByID, pubByEpisode: &pubByEpisode, creepByShowYear: &creepByShowYear)
 
-        try Self.forEachRow(
-            db,
-            sql: "SELECT podcast_id, guid, duration, published_at FROM podcast_episodes"
-        ) { stmt in
-            let pid = sqlite3_column_int64(stmt, 0)
-            guard titlesByID[pid] != nil else { return }
-            guard sqlite3_column_type(stmt, 3) != SQLITE_NULL else { return }
-            let pub = sqlite3_column_double(stmt, 3)
-            let guid = Self.columnString(stmt, 1)
-            pubByEpisode[EpisodeKey(podcastID: pid, guid: guid)] = pub
-
-            if sqlite3_column_type(stmt, 2) != SQLITE_NULL {
-                let dur = sqlite3_column_double(stmt, 2)
-                if dur > 0 {
-                    let year = bucketer.year(of: Int64(pub))
-                    var years = creepByShowYear[pid] ?? [:]
-                    var agg = years[year] ?? YearAgg()
-                    agg.sum += dur
-                    agg.count &+= 1
-                    years[year] = agg
-                    creepByShowYear[pid] = years
-                }
-            }
-        }
-
-        // 2. Single scan of podcast_episode_state: completions + time-to-listen gaps.
         var completionsByShow: [Int64: ShowCompletionAgg] = [:]
         var gapsByShow: [Int64: [Double]] = [:]
+        try Self.scanBehaviourState(
+            db,
+            titlesByID: titlesByID,
+            pubByEpisode: pubByEpisode,
+            completionsByShow: &completionsByShow,
+            gapsByShow: &gapsByShow
+        )
 
-        try Self.forEachRow(
+        return LibraryPodcastBehaviourReport(
+            completions: Self.buildCompletions(completionsByShow, titlesByID: titlesByID),
+            creeps: Self.buildCreeps(creepByShowYear, titlesByID: titlesByID),
+            timeToListen: Self.buildTimeToListen(gapsByShow, titlesByID: titlesByID)
+        )
+    }
+
+    private static func scanBehaviourEpisodes(
+        _ db: GRDB.Database,
+        titlesByID: [Int64: String],
+        pubByEpisode: inout [EpisodeKey: Double],
+        creepByShowYear: inout [Int64: [Int: YearAgg]]
+    ) throws {
+        var bucketer = LocalTimeBucketer()
+        try Self.forEachRow(db, sql: "SELECT podcast_id, guid, duration, published_at FROM podcast_episodes") { stmt in
+            let pid = sqlite3_column_int64(stmt, 0)
+            guard titlesByID[pid] != nil, sqlite3_column_type(stmt, 3) != SQLITE_NULL else { return }
+            let pub = sqlite3_column_double(stmt, 3)
+            pubByEpisode[EpisodeKey(podcastID: pid, guid: Self.columnString(stmt, 1))] = pub
+            guard sqlite3_column_type(stmt, 2) != SQLITE_NULL else { return }
+            let dur = sqlite3_column_double(stmt, 2)
+            guard dur > 0 else { return }
+            let year = bucketer.year(of: Int64(pub))
+            var years = creepByShowYear[pid] ?? [:]
+            var agg = years[year] ?? YearAgg()
+            agg.sum += dur
+            agg.count &+= 1
+            years[year] = agg
+            creepByShowYear[pid] = years
+        }
+    }
+
+    private static func scanBehaviourState(
+        _ db: GRDB.Database,
+        titlesByID: [Int64: String],
+        pubByEpisode: [EpisodeKey: Double],
+        completionsByShow: inout [Int64: ShowCompletionAgg],
+        gapsByShow: inout [Int64: [Double]]
+    ) throws {
+        try forEachRow(
             db,
             sql: """
             SELECT podcast_id, guid, play_state, play_position, completed_at, last_played_at
@@ -155,69 +173,82 @@ private extension LibraryStatsRepository {
         ) { stmt in
             let pid = sqlite3_column_int64(stmt, 0)
             guard titlesByID[pid] != nil else { return }
-            let playState = Self.columnString(stmt, 2)
-            let isPlayed = playState == "played"
-            let isInProgress = playState == "inProgress"
+            Self.ingestBehaviourStateRow(
+                stmt,
+                pid: pid,
+                pubByEpisode: pubByEpisode,
+                completionsByShow: &completionsByShow,
+                gapsByShow: &gapsByShow
+            )
+        }
+    }
 
-            var comp = completionsByShow[pid] ?? ShowCompletionAgg()
-            if isPlayed {
-                comp.played &+= 1
-            } else if isInProgress {
-                comp.stalled &+= 1
-                if sqlite3_column_type(stmt, 3) != SQLITE_NULL {
-                    let pos = sqlite3_column_double(stmt, 3)
-                    if pos > 0 {
-                        comp.abandonSum += pos
-                        comp.abandonCount &+= 1
-                    }
-                }
-            }
-            completionsByShow[pid] = comp
+    private static func ingestBehaviourStateRow(
+        _ stmt: OpaquePointer,
+        pid: Int64,
+        pubByEpisode: [EpisodeKey: Double],
+        completionsByShow: inout [Int64: ShowCompletionAgg],
+        gapsByShow: inout [Int64: [Double]]
+    ) {
+        let playState = Self.columnString(stmt, 2)
+        let isPlayed = playState == "played"
+        let isInProgress = playState == "inProgress"
 
-            if isPlayed || isInProgress {
-                let completedAt = Self.columnOptionalDouble(stmt, 4)
-                let lastPlayedAt = Self.columnOptionalDouble(stmt, 5)
-                if let a = completedAt ?? lastPlayedAt, let b = lastPlayedAt ?? completedAt {
-                    let guid = Self.columnString(stmt, 1)
-                    if let pub = pubByEpisode[EpisodeKey(podcastID: pid, guid: guid)] {
-                        gapsByShow[pid, default: []].append(max(0, min(a, b) - pub))
-                    }
+        var comp = completionsByShow[pid] ?? ShowCompletionAgg()
+        if isPlayed {
+            comp.played &+= 1
+        } else if isInProgress {
+            comp.stalled &+= 1
+            if sqlite3_column_type(stmt, 3) != SQLITE_NULL {
+                let pos = sqlite3_column_double(stmt, 3)
+                if pos > 0 {
+                    comp.abandonSum += pos
+                    comp.abandonCount &+= 1
                 }
             }
         }
+        completionsByShow[pid] = comp
 
-        // 3. Finalize completions.
+        guard isPlayed || isInProgress else { return }
+        let completedAt = Self.columnOptionalDouble(stmt, 4)
+        let lastPlayedAt = Self.columnOptionalDouble(stmt, 5)
+        if let firstTouch = completedAt ?? lastPlayedAt,
+           let secondTouch = lastPlayedAt ?? completedAt,
+           let pub = pubByEpisode[EpisodeKey(podcastID: pid, guid: Self.columnString(stmt, 1))] {
+            gapsByShow[pid, default: []].append(max(0, min(firstTouch, secondTouch) - pub))
+        }
+    }
+
+    private static func buildCompletions(
+        _ completionsByShow: [Int64: ShowCompletionAgg],
+        titlesByID: [Int64: String]
+    ) -> [LibraryPodcastBehaviourReport.ShowCompletion] {
         let minStarted = Self.podcastCompletionMinimumStarted
-        var completions: [LibraryPodcastBehaviourReport.ShowCompletion] = []
-        for (pid, agg) in completionsByShow where agg.played + agg.stalled >= minStarted {
-            completions.append(.init(
+        var completions = completionsByShow.compactMap { pid, agg -> LibraryPodcastBehaviourReport.ShowCompletion? in
+            guard agg.played + agg.stalled >= minStarted else { return nil }
+            return .init(
                 id: pid,
                 title: titlesByID[pid] ?? "",
                 playedCount: agg.played,
                 inProgressCount: agg.stalled,
                 meanAbandonSeconds: agg.abandonCount > 0 ? agg.abandonSum / Double(agg.abandonCount) : nil
-            ))
+            )
         }
         completions.sort {
-            let r0 = $0.completionRate
-            let r1 = $1.completionRate
-            if r0 != r1 { return r0 < r1 }
-            return Self.binaryPrecedes($0.title, $1.title)
+            $0.completionRate != $1.completionRate ? $0.completionRate < $1.completionRate : Self.binaryPrecedes($0.title, $1.title)
         }
-        if completions.count > LibraryHygieneReport.maxExamples {
-            completions.removeSubrange(LibraryHygieneReport.maxExamples...)
-        }
+        return Array(completions.prefix(LibraryHygieneReport.maxExamples))
+    }
 
-        // 4. Finalize creeps.
+    private static func buildCreeps(
+        _ creepByShowYear: [Int64: [Int: YearAgg]],
+        titlesByID: [Int64: String]
+    ) -> [LibraryPodcastBehaviourReport.ShowCreep] {
         let minEpPerYear = Self.podcastCreepMinimumEpisodesPerYear
         var creeps: [LibraryPodcastBehaviourReport.ShowCreep] = []
         for (pid, yearsMap) in creepByShowYear {
-            let qualifying = yearsMap
-                .filter { $0.value.count >= minEpPerYear }
-                .sorted { $0.key < $1.key }
-            guard let first = qualifying.first, let latest = qualifying.last, first.key < latest.key else {
-                continue
-            }
+            let qualifying = yearsMap.filter { $0.value.count >= minEpPerYear }.sorted { $0.key < $1.key }
+            guard let first = qualifying.first, let latest = qualifying.last, first.key < latest.key else { continue }
             creeps.append(.init(
                 id: pid,
                 title: titlesByID[pid] ?? "",
@@ -228,34 +259,20 @@ private extension LibraryStatsRepository {
             ))
         }
         creeps.sort { $0.creep > $1.creep }
-        if creeps.count > LibraryHygieneReport.maxExamples {
-            creeps.removeSubrange(LibraryHygieneReport.maxExamples...)
-        }
-
-        // 5. Finalize time-to-listen.
-        let minSamples = Self.podcastTimeToListenMinimumSamples
-        var timeToListen: [LibraryPodcastBehaviourReport.ShowTimeToListen] = []
-        for (pid, gaps) in gapsByShow where gaps.count >= minSamples {
-            timeToListen.append(.init(
-                id: pid,
-                title: titlesByID[pid] ?? "",
-                medianSeconds: Self.median(gaps),
-                sampleCount: gaps.count
-            ))
-        }
-        timeToListen.sort { $0.medianSeconds < $1.medianSeconds }
-        if timeToListen.count > LibraryHygieneReport.maxExamples {
-            timeToListen.removeSubrange(LibraryHygieneReport.maxExamples...)
-        }
-
-        return LibraryPodcastBehaviourReport(
-            completions: completions,
-            creeps: creeps,
-            timeToListen: timeToListen
-        )
+        return Array(creeps.prefix(LibraryHygieneReport.maxExamples))
     }
 
-    // swiftlint:enable function_body_length
+    private static func buildTimeToListen(
+        _ gapsByShow: [Int64: [Double]],
+        titlesByID: [Int64: String]
+    ) -> [LibraryPodcastBehaviourReport.ShowTimeToListen] {
+        let minSamples = Self.podcastTimeToListenMinimumSamples
+        let items = gapsByShow.compactMap { pid, gaps -> LibraryPodcastBehaviourReport.ShowTimeToListen? in
+            guard gaps.count >= minSamples else { return nil }
+            return .init(id: pid, title: titlesByID[pid] ?? "", medianSeconds: Self.median(gaps), sampleCount: gaps.count)
+        }
+        return Array(items.sorted { $0.medianSeconds < $1.medianSeconds }.prefix(LibraryHygieneReport.maxExamples))
+    }
 
     /// Middle value (mean of the middle pair for even counts).
     static func median(_ values: [Double]) -> Double {
