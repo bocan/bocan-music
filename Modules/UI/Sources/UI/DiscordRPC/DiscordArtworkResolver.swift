@@ -1,3 +1,4 @@
+import Acoustics
 import Foundation
 import Library
 import Observability
@@ -8,8 +9,11 @@ import Observability
 /// first, falling back to the iTunes Search API when no cover is found, so
 /// Discord can render album artwork (Discord IPC cannot accept local file bytes).
 ///
-/// Results (both hits and misses) are cached in memory per MBID or album/track
-/// key so each album is queried at most once per app session.
+/// MusicBrainz traffic goes through the app's shared `MusicBrainzClient` and
+/// its 1 request/second limiter. Cover Art Archive traffic uses
+/// `CoverArtArchiveClient`. Results (both hits and misses) are cached in memory
+/// per MBID or album/track key so each album is queried at most once per app
+/// session.
 public actor DiscordArtworkResolver {
     public enum CachedLookup: Sendable, Equatable {
         case hit(URL)
@@ -23,21 +27,26 @@ public actor DiscordArtworkResolver {
     }
 
     private static let maxCacheEntries = 256
-    private static let caaBaseURL = URL(string: "https://coverartarchive.org/")!
-    private static let mbSearchURL = "https://musicbrainz.org/ws/2/release-group"
-    private let dataFetcher: @Sendable (URL) async throws -> (Data, URLResponse)
+    private let musicBrainz: MusicBrainzClient
+    private let coverArt: CoverArtArchiveClient
+    private let iTunesFetcher: @Sendable (URL) async throws -> (Data, URLResponse)
     private let log = AppLogger.make(.ui)
     private var cache: [String: CacheEntry] = [:]
 
-    /// Creates a resolver using `dataFetcher` for MusicBrainz, CAA, and iTunes requests.
+    /// Creates a resolver using the shared MusicBrainz and Cover Art Archive
+    /// clients, with `iTunesFetcher` used for the fallback search.
     public init(
-        dataFetcher: @escaping @Sendable (URL) async throws -> (Data, URLResponse) = { url in
+        musicBrainz: MusicBrainzClient = MusicBrainzClient(),
+        coverArt: CoverArtArchiveClient = CoverArtArchiveClient(),
+        iTunesFetcher: @escaping @Sendable (URL) async throws -> (Data, URLResponse) = { url in
             var request = URLRequest(url: url, timeoutInterval: 3.5)
             request.setValue(UserAgent.string, forHTTPHeaderField: "User-Agent")
             return try await URLSession.shared.data(for: request)
         }
     ) {
-        self.dataFetcher = dataFetcher
+        self.musicBrainz = musicBrainz
+        self.coverArt = coverArt
+        self.iTunesFetcher = iTunesFetcher
     }
 
     /// Instant cache probe so presence pushes never wait on the network.
@@ -128,7 +137,7 @@ public actor DiscordArtworkResolver {
         return nil
     }
 
-    // MARK: - MusicBrainz & Cover Art Archive
+    // MARK: - MusicBrainz and Cover Art Archive
 
     private func resolveViaMusicBrainzAndCAA(
         artist: String,
@@ -137,82 +146,62 @@ public actor DiscordArtworkResolver {
         releaseGroupID: String?
     ) async -> URL? {
         // 1. Exact Cover Art Archive lookup by stored release MBID.
-        if let releaseID {
-            let url = Self.caaBaseURL
-                .appendingPathComponent("release")
-                .appendingPathComponent(releaseID)
-            if let cover = await self.fetchCAAArtworkURL(from: url) {
-                return cover
-            }
+        if let releaseID, let cover = await self.coverArtURL(releaseID: releaseID) {
+            return cover
         }
 
         // 2. Exact Cover Art Archive lookup by stored release-group MBID.
-        if let releaseGroupID {
-            let url = Self.caaBaseURL
-                .appendingPathComponent("release-group")
-                .appendingPathComponent(releaseGroupID)
-            if let cover = await self.fetchCAAArtworkURL(from: url) {
-                return cover
-            }
+        if let releaseGroupID, let cover = await self.coverArtURL(releaseGroupID: releaseGroupID) {
+            return cover
         }
 
-        // 3. MusicBrainz release-group search -> Cover Art Archive.
+        // 3. MusicBrainz release-group search, then Cover Art Archive.
         guard !album.isEmpty else { return nil }
         let candidates = await self.searchMusicBrainzReleaseGroupIDs(artist: artist, album: album)
         for id in candidates.prefix(2) {
-            let url = Self.caaBaseURL
-                .appendingPathComponent("release-group")
-                .appendingPathComponent(id)
-            if let cover = await self.fetchCAAArtworkURL(from: url) {
+            if let cover = await self.coverArtURL(releaseGroupID: id) {
                 return cover
             }
         }
         return nil
     }
 
-    private func fetchCAAArtworkURL(from url: URL) async -> URL? {
+    private func coverArtURL(releaseID: String) async -> URL? {
         do {
-            let (data, response) = try await self.dataFetcher(url)
-            if let http = response as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) {
-                self.log.debug("discord.rpc.caa_http", ["status": http.statusCode, "path": url.path])
-                return nil
-            }
-            let index = try JSONDecoder().decode(CAAIndex.self, from: data)
-            let image = index.images.first(where: \.front) ?? index.images.first
-            guard let rawURL = image?.thumbnailURL ?? image?.imageURL else {
-                return nil
-            }
-            return Self.upgradeToHTTPS(rawURL)
+            let index = try await self.coverArt.index(releaseID: releaseID)
+            return Self.artworkURL(from: index)
         } catch {
-            self.log.debug("discord.rpc.caa_failed", ["path": url.path, "error": String(reflecting: error)])
+            self.log.debug("discord.rpc.caa_release_failed", ["release": releaseID, "error": String(reflecting: error)])
             return nil
         }
     }
 
-    private func searchMusicBrainzReleaseGroupIDs(artist: String, album: String) async -> [String] {
-        let escapedAlbum = Self.escapeLucene(album)
-        var query = "releasegroup:\"\(escapedAlbum)\""
-        if !artist.isEmpty {
-            let escapedArtist = Self.escapeLucene(artist)
-            query += " AND artist:\"\(escapedArtist)\""
-        }
-
-        var components = URLComponents(string: Self.mbSearchURL)
-        components?.queryItems = [
-            URLQueryItem(name: "fmt", value: "json"),
-            URLQueryItem(name: "limit", value: "3"),
-            URLQueryItem(name: "query", value: query),
-        ]
-        guard let url = components?.url else { return [] }
-
+    private func coverArtURL(releaseGroupID: String) async -> URL? {
         do {
-            let (data, response) = try await self.dataFetcher(url)
-            if let http = response as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) {
-                self.log.debug("discord.rpc.mb_http", ["status": http.statusCode])
-                return []
-            }
-            let decoded = try JSONDecoder().decode(MBReleaseGroupSearchResponse.self, from: data)
-            return decoded.releaseGroups.compactMap { Self.cleanedID($0.id) }
+            let index = try await self.coverArt.index(releaseGroupID: releaseGroupID)
+            return Self.artworkURL(from: index)
+        } catch {
+            let context = ["release_group": releaseGroupID, "error": String(reflecting: error)]
+            self.log.debug("discord.rpc.caa_release_group_failed", context)
+            return nil
+        }
+    }
+
+    private static func artworkURL(from index: CAAIndex?) -> URL? {
+        guard let index else { return nil }
+        let image = index.images.first(where: \.front) ?? index.images.first
+        guard let rawURL = image?.thumbnailURL ?? image?.imageURL else { return nil }
+        return Self.upgradeToHTTPS(rawURL)
+    }
+
+    private func searchMusicBrainzReleaseGroupIDs(artist: String, album: String) async -> [String] {
+        do {
+            let releaseGroups = try await self.musicBrainz.searchReleaseGroups(
+                artist: artist,
+                album: album,
+                limit: 3
+            )
+            return releaseGroups.compactMap { Self.cleanedID($0.id) }
         } catch {
             self.log.debug("discord.rpc.mb_failed", ["error": String(reflecting: error)])
             return []
@@ -237,7 +226,7 @@ public actor DiscordArtworkResolver {
         guard let url = components?.url else { return nil }
 
         do {
-            let (data, response) = try await self.dataFetcher(url)
+            let (data, response) = try await self.iTunesFetcher(url)
             if let http = response as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) {
                 self.log.debug("discord.rpc.artwork_http", ["status": http.statusCode])
                 return nil
@@ -290,12 +279,6 @@ public actor DiscordArtworkResolver {
         return "meta:\(cleanArtist)|\(secondary)"
     }
 
-    private static func escapeLucene(_ value: String) -> String {
-        value
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-    }
-
     private static func upgradeToHTTPS(_ url: URL) -> URL? {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return nil
@@ -333,18 +316,6 @@ public actor DiscordArtworkResolver {
         }
         return url
     }
-}
-
-private struct MBReleaseGroupSearchResponse: Decodable {
-    let releaseGroups: [MBReleaseGroup]
-
-    enum CodingKeys: String, CodingKey {
-        case releaseGroups = "release-groups"
-    }
-}
-
-private struct MBReleaseGroup: Decodable {
-    let id: String
 }
 
 private struct ITunesSearchResponse: Decodable {
