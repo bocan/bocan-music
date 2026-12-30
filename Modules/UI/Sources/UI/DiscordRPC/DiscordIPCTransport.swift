@@ -32,14 +32,17 @@ public protocol DiscordIPCTransport: Sendable {
 public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Sendable {
     private let queue = DispatchQueue(label: "io.cloudcauldron.bocan.discord-rpc")
     private let socketPathsProvider: @Sendable () -> [String]
+    private let handshakeTimeout: TimeInterval
     private let responseTimeout: TimeInterval
     private var fd: Int32 = -1
 
     public init(
         socketPathsProvider: @escaping @Sendable () -> [String] = { UnixDiscordIPCTransport.candidateSocketPaths() },
+        handshakeTimeout: TimeInterval = 2,
         responseTimeout: TimeInterval = 2
     ) {
         self.socketPathsProvider = socketPathsProvider
+        self.handshakeTimeout = handshakeTimeout
         self.responseTimeout = responseTimeout
     }
 
@@ -249,7 +252,7 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
 
         let sock = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard sock >= 0 else { return .failed(errno) }
-        self.configureSocketTimeouts(sock)
+        self.configureSocketTimeouts(sock, timeout: self.handshakeTimeout)
 
         guard let addr = Self.makeUnixAddress(path: path) else {
             Darwin.close(sock)
@@ -267,6 +270,7 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
             self.fd = sock
             do {
                 try self.performHandshakeSync(clientID: clientID)
+                self.configureSocketTimeouts(sock, timeout: self.responseTimeout)
                 return .connected
             } catch {
                 self.closeSync()
@@ -294,14 +298,14 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
         return (err == ENOENT || err == ECONNREFUSED) ? .skip : .failed(err)
     }
 
-    private func configureSocketTimeouts(_ sock: Int32) {
+    private func configureSocketTimeouts(_ sock: Int32, timeout: TimeInterval) {
         var noSigPipe: Int32 = 1
         setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-        let wholeSeconds = Int(self.responseTimeout)
-        let microseconds = Int32((self.responseTimeout - Double(wholeSeconds)) * 1_000_000)
-        var timeout = timeval(tv_sec: wholeSeconds, tv_usec: microseconds)
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        let wholeSeconds = Int(timeout)
+        let microseconds = Int32((timeout - Double(wholeSeconds)) * 1_000_000)
+        var value = timeval(tv_sec: wholeSeconds, tv_usec: microseconds)
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &value, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &value, socklen_t(MemoryLayout<timeval>.size))
     }
 
     private func performHandshakeSync(clientID: String) throws {

@@ -126,6 +126,7 @@ struct DiscordIPCTransportTests {
         let serverFD = try discordBindListener(at: path)
         defer { Darwin.close(serverFD) }
         let releaseServer = DiscordLocked(false)
+        defer { releaseServer.update { $0 = true } }
         let server = Task.detached { () -> Bool in
             let fd = Self.acceptClient(serverFD)
             guard fd >= 0 else { return false }
@@ -144,6 +145,7 @@ struct DiscordIPCTransportTests {
         }
         let transport = UnixDiscordIPCTransport(
             socketPathsProvider: { [path] },
+            handshakeTimeout: 5,
             responseTimeout: 0.05
         )
         try await transport.connect(clientID: "123456789012345678")
