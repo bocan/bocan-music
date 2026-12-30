@@ -2,13 +2,13 @@ import Metal
 
 // MARK: - Alpha-blended render pipeline
 
+@MainActor
 extension MTLDevice {
     /// Builds a render pipeline for `vertexFunction`/`fragmentFunction` targeting
     /// `pixelFormat` with standard (straight) alpha blending -- the exact
     /// configuration every blended visualizer renderer (spectrum bars,
     /// oscilloscope, halo, starfield) sets up. A build failure is mapped to
     /// ``MetalRendererError/pipelineCreationFailed(reason:)``.
-    @MainActor
     func makeAlphaBlendedPipeline(
         vertexFunction: MTLFunction,
         fragmentFunction: MTLFunction,
