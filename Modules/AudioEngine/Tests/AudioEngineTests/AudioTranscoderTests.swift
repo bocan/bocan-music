@@ -201,7 +201,7 @@ struct AudioTranscoderTests {
     }
 
     @Test("a missing source throws fileNotFound")
-    func missingSourceThrows() async throws {
+    func missingSourceThrows() async {
         let source = URL(fileURLWithPath: "/tmp/does-not-exist-\(UUID().uuidString).wav")
         let destination = self.makeDestination(for: .mp3256)
 

@@ -76,7 +76,9 @@ enum HelpContent {
         HelpTopic(
             title: "Up Next queue",
             body: "Right-click tracks and choose Add to Queue, or drag them onto the Up Next"
-                + " sidebar section. View the queue under Playback → Show Up Next (⌘⌥U)."
+                + " sidebar section. Open the queue in the right-hand side pane from the toolbar"
+                + " button, view it under Playback → Show Up Next (⌘⌥U), or move Up Next out of"
+                + " the sidebar under Bòcan → Settings… → Appearance."
         ),
         HelpTopic(
             title: "Editing track info",

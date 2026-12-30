@@ -26,9 +26,12 @@ public struct SleepTimerMenu: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help(self.vm.sleepTimerRemaining != nil
-            ? L10n.string("Sleep timer active — \(self.formattedRemaining(self.vm.sleepTimerRemaining ?? 0)) remaining. Click to change.")
-            : L10n.string("Sleep timer — automatically stop playback after a set time"))
+        .help(
+            self.vm.sleepTimerRemaining != nil
+                ? L10n
+                .string("Sleep timer active — \(self.formattedRemaining(self.vm.sleepTimerRemaining ?? 0)) remaining. Click to change.")
+                : L10n.string("Sleep timer — automatically stop playback after a set time")
+        )
         .accessibilityLabel(self.accessibilityLabel)
         .accessibilityHint(
             L10n.string("Opens a menu of sleep timer presets. Choose a duration to automatically stop playback.")

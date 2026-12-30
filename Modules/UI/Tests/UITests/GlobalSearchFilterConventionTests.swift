@@ -146,8 +146,9 @@ struct PreSearchScrollAnchorConventionTests {
     @Test("filtered reloads never re-apply the drill-in scroll offset")
     func filteredReloadsReadFromTop() throws {
         let albums = try self.source("Sources/UI/Browse/AlbumsGridView.swift")
-        let albumsGuard = try #require(albums.range(of:
-            "guard self.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty else { return }"))
+        let albumsGuard = try #require(albums.range(
+            of: "guard self.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty else { return }"
+        ))
         let albumsRestore = try #require(albums.range(of: "self.restoreScrollOffset()", range: albumsGuard.upperBound ..< albums.endIndex))
         #expect(albumsGuard.upperBound <= albumsRestore.lowerBound)
         let grid = try self.source("Sources/UI/Components/CollectionCardGrid.swift")

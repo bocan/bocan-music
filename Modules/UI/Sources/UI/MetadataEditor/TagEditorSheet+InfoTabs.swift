@@ -187,8 +187,10 @@ extension TagEditorSheet {
             } header: {
                 Text(localized: "Cue Markers")
             } footer: {
-                Text(localized:
-                    "From this track's CUE sheet. Previous and Next jump between markers; the progress bar shows a tick at each one.")
+                Text(localized: """
+                From this track's CUE sheet. Previous and Next jump between markers; \
+                the progress bar shows a tick at each one.
+                """)
             }
         }
         .formStyle(.grouped)

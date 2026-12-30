@@ -50,9 +50,11 @@ struct ConnectLastFmSheet: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(self.viewModel.isAuthenticatingLastFm)
-                .help(self.viewModel.lastFm.isConnected
-                    ? L10n.string("Close this sheet")
-                    : L10n.string("Open last.fm in your browser to authorise Bòcan"))
+                .help(
+                    self.viewModel.lastFm.isConnected
+                        ? L10n.string("Close this sheet")
+                        : L10n.string("Open last.fm in your browser to authorise Bòcan")
+                )
             }
         }
         .padding(24)

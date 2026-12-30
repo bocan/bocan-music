@@ -59,6 +59,8 @@ public struct BocanRootView: View {
     /// re-renders when the pane opens or closes and not when a lyric line
     /// changes (#456). Both sides read and write one UserDefaults key.
     @AppStorage("lyrics.paneVisible") private var lyricsPaneVisible = false
+    @AppStorage(QueuePane.visibleKey) private var queuePaneVisible = false
+    @AppStorage(QueuePane.showInSidePaneKey) private var showQueueInSidePane = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
@@ -114,6 +116,7 @@ public struct BocanRootView: View {
                         miniPlayerOpen: self.windowMode.miniPlayerOpen,
                         toggleMiniPlayer: { self.windowMode.toggleMiniPlayer() },
                         lyricsPaneVisible: self.$lyricsPaneVisible,
+                        queuePaneVisible: self.$queuePaneVisible,
                         visualizerPaneVisible: self.$visualizerVM.paneVisible,
                         immersiveOpen: self.immersiveOpen,
                         toggleImmersive: {
@@ -131,18 +134,14 @@ public struct BocanRootView: View {
                     .environmentObject(self.visualizerVM)
             }
 
-            // One trailing slot: Visualizer wins over Lyrics when both are on.
-            if self.visualizerVM.paneVisible {
-                VisualizerPane(vm: self.visualizerVM, nowPlayingVM: self.vm.nowPlaying)
-            } else {
-                // Pass the model, never `nowPlaying.position`: a position read
-                // here makes this whole body a dependent of the 0.5 s tick, and
-                // every child that cannot prove itself unchanged re-runs with it,
-                // down to the songs table re-diffing every row (#450).
-                LyricsPane(vm: self.lyricsVM, nowPlaying: self.vm.nowPlaying) { pos in
-                    Task { await self.vm.nowPlaying.scrub(to: pos) }
-                }
-            }
+            TrailingSidePane(
+                vm: self.vm,
+                lyricsVM: self.lyricsVM,
+                visualizerVM: self.visualizerVM,
+                lyricsPaneVisible: self.$lyricsPaneVisible,
+                queuePaneVisible: self.$queuePaneVisible,
+                showQueueInSidePane: self.$showQueueInSidePane
+            )
         }
         .modifier(LyricsPlaybackDriver(lyricsVM: self.lyricsVM, nowPlaying: self.vm.nowPlaying))
         .safeAreaInset(edge: .top, spacing: 0) {

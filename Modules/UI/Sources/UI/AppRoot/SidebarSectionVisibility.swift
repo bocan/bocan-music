@@ -130,7 +130,16 @@ public struct SidebarSectionVisibilityStorage: DynamicProperty {
 
     /// `true` when every top-level sidebar section has been hidden.
     public var allHidden: Bool {
-        !self.localLibrary && !self.sources && !self.recents && !self.queue && !self.playlists
+        self.allHidden(queueInSidePane: false)
+    }
+
+    /// `true` when every top-level sidebar section is hidden, counting a Queue
+    /// section that has moved to the side pane as hidden from the sidebar too.
+    public func allHidden(queueInSidePane: Bool) -> Bool {
+        SidebarSection.allCases.allSatisfy { section in
+            if section == .queue, queueInSidePane { return true }
+            return !self.isVisible(section)
+        }
     }
 
     /// Shows or hides `section`.
