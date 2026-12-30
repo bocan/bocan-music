@@ -22,7 +22,7 @@ actor ScanCoordinator {
     let lyricsRepo: LyricsRepository
     let coverArtCache: CoverArtCache
     private let libraryRootRepo: LibraryRootRepository
-    private let changeDetector: ChangeDetector
+    let changeDetector: ChangeDetector
     let tagReader: TagReader
     private let settingsRepo: SettingsRepository
     private let relinker: TrackRelinker
@@ -102,177 +102,11 @@ actor ScanCoordinator {
         )))
     }
 
-    // MARK: - Scan phases
-
-    /// Seeds the change detector with the enabled tracks under `roots`.
-    ///
-    /// Uses a lightweight SQL projection (`fetchEnabledSeedInfo`) and memoizes
-    /// parent-directory `realpath(3)` calls so 10,000 tracks in 500 folders
-    /// issue ~500 syscalls instead of 10,000.
-    ///
-    /// - Returns: `false` when the library could not be read; the error and
-    ///   the finished events are already emitted and the scan must stop.
-    func seedChangeDetector(
-        roots: [(url: URL, rootID: Int64)],
-        start: ContinuousClock.Instant,
-        emit: @Sendable (ScanProgress) -> Void
-    ) async -> Bool {
-        let seedRows: [TrackRepository.SeedInfo]
-        do {
-            seedRows = try await self.trackRepo.fetchEnabledSeedInfo()
-        } catch {
-            self.log.error("scan.seed_failed", ["error": String(reflecting: error)])
-            emit(.error(url: nil, error: error))
-            emit(.finished(ScanProgress.Summary(
-                inserted: 0,
-                updated: 0,
-                removed: 0,
-                skipped: 0,
-                errors: 1,
-                duration: ContinuousClock.now - start
-            )))
-            return false
-        }
-
-        let rootPaths: [String] = roots.compactMap { Self.canonicalPath($0.url.path) }
-        let rootPathSet = Set(rootPaths)
-        // Parent directories of roots, so a single-file root (#646) is still matched
-        // when its enclosing folder is not itself inside any root.
-        let rootParentDirs: Set<String> = Set(rootPaths.compactMap { root in
-            guard let slash = root.lastIndex(of: "/"), slash != root.startIndex else { return nil }
-            return String(root[..<slash])
-        })
-
-        enum ParentMatch {
-            case inside
-            case checkFile(canonicalParent: String)
-            case outside
-        }
-
-        // Fast single-root prefix cache: for each directory parent, store whether
-        // children are unconditionally inside, unconditionally outside, or need a
-        // single-file-root check. A 1-entry MRU byte buffer catches consecutive
-        // rows in the same folder with zero String allocations or Dictionary lookups.
-        var parentCache: [String: ParentMatch] = [:]
-        parentCache.reserveCapacity(512)
-        var lastParentBytes: [UInt8] = []
-        lastParentBytes.reserveCapacity(128)
-        var lastParentMatch: ParentMatch = .outside
-        var knownFiles: [ChangeDetector.KnownFile] = []
-        knownFiles.reserveCapacity(seedRows.count)
-
-        for row in seedRows {
-            let urlStr = row.fileURL
-            let inside: Bool
-            if urlStr.hasPrefix("file:///") && !urlStr.utf8.contains(0x25) {
-                let rawParent = urlStr.utf8.withContiguousStorageIfAvailable { buf -> (start: Int, end: Int)? in
-                    guard let base = buf.baseAddress else { return nil }
-                    let start = 7 // index of leading '/' after "file://"
-                    var slash = buf.count - 1
-                    while slash > start {
-                        if base[slash] == 0x2F { return (start, slash) }
-                        slash -= 1
-                    }
-                    return nil
-                }
-                if let maybeRange = rawParent, let range = maybeRange {
-                    let parentLen = range.end - range.start
-                    let sameAsLast = parentLen == lastParentBytes.count && urlStr.utf8.withContiguousStorageIfAvailable { buf -> Bool in
-                        guard let base = buf.baseAddress else { return false }
-                        return lastParentBytes.withUnsafeBufferPointer { lp in
-                            guard let lpBase = lp.baseAddress else { return false }
-                            return memcmp(base + range.start, lpBase, parentLen) == 0
-                        }
-                    } ?? false
-                    let match: ParentMatch
-                    if sameAsLast {
-                        match = lastParentMatch
-                    } else {
-                        let parentStr = urlStr.utf8.withContiguousStorageIfAvailable { buf -> String in
-                            guard let base = buf.baseAddress else { return "" }
-                            return String(decoding: UnsafeBufferPointer(start: base + range.start, count: parentLen), as: UTF8.self)
-                        } ?? ""
-                        if let cached = parentCache[parentStr] {
-                            match = cached
-                        } else {
-                            let canonicalParent = Self.canonicalPath(parentStr) ?? parentStr
-                            if rootPaths.contains(where: {
-                                $0 == canonicalParent || LibraryRoot.directory($0, contains: canonicalParent)
-                            }) {
-                                match = .inside
-                            } else if rootParentDirs.contains(canonicalParent) {
-                                match = .checkFile(canonicalParent: canonicalParent)
-                            } else {
-                                match = .outside
-                            }
-                            parentCache[parentStr] = match
-                        }
-                        lastParentBytes.removeAll(keepingCapacity: true)
-                        urlStr.utf8.withContiguousStorageIfAvailable { buf in
-                            guard let base = buf.baseAddress else { return }
-                            lastParentBytes.append(contentsOf: UnsafeBufferPointer(start: base + range.start, count: parentLen))
-                        }
-                        lastParentMatch = match
-                    }
-                    switch match {
-                    case .inside:
-                        inside = true
-                    case .outside:
-                        inside = false
-                    case let .checkFile(canonicalParent):
-                        let fileName = urlStr.utf8.withContiguousStorageIfAvailable { buf -> String in
-                            guard let base = buf.baseAddress else { return "" }
-                            let start = range.end + 1
-                            return String(decoding: UnsafeBufferPointer(start: base + start, count: buf.count - start), as: UTF8.self)
-                        } ?? ""
-                        let trackPath = canonicalParent == "/" ? "/\(fileName)" : "\(canonicalParent)/\(fileName)"
-                        inside = rootPathSet.contains(trackPath)
-                    }
-                } else {
-                    guard let rawPath = Self.filePath(fromURLString: urlStr) else { continue }
-                    let trackPath = Self.canonicalPath(rawPath) ?? rawPath
-                    inside = rootPaths.contains { $0 == trackPath || LibraryRoot.directory($0, contains: trackPath) }
-                }
-            } else {
-                guard let rawPath = Self.filePath(fromURLString: urlStr) else { continue }
-                let trackPath: String
-                if let slash = rawPath.lastIndex(of: "/"), slash != rawPath.startIndex {
-                    let parent = String(rawPath[..<slash])
-                    let fileName = rawPath[rawPath.index(after: slash)...]
-                    let canonicalParent = Self.canonicalPath(parent) ?? parent
-                    trackPath = canonicalParent == "/" ? "/\(fileName)" : "\(canonicalParent)/\(fileName)"
-                } else {
-                    trackPath = Self.canonicalPath(rawPath) ?? rawPath
-                }
-                inside = rootPaths.contains { $0 == trackPath || LibraryRoot.directory($0, contains: trackPath) }
-            }
-            if inside {
-                knownFiles.append(ChangeDetector.KnownFile(
-                    url: urlStr,
-                    mtime: row.fileMtime,
-                    size: row.fileSize,
-                    hasTagMap: row.hasTagMap
-                ))
-            }
-        }
-        await self.changeDetector.seed(knownFiles)
-        return true
-    }
-
-    /// Fast path extracting a POSIX path from a `file://` URL string without
-    /// constructing `Foundation.URL` for every row.
-    private static func filePath(fromURLString string: String) -> String? {
-        guard string.hasPrefix("file://") else {
-            return URL(string: string)?.path
-        }
-        let rest = string.dropFirst("file://".count)
-        guard rest.hasPrefix("/") else {
-            return URL(string: string)?.path
-        }
-        if !rest.utf8.contains(0x25) { // '%'
-            return String(rest)
-        }
-        return String(rest).removingPercentEncoding ?? URL(string: string)?.path
+    struct PreparedTrack: Sendable {
+        let file: ScannedFile
+        let tags: TrackTags
+        let existingTrack: Track?
+        let bookmark: Data?
     }
 
     /// Reads the opt-in iCloud download setting; a failed read counts as off.
@@ -304,9 +138,6 @@ actor ScanCoordinator {
         settings: WalkSettings,
         emit: @escaping @Sendable (ScanProgress) -> Void
     ) async -> [ImportResult] {
-        let supported = settings.supported
-        let concurrency = settings.concurrency
-        let iCloudDownload = settings.iCloudDownload
         let importer = TrackImporter(
             artistRepo: self.artistRepo,
             albumRepo: self.albumRepo,
@@ -314,66 +145,31 @@ actor ScanCoordinator {
             lyricsRepo: self.lyricsRepo,
             coverArtCache: self.coverArtCache
         )
-
-        enum PrepareOutcome: Sendable {
-            case ready(file: ScannedFile, tags: TrackTags, existingTrack: Track?, bookmark: Data?)
-            case finished(ImportResult)
-        }
-
-        return await withTaskGroup(
-            of: PrepareOutcome.self,
-            returning: [ImportResult].self
-        ) { group in
-            var inFlight = 0
-            var collected: [ImportResult] = []
-            var pending: [(file: ScannedFile, tags: TrackTags, existingTrack: Track?, bookmark: Data?)] = []
-            pending.reserveCapacity(Self.importBatchSize)
-            var walked = 0
-
-            func flushPending() async {
-                guard !pending.isEmpty else { return }
-                let batch = pending
-                pending.removeAll(keepingCapacity: true)
-                let results = await self.importPreparedBatch(batch, importer: importer, emit: emit)
-                collected.append(contentsOf: results)
-            }
-
+        return await withTaskGroup(of: PrepareOutcome.self, returning: [ImportResult].self) { group in
+            var state = WalkState(importer: importer, emit: emit)
             rootLoop: for root in roots {
                 for await fileURL in FileWalker.walk(
                     root.url,
-                    supportedExtensions: supported,
-                    iCloudDownload: iCloudDownload
+                    supportedExtensions: settings.supported,
+                    iCloudDownload: settings.iCloudDownload
                 ) {
                     if Task.isCancelled {
                         break rootLoop
                     }
-                    walked += 1
-                    emit(.walking(currentPath: fileURL.path, walked: walked))
-
-                    if inFlight >= concurrency {
-                        if let outcome = await group.next() {
-                            inFlight -= 1
-                            switch outcome {
-                            case let .ready(file, tags, existingTrack, bookmark):
-                                pending.append((file, tags, existingTrack, bookmark))
-                                if pending.count >= Self.importBatchSize {
-                                    await flushPending()
-                                }
-                            case let .finished(result):
-                                collected.append(result)
-                            }
-                        }
+                    state.walked += 1
+                    emit(.walking(currentPath: fileURL.path, walked: state.walked))
+                    if state.inFlight >= settings.concurrency, let outcome = await group.next() {
+                        state.inFlight -= 1
+                        await self.consumeOutcome(outcome, state: &state)
                     }
-
-                    inFlight += 1
-                    let url = fileURL
-                    let scanMode = mode
+                    state.inFlight += 1
                     group.addTask(priority: .utility) {
-                        switch await self.prepareOne(url: url, mode: scanMode, emit: emit) {
-                        case let .ready(file, tags, existingTrack, bookmark):
-                            return .ready(file: file, tags: tags, existingTrack: existingTrack, bookmark: bookmark)
+                        switch await self.prepareOne(url: fileURL, mode: mode, emit: emit) {
+                        case let .ready(track):
+                            .ready(track)
+
                         case let .finished(result):
-                            return .finished(result)
+                            .finished(result)
                         }
                     }
                 }
@@ -381,25 +177,36 @@ actor ScanCoordinator {
                     break
                 }
             }
-
             for await outcome in group {
-                switch outcome {
-                case let .ready(file, tags, existingTrack, bookmark):
-                    pending.append((file, tags, existingTrack, bookmark))
-                    if pending.count >= Self.importBatchSize {
-                        await flushPending()
-                    }
-                case let .finished(result):
-                    collected.append(result)
-                }
+                await self.consumeOutcome(outcome, state: &state)
             }
-            await flushPending()
-            return collected
+            await self.flushPending(&state)
+            return state.collected
         }
     }
 
+    private func consumeOutcome(_ outcome: PrepareOutcome, state: inout WalkState) async {
+        switch outcome {
+        case let .ready(track):
+            state.pending.append(track)
+            if state.pending.count >= Self.importBatchSize {
+                await self.flushPending(&state)
+            }
+
+        case let .finished(result):
+            state.collected.append(result)
+        }
+    }
+
+    private func flushPending(_ state: inout WalkState) async {
+        guard !state.pending.isEmpty else { return }
+        let batch = state.pending
+        state.pending.removeAll(keepingCapacity: true)
+        await state.collected.append(contentsOf: self.importPreparedBatch(batch, importer: state.importer, emit: state.emit))
+    }
+
     private enum PrepareFileResult: Sendable {
-        case ready(file: ScannedFile, tags: TrackTags, existingTrack: Track?, bookmark: Data?)
+        case ready(PreparedTrack)
         case finished(ImportResult)
     }
 
@@ -450,11 +257,11 @@ actor ScanCoordinator {
         }
 
         let bookmark = self.bookmark(for: url, existingTrack: existingTrack)
-        return .ready(file: file, tags: tags, existingTrack: existingTrack, bookmark: bookmark)
+        return .ready(PreparedTrack(file: file, tags: tags, existingTrack: existingTrack, bookmark: bookmark))
     }
 
     private func importPreparedBatch(
-        _ batch: [(file: ScannedFile, tags: TrackTags, existingTrack: Track?, bookmark: Data?)],
+        _ batch: [PreparedTrack],
         importer: TrackImporter,
         emit: @Sendable (ScanProgress) -> Void
     ) async -> [ImportResult] {
@@ -679,48 +486,5 @@ actor ScanCoordinator {
             return .conflict(trackID)
         }
         return nil
-    }
-
-    /// Minting a security-scoped bookmark is an expensive per-file syscall.
-    /// A known track (same file_url) already carries a valid bookmark for
-    /// the same file, so reuse it and only mint a fresh one for genuinely
-    /// new files (or a track that somehow lost its bookmark). A moved file
-    /// arrives under a new path with no existing row, so it still gets a
-    /// fresh bookmark. Stale-bookmark refresh stays on the edit path
-    /// (MetadataEditService). See #278.
-    ///
-    /// Internal for `importAndReport` in `ScanCoordinator+Import.swift`.
-    func bookmark(for url: URL, existingTrack: Track?) -> Data? {
-        var bookmark = existingTrack?.fileBookmark
-        if bookmark == nil {
-            do {
-                bookmark = try url.bookmarkData(
-                    options: .withSecurityScope,
-                    includingResourceValuesForKeys: nil,
-                    relativeTo: nil
-                )
-            } catch {
-                // The row is imported without sandbox access, so playing it
-                // later fails on permissions with no trace of this (#492).
-                self.log.warning("scan.bookmark.mintFailed", [
-                    "url": url.lastPathComponent,
-                    "error": String(reflecting: error),
-                ])
-            }
-        }
-        return bookmark
-    }
-
-    /// Resolves any filesystem symlinks in `path` via `realpath(3)` and returns
-    /// the canonical absolute form (e.g. `/var/...` → `/private/var/...` on
-    /// macOS).  Returns `nil` if the path cannot be resolved (e.g. the file
-    /// has been removed and no parent component exists).
-    ///
-    /// We use this rather than `URL.resolvingSymlinksInPath()` because the
-    /// latter only normalizes when the target itself exists, which is an
-    /// unreliable assumption when comparing roots against tracks whose files
-    /// may have just been removed.
-    private static func canonicalPath(_ path: String) -> String? {
-        RootCoverage.canonicalPath(path)
     }
 }

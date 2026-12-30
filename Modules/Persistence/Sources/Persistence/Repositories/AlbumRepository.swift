@@ -79,11 +79,11 @@ public struct AlbumRepository: Sendable {
     /// Rolls `total_tracks` / `total_discs` up from an album's tracks on an open connection.
     public static func recomputeTotals(_ db: GRDB.Database, albumID: Int64) throws {
         let stmt = try db.cachedStatement(sql: """
-            UPDATE albums SET
-                total_tracks = (SELECT MAX(track_total) FROM tracks WHERE album_id = albums.id),
-                total_discs  = (SELECT MAX(disc_total)  FROM tracks WHERE album_id = albums.id)
-            WHERE id = ?
-            """)
+        UPDATE albums SET
+            total_tracks = (SELECT MAX(track_total) FROM tracks WHERE album_id = albums.id),
+            total_discs  = (SELECT MAX(disc_total)  FROM tracks WHERE album_id = albums.id)
+        WHERE id = ?
+        """)
         try stmt.execute(arguments: [albumID])
     }
 

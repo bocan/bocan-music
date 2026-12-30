@@ -56,7 +56,7 @@ actor CoverArtCache {
     /// ADR-004 audit H5: cap cache art at 4096 px on the longest side.
     /// Originals are preserved separately for the metadata editor's
     /// "Show original" affordance (ADR-010).
-    private let maxLongestSide = 4096
+    let maxLongestSide = 4096
 
     /// Soft cap on the total on-disk cover-art cache (working art + originals).
     /// When `persist` pushes the cache past this, a least-recently-used sweep
@@ -201,7 +201,10 @@ actor CoverArtCache {
     /// Prepares all `arts` on disk without touching the DB write lock when the
     /// art is already cached. New rows are returned in `pendingRecords` so
     /// `TrackImporter` can persist them inside its single SQLite transaction.
-    func prepare(_ arts: [ExtractedCoverArt], source: String) async throws -> (first: (hash: String, path: String), pending: [PreparedArt])? {
+    func prepare(
+        _ arts: [ExtractedCoverArt],
+        source: String
+    ) async throws -> (first: (hash: String, path: String), pending: [PreparedArt])? {
         guard !arts.isEmpty else { return nil }
         let clock = ContinuousClock()
         var first: (hash: String, path: String)?
@@ -492,97 +495,5 @@ actor CoverArtCache {
             total += size
         }
         return (entries, total)
-    }
-
-    // MARK: - Private
-
-    private struct DownsampleResult {
-        let data: Data
-        let didDownsample: Bool
-        let pixelSize: CGSize?
-    }
-
-    /// Reads image pixel dimensions without decoding or re-encoding the image.
-    private func imagePixelSize(data: Data) -> CGSize? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
-            return nil
-        }
-        let opts: [CFString: Any] = [kCGImageSourceShouldCache: false]
-        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, opts as CFDictionary) as? [CFString: Any],
-              let widthNum = props[kCGImagePropertyPixelWidth] as? NSNumber,
-              let heightNum = props[kCGImagePropertyPixelHeight] as? NSNumber else {
-            return nil
-        }
-        return CGSize(width: widthNum.intValue, height: heightNum.intValue)
-    }
-
-    /// Returns a downsampled copy when the longest side exceeds `maxLongestSide`,
-    /// otherwise returns the original data unchanged.  The pixel size is
-    /// reported so the DB row can store it.
-    private func downsampleIfNeeded(data: Data, fileExtension: String) -> DownsampleResult {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
-            return DownsampleResult(data: data, didDownsample: false, pixelSize: nil)
-        }
-        let opts: [CFString: Any] = [kCGImageSourceShouldCache: false]
-        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, opts as CFDictionary) as? [CFString: Any],
-              let widthNum = props[kCGImagePropertyPixelWidth] as? NSNumber,
-              let heightNum = props[kCGImagePropertyPixelHeight] as? NSNumber else {
-            return DownsampleResult(data: data, didDownsample: false, pixelSize: nil)
-        }
-        let width = widthNum.intValue
-        let height = heightNum.intValue
-        let longest = max(width, height)
-        guard longest > self.maxLongestSide else {
-            return DownsampleResult(
-                data: data,
-                didDownsample: false,
-                pixelSize: CGSize(width: width, height: height)
-            )
-        }
-
-        let thumbOpts: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: self.maxLongestSide,
-        ]
-        guard let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) else {
-            return DownsampleResult(
-                data: data,
-                didDownsample: false,
-                pixelSize: CGSize(width: width, height: height)
-            )
-        }
-
-        guard let outData = self.encode(thumb, fileExtension: fileExtension) else {
-            return DownsampleResult(
-                data: data,
-                didDownsample: false,
-                pixelSize: CGSize(width: width, height: height)
-            )
-        }
-        return DownsampleResult(
-            data: outData as Data,
-            didDownsample: true,
-            pixelSize: CGSize(width: thumb.width, height: thumb.height)
-        )
-    }
-
-    /// Encodes `thumb` as PNG (for a `png` extension) or JPEG, or returns
-    /// `nil` when the image destination cannot be made or finalized.
-    private func encode(_ thumb: CGImage, fileExtension: String) -> NSMutableData? {
-        let utType: CFString = (fileExtension == "png")
-            ? UTType.png.identifier as CFString
-            : UTType.jpeg.identifier as CFString
-        let outData = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(outData as CFMutableData, utType, 1, nil) else {
-            return nil
-        }
-        let destProps: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.9]
-        CGImageDestinationAddImage(dest, thumb, destProps as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else {
-            return nil
-        }
-        return outData
     }
 }

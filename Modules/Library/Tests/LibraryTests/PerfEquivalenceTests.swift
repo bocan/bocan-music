@@ -13,88 +13,106 @@ struct PerfEquivalenceTests {
         try await Database(location: .inMemory)
     }
 
+    private func makeTrack(
+        url: String,
+        title: String,
+        artistID: Int64?,
+        duration: Double = 200,
+        disabled: Bool = false
+    ) -> Track {
+        Track(
+            fileURL: url,
+            fileFormat: "flac",
+            duration: duration,
+            title: title,
+            artistID: artistID,
+            disabled: disabled,
+            addedAt: 1,
+            updatedAt: 1
+        )
+    }
+
+    private func trackResolverSeedTracks(trackRepo: TrackRepository, artistRepo: ArtistRepository) async throws -> [Int64] {
+        let beatles = try await artistRepo.findOrCreate(name: "The Beatles")
+        let cafe = try await artistRepo.findOrCreate(name: "Café Tacvba")
+        let tExact = try await trackRepo.insert(self.makeTrack(url: "file:///music/My%20Song.flac", title: "My Song", artistID: beatles.id))
+        let tDis = try await trackRepo.insert(self.makeTrack(
+            url: "file:///music/gone.flac",
+            title: "Gone",
+            artistID: beatles.id,
+            duration: 150,
+            disabled: true
+        ))
+        let tMoved = try await trackRepo.insert(self.makeTrack(
+            url: "file:///music/sub/unique_name.flac",
+            title: "Unique",
+            artistID: beatles.id,
+            duration: 180
+        ))
+        let tDur1 = try await trackRepo.insert(self.makeTrack(
+            url: "file:///music/d1.flac",
+            title: "Dup Title",
+            artistID: beatles.id,
+            duration: 100.0
+        ))
+        let tDur2 = try await trackRepo.insert(self.makeTrack(
+            url: "file:///music/d2.flac",
+            title: "Dup Title",
+            artistID: beatles.id,
+            duration: 101.2
+        ))
+        let tUni = try await trackRepo.insert(self.makeTrack(
+            url: "file:///music/cafe.flac",
+            title: "Ingrata",
+            artistID: cafe.id,
+            duration: 210.0
+        ))
+        let tWild = try await trackRepo.insert(self.makeTrack(
+            url: "file:///music/100%_test.flac",
+            title: "Wild",
+            artistID: beatles.id,
+            duration: 120.0
+        ))
+        return [tExact, tDis, tMoved, tDur1, tDur2, tUni, tWild]
+    }
+
     @Test("TrackResolver batch resolve matches single-entry resolveEntry on all steps and edge cases")
     func trackResolverDifferential() async throws {
         let db = try await makeDB()
-        let artistRepo = ArtistRepository(database: db)
         let trackRepo = TrackRepository(database: db)
-
-        let a1 = try await artistRepo.findOrCreate(name: "The Beatles")
-        let a2 = try await artistRepo.findOrCreate(name: "Café Tacvba")
-
-        let tExact = try await trackRepo.insert(Track(
-            fileURL: "file:///music/My%20Song.flac", fileFormat: "flac", duration: 200,
-            title: "My Song", artistID: a1.id, disabled: false, addedAt: 1, updatedAt: 1
-        ))
-        let tDisabled = try await trackRepo.insert(Track(
-            fileURL: "file:///music/gone.flac", fileFormat: "flac", duration: 150,
-            title: "Gone", artistID: a1.id, disabled: true, addedAt: 1, updatedAt: 1
-        ))
-        let tMoved = try await trackRepo.insert(Track(
-            fileURL: "file:///music/sub/unique_name.flac", fileFormat: "flac", duration: 180,
-            title: "Unique", artistID: a1.id, disabled: false, addedAt: 1, updatedAt: 1
-        ))
-        let tDur1 = try await trackRepo.insert(Track(
-            fileURL: "file:///music/d1.flac", fileFormat: "flac", duration: 100.0,
-            title: "Dup Title", artistID: a1.id, disabled: false, addedAt: 1, updatedAt: 1
-        ))
-        let tDur2 = try await trackRepo.insert(Track(
-            fileURL: "file:///music/d2.flac", fileFormat: "flac", duration: 101.2,
-            title: "Dup Title", artistID: a1.id, disabled: false, addedAt: 1, updatedAt: 1
-        ))
-        let tUnicode = try await trackRepo.insert(Track(
-            fileURL: "file:///music/cafe.flac", fileFormat: "flac", duration: 210.0,
-            title: "Ingrata", artistID: a2.id, disabled: false, addedAt: 1, updatedAt: 1
-        ))
-        let tWildcard = try await trackRepo.insert(Track(
-            fileURL: "file:///music/100%_test.flac", fileFormat: "flac", duration: 120.0,
-            title: "Wild", artistID: a1.id, disabled: false, addedAt: 1, updatedAt: 1
-        ))
-
-        let entries: [PlaylistPayload.Entry] = [
-            // Step 1 exact URL (percent encoded)
-            .init(path: "/music/My Song.flac", absoluteURL: URL(string: "file:///music/My%20Song.flac")),
-            // Step 1 exact URL on disabled row (still matches fetchOne)
-            .init(path: "/music/gone.flac", absoluteURL: URL(string: "file:///music/gone.flac")),
-            // Step 3 moved filename (case-insensitive ASCII)
-            .init(path: "/elsewhere/UNIQUE_NAME.FLAC", absoluteURL: URL(fileURLWithPath: "/elsewhere/UNIQUE_NAME.FLAC")),
-            // Step 3 should NOT match disabled track
-            .init(path: "/elsewhere/gone.flac", absoluteURL: URL(fileURLWithPath: "/elsewhere/gone.flac")),
-            // Step 3 wildcard chars % and _ must match literally
-            .init(path: "/elsewhere/100%_test.flac", absoluteURL: URL(fileURLWithPath: "/elsewhere/100%_test.flac")),
-            // Step 4 metadata tie-breaking by duration within tolerance
-            .init(path: "", absoluteURL: nil, durationHint: 101.0, titleHint: "dup title", artistHint: "the beatles"),
-            // Step 4 metadata outside tolerance -> miss
-            .init(path: "", absoluteURL: nil, durationHint: 110.0, titleHint: "dup title", artistHint: "the beatles"),
-            // Step 4 metadata without artist hint
-            .init(path: "", absoluteURL: nil, durationHint: 100.1, titleHint: "dup title", artistHint: nil),
-            // Step 4 Unicode NFC/NFD artist
-            .init(path: "", absoluteURL: nil, durationHint: 210.0, titleHint: "ingrata", artistHint: "cafe\u{0301} tacvba"),
-            // Complete miss
-            .init(path: "/nope/nothing.flac", absoluteURL: URL(fileURLWithPath: "/nope/nothing.flac"), titleHint: "No Such Song"),
-        ]
-
+        let ids = try await self.trackResolverSeedTracks(trackRepo: trackRepo, artistRepo: ArtistRepository(database: db))
+        let entries = Self.resolverEntries()
         let resolver = TrackResolver(trackRepo: trackRepo)
         let batch = await resolver.resolve(PlaylistPayload(name: "Diff", entries: entries), tolerance: 2.0)
 
         var batchByIdx: [Int: Int64] = [:]
-        for m in batch.matches { batchByIdx[m.entryIndex] = m.trackID }
-
+        for match in batch.matches {
+            batchByIdx[match.entryIndex] = match.trackID
+        }
         for (idx, entry) in entries.enumerated() {
             let expected = await resolver.resolveEntry(entry, tolerance: 2.0)
             #expect(batchByIdx[idx] == expected, "Differential mismatch at entry \(idx)")
         }
 
-        #expect(batchByIdx[0] == tExact)
-        #expect(batchByIdx[1] == tDisabled)
-        #expect(batchByIdx[2] == tMoved)
-        #expect(batchByIdx[3] == nil)
-        #expect(batchByIdx[4] == tWildcard)
-        #expect(batchByIdx[5] == tDur2)
-        #expect(batchByIdx[6] == nil)
-        #expect(batchByIdx[7] == tDur1)
-        #expect(batchByIdx[8] == tUnicode)
-        #expect(batchByIdx[9] == nil)
+        let expectedIDs: [Int64?] = [ids[0], ids[1], ids[2], nil, ids[6], ids[4], nil, ids[3], ids[5], nil]
+        for (idx, expected) in expectedIDs.enumerated() {
+            #expect(batchByIdx[idx] == expected)
+        }
+    }
+
+    private static func resolverEntries() -> [PlaylistPayload.Entry] {
+        [
+            .init(path: "/music/My Song.flac", absoluteURL: URL(string: "file:///music/My%20Song.flac")),
+            .init(path: "/music/gone.flac", absoluteURL: URL(string: "file:///music/gone.flac")),
+            .init(path: "/elsewhere/UNIQUE_NAME.FLAC", absoluteURL: URL(fileURLWithPath: "/elsewhere/UNIQUE_NAME.FLAC")),
+            .init(path: "/elsewhere/gone.flac", absoluteURL: URL(fileURLWithPath: "/elsewhere/gone.flac")),
+            .init(path: "/elsewhere/100%_test.flac", absoluteURL: URL(fileURLWithPath: "/elsewhere/100%_test.flac")),
+            .init(path: "", absoluteURL: nil, durationHint: 101.0, titleHint: "dup title", artistHint: "the beatles"),
+            .init(path: "", absoluteURL: nil, durationHint: 110.0, titleHint: "dup title", artistHint: "the beatles"),
+            .init(path: "", absoluteURL: nil, durationHint: 100.1, titleHint: "dup title", artistHint: nil),
+            .init(path: "", absoluteURL: nil, durationHint: 210.0, titleHint: "ingrata", artistHint: "cafe\u{0301} tacvba"),
+            .init(path: "/nope/nothing.flac", absoluteURL: URL(fileURLWithPath: "/nope/nothing.flac"), titleHint: "No Such Song"),
+        ]
     }
 
     @Test("LastFMExportParser UTF-8 scanner matches edge cases (CRLF, escaped quotes, blanks, unicode, overflow)")
@@ -112,7 +130,13 @@ struct PerfEquivalenceTests {
         let result = try LastFMExportParser.parse(csv)
         #expect(result.malformedRows == 3)
         #expect(result.listens.count == 3)
-        #expect(result.listens[0] == ImportedListen(playedAt: 1000, artist: "A, \"B\" & C", title: "Track 1", album: "Alb\u{00E9}", trackMbid: "mb-1"))
+        #expect(result.listens[0] == ImportedListen(
+            playedAt: 1000,
+            artist: "A, \"B\" & C",
+            title: "Track 1",
+            album: "Alb\u{00E9}",
+            trackMbid: "mb-1"
+        ))
         #expect(result.listens[1] == ImportedListen(playedAt: 2000, artist: "Trimmed", title: "Unquoted Track", album: nil, trackMbid: nil))
         #expect(result.listens[2] == ImportedListen(playedAt: 3000, artist: "Last", title: "Title", album: "Alb", trackMbid: nil))
 
@@ -131,7 +155,7 @@ struct PerfEquivalenceTests {
         let ref = JSONEncoder()
         ref.outputFormatting = [.sortedKeys]
         for map in maps {
-            let expected = String(data: try ref.encode(map), encoding: .utf8)!
+            let expected = try #require(try String(data: ref.encode(map), encoding: .utf8))
             let actual = try ExtendedTagsJSON.encode(map)
             #expect(actual == expected)
         }
@@ -147,8 +171,13 @@ struct PerfEquivalenceTests {
 
         let cs = CGColorSpaceCreateDeviceRGB()
         let ctx = try #require(CGContext(
-            data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
-            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            data: nil,
+            width: 16,
+            height: 16,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
         ctx.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
@@ -157,19 +186,38 @@ struct PerfEquivalenceTests {
         let dest = try #require(CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
         CGImageDestinationAddImage(dest, img, nil)
         #expect(CGImageDestinationFinalize(dest))
-        let art = try #require(CoverArtExtractor.extract(from: [RawCoverArt(data: data as Data, mimeType: "image/png", pictureType: 3)]).first)
+        let art = try #require(CoverArtExtractor.extract(from: [RawCoverArt(data: data as Data, mimeType: "image/png", pictureType: 3)])
+            .first)
 
         let cache = CoverArtCache(cacheRoot: root, repo: CoverArtRepository(database: db))
         let first = try #require(try await cache.persist([art], source: "embedded"))
         #expect(FileManager.default.fileExists(atPath: first.path))
 
-        // Delete on disk externally; next persist must rebuild it.
         try FileManager.default.removeItem(atPath: first.path)
         #expect(!FileManager.default.fileExists(atPath: first.path))
 
         let second = try #require(try await cache.persist([art], source: "embedded"))
         #expect(second.path == first.path)
         #expect(FileManager.default.fileExists(atPath: second.path))
+    }
+
+    private static func makeBatchTags(title: String, trackNumber: Int, lyrics: String, duration: Double) -> TrackTags {
+        var tags = TrackTags(
+            title: title,
+            artist: "Art",
+            album: "Alb",
+            year: 2020,
+            trackNumber: trackNumber,
+            trackTotal: 2,
+            discNumber: 1,
+            discTotal: 1,
+            lyrics: lyrics,
+            musicbrainzReleaseID: "rel-1",
+            musicbrainzReleaseGroupID: "rg-1",
+            duration: duration
+        )
+        tags.extendedTags = ["ARTIST": ["Art"]]
+        return tags
     }
 
     @Test("TrackImporter.importBatch matches importTrack semantics for shared album, lyrics, and rollups")
@@ -188,11 +236,8 @@ struct PerfEquivalenceTests {
             lyricsRepo: LyricsRepository(database: db),
             coverArtCache: cache
         )
-
-        var t1 = TrackTags(title: "T1", artist: "Art", album: "Alb", year: 2020, trackNumber: 1, trackTotal: 2, discNumber: 1, discTotal: 1, lyrics: "[00:01.00]Hello", musicbrainzReleaseID: "rel-1", musicbrainzReleaseGroupID: "rg-1", duration: 100)
-        t1.extendedTags = ["ARTIST": ["Art"]]
-        var t2 = TrackTags(title: "T2", artist: "Art", album: "Alb", year: 2020, trackNumber: 2, trackTotal: 2, discNumber: 1, discTotal: 1, lyrics: "Plain lyrics", musicbrainzReleaseID: "rel-1", musicbrainzReleaseGroupID: "rg-1", duration: 120)
-        t2.extendedTags = ["ARTIST": ["Art"]]
+        let t1 = Self.makeBatchTags(title: "T1", trackNumber: 1, lyrics: "[00:01.00]Hello", duration: 100)
+        let t2 = Self.makeBatchTags(title: "T2", trackNumber: 2, lyrics: "Plain lyrics", duration: 120)
 
         let ids = try await importer.importBatch([
             .init(url: URL(fileURLWithPath: "/m/1.flac"), bookmark: nil, tags: t1, fileMtime: 10, fileSize: 1000, existing: .known(nil)),

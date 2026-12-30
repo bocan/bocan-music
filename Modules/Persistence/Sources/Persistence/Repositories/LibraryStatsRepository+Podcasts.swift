@@ -94,13 +94,14 @@ public extension LibraryStatsRepository {
                   AND COALESCE(state.completed_at, state.last_played_at, 0) < ?
                   AND COALESCE(state.completed_at, state.last_played_at, 0) > 0
                 """,
-                bind: { stmt in sqlite3_bind_double(stmt, 1, cutoff) }
-            ) { stmt in
-                result.append(ReapableEpisode(
-                    podcastID: sqlite3_column_int64(stmt, 0),
-                    guid: Self.columnString(stmt, 1)
-                ))
-            }
+                bind: { stmt in sqlite3_bind_double(stmt, 1, cutoff) },
+                onRow: { stmt in
+                    result.append(ReapableEpisode(
+                        podcastID: sqlite3_column_int64(stmt, 0),
+                        guid: Self.columnString(stmt, 1)
+                    ))
+                }
+            )
             return result
         }
     }
@@ -130,20 +131,33 @@ private extension LibraryStatsRepository {
         let guid: String
     }
 
-    // swiftlint:disable function_body_length
+    private struct PodcastStateTotals {
+        var recentListeningSeconds = 0.0
+        var downloadedCount = 0
+        var downloadedBytes: Int64 = 0
+        var unplayedByShow: [Int64: (count: Int, bytes: Int64)] = [:]
+        var reapableCount = 0
+        var reapableBytes: Int64 = 0
+        var backlogSeconds = 0.0
+    }
+
+    private struct PodcastCutoffs {
+        let dead: Double
+        let reap: Double
+        let rate: Double
+    }
+
     static func computePodcastReport(
         _ db: GRDB.Database,
         deadCutoff: Double,
         reapCutoff: Double,
         rateCutoff: Double
     ) throws -> LibraryPodcastReport {
-        // 1. Subscribed podcasts.
         var titlesByID: [Int64: String] = [:]
         try Self.forEachRow(db, sql: "SELECT id, title FROM podcasts") { stmt in
             titlesByID[sqlite3_column_int64(stmt, 0)] = Self.columnString(stmt, 1)
         }
-        let showCount = titlesByID.count
-        guard showCount > 0 else {
+        guard !titlesByID.isEmpty else {
             return LibraryPodcastReport(
                 subscribedShowCount: 0,
                 backlogSeconds: 0,
@@ -160,16 +174,50 @@ private extension LibraryStatsRepository {
                 reapableBytes: 0
             )
         }
+        let cutoffs = PodcastCutoffs(dead: deadCutoff, reap: reapCutoff, rate: rateCutoff)
+        return try Self.buildPodcastReport(db, titlesByID: titlesByID, cutoffs: cutoffs)
+    }
 
-        // 2. Single scan of podcast_episodes: dead feeds + duration lookup.
+    private static func buildPodcastReport(
+        _ db: GRDB.Database,
+        titlesByID: [Int64: String],
+        cutoffs: PodcastCutoffs
+    ) throws -> LibraryPodcastReport {
         var latestPubByShow: [Int64: Double] = [:]
         var episodeDuration: [EpisodeKey: Double] = [:]
         episodeDuration.reserveCapacity(2048)
+        try Self.scanPodcastEpisodes(db, titlesByID: titlesByID, latestPubByShow: &latestPubByShow, episodeDuration: &episodeDuration)
+        var totals = PodcastStateTotals()
+        try Self.scanPodcastEpisodeState(db, titlesByID: titlesByID, episodeDuration: &episodeDuration, cutoffs: cutoffs, totals: &totals)
+        for remainingDur in episodeDuration.values {
+            totals.backlogSeconds += remainingDur
+        }
+        let deadFeeds = Self.topDeadFeeds(latestPubByShow: latestPubByShow, titlesByID: titlesByID, cutoff: cutoffs.dead)
+        let unplayed = Self.sortedUnplayedDownloads(unplayedByShow: totals.unplayedByShow, titlesByID: titlesByID)
+        return LibraryPodcastReport(
+            subscribedShowCount: titlesByID.count,
+            backlogSeconds: totals.backlogSeconds,
+            weeklyListeningSeconds: totals.recentListeningSeconds / Double(Self.podcastRateWindowWeeks),
+            deadFeedCount: deadFeeds.total,
+            deadFeeds: deadFeeds.top,
+            downloadedEpisodeCount: totals.downloadedCount,
+            downloadedBytes: totals.downloadedBytes,
+            unplayedDownloadShowCount: unplayed.count,
+            unplayedDownloadEpisodeCount: unplayed.reduce(0) { $0 + $1.episodeCount },
+            unplayedDownloadBytes: unplayed.reduce(0) { $0 + $1.bytes },
+            unplayedDownloads: Array(unplayed.prefix(LibraryHygieneReport.maxExamples)),
+            reapableEpisodeCount: totals.reapableCount,
+            reapableBytes: totals.reapableBytes
+        )
+    }
 
-        try Self.forEachRow(
-            db,
-            sql: "SELECT podcast_id, guid, duration, published_at FROM podcast_episodes"
-        ) { stmt in
+    private static func scanPodcastEpisodes(
+        _ db: GRDB.Database,
+        titlesByID: [Int64: String],
+        latestPubByShow: inout [Int64: Double],
+        episodeDuration: inout [EpisodeKey: Double]
+    ) throws {
+        try forEachRow(db, sql: "SELECT podcast_id, guid, duration, published_at FROM podcast_episodes") { stmt in
             let pid = sqlite3_column_int64(stmt, 0)
             guard titlesByID[pid] != nil else { return }
             let guid = Self.columnString(stmt, 1)
@@ -178,23 +226,24 @@ private extension LibraryStatsRepository {
             if sqlite3_column_type(stmt, 3) != SQLITE_NULL {
                 let pub = sqlite3_column_double(stmt, 3)
                 if let cur = latestPubByShow[pid] {
-                    if pub > cur { latestPubByShow[pid] = pub }
+                    if pub > cur {
+                        latestPubByShow[pid] = pub
+                    }
                 } else {
                     latestPubByShow[pid] = pub
                 }
             }
         }
+    }
 
-        // 3. Single scan of podcast_episode_state.
-        var recentListeningSeconds = 0.0
-        var downloadedCount = 0
-        var downloadedBytes: Int64 = 0
-        var unplayedByShow: [Int64: (count: Int, bytes: Int64)] = [:]
-        var reapableCount = 0
-        var reapableBytes: Int64 = 0
-        var backlogSeconds = 0.0
-
-        try Self.forEachRow(
+    private static func scanPodcastEpisodeState(
+        _ db: GRDB.Database,
+        titlesByID: [Int64: String],
+        episodeDuration: inout [EpisodeKey: Double],
+        cutoffs: PodcastCutoffs,
+        totals: inout PodcastStateTotals
+    ) throws {
+        try forEachRow(
             db,
             sql: """
             SELECT podcast_id, guid, play_state, play_position, completed_at,
@@ -204,99 +253,75 @@ private extension LibraryStatsRepository {
         ) { stmt in
             let pid = sqlite3_column_int64(stmt, 0)
             guard titlesByID[pid] != nil else { return }
-            let guid = Self.columnString(stmt, 1)
-            let playState = Self.columnString(stmt, 2)
-            let playPos = sqlite3_column_type(stmt, 3) != SQLITE_NULL ? sqlite3_column_double(stmt, 3) : 0.0
-            let completedAt = Self.columnOptionalDouble(stmt, 4)
-            let lastPlayedAt = Self.columnOptionalDouble(stmt, 5)
-            let downloadState = Self.columnString(stmt, 6)
-            let hasDownloadPath = sqlite3_column_type(stmt, 7) != SQLITE_NULL
-            let dlBytes = sqlite3_column_type(stmt, 8) != SQLITE_NULL ? sqlite3_column_int64(stmt, 8) : 0
-
-            let isPlayed = playState == "played"
-            let isInProgress = playState == "inProgress"
-            let isUnplayed = playState == "unplayed"
-            let isDownloaded = downloadState == "downloaded"
-
-            if isPlayed, isDownloaded, hasDownloadPath {
-                let touch = completedAt ?? lastPlayedAt ?? 0
-                if touch > 0, touch < reapCutoff {
-                    reapableCount &+= 1
-                    reapableBytes &+= dlBytes
-                }
-            }
-
-            let key = EpisodeKey(podcastID: pid, guid: guid)
-            if let dur = episodeDuration.removeValue(forKey: key) {
-                if isInProgress {
-                    backlogSeconds += max(0, dur - playPos)
-                } else if !isPlayed {
-                    backlogSeconds += dur
-                }
-
-                if isPlayed || isInProgress, let touch = completedAt ?? lastPlayedAt, touch >= rateCutoff {
-                    recentListeningSeconds += isPlayed ? dur : playPos
-                }
-
-                if isDownloaded {
-                    downloadedCount &+= 1
-                    downloadedBytes &+= dlBytes
-                    if isUnplayed {
-                        var cur = unplayedByShow[pid] ?? (0, 0)
-                        cur.count &+= 1
-                        cur.bytes &+= dlBytes
-                        unplayedByShow[pid] = cur
-                    }
-                }
-            }
+            Self.ingestEpisodeStateRow(stmt, pid: pid, episodeDuration: &episodeDuration, cutoffs: cutoffs, totals: &totals)
         }
-
-        // Episodes with no state row are unplayed by definition.
-        for remainingDur in episodeDuration.values {
-            backlogSeconds += remainingDur
-        }
-
-        // 4. Dead feeds.
-        var deadFeeds: [LibraryPodcastReport.DeadFeed] = []
-        for (pid, latest) in latestPubByShow where latest < deadCutoff {
-            deadFeeds.append(.init(id: pid, title: titlesByID[pid] ?? "", lastPublishedAt: latest))
-        }
-        deadFeeds.sort {
-            if $0.lastPublishedAt != $1.lastPublishedAt { return $0.lastPublishedAt < $1.lastPublishedAt }
-            return $0.id < $1.id
-        }
-        let deadTotal = deadFeeds.count
-        if deadFeeds.count > LibraryHygieneReport.maxExamples {
-            deadFeeds.removeSubrange(LibraryHygieneReport.maxExamples...)
-        }
-
-        // 5. Unplayed downloads.
-        var unplayed: [LibraryPodcastReport.UnplayedDownloads] = unplayedByShow.map { pid, agg in
-            .init(id: pid, title: titlesByID[pid] ?? "", episodeCount: agg.count, bytes: agg.bytes)
-        }
-        unplayed.sort {
-            if $0.bytes != $1.bytes { return $0.bytes > $1.bytes }
-            return Self.binaryPrecedes($0.title, $1.title)
-        }
-        let unplayedEpisodeTotal = unplayed.reduce(0) { $0 + $1.episodeCount }
-        let unplayedBytesTotal = unplayed.reduce(0) { $0 + $1.bytes }
-
-        return LibraryPodcastReport(
-            subscribedShowCount: showCount,
-            backlogSeconds: backlogSeconds,
-            weeklyListeningSeconds: recentListeningSeconds / Double(Self.podcastRateWindowWeeks),
-            deadFeedCount: deadTotal,
-            deadFeeds: deadFeeds,
-            downloadedEpisodeCount: downloadedCount,
-            downloadedBytes: downloadedBytes,
-            unplayedDownloadShowCount: unplayed.count,
-            unplayedDownloadEpisodeCount: unplayedEpisodeTotal,
-            unplayedDownloadBytes: unplayedBytesTotal,
-            unplayedDownloads: Array(unplayed.prefix(LibraryHygieneReport.maxExamples)),
-            reapableEpisodeCount: reapableCount,
-            reapableBytes: reapableBytes
-        )
     }
 
-    // swiftlint:enable function_body_length
+    private static func ingestEpisodeStateRow(
+        _ stmt: OpaquePointer,
+        pid: Int64,
+        episodeDuration: inout [EpisodeKey: Double],
+        cutoffs: PodcastCutoffs,
+        totals: inout PodcastStateTotals
+    ) {
+        let guid = Self.columnString(stmt, 1)
+        let playState = Self.columnString(stmt, 2)
+        let playPos = sqlite3_column_type(stmt, 3) != SQLITE_NULL ? sqlite3_column_double(stmt, 3) : 0.0
+        let completedAt = Self.columnOptionalDouble(stmt, 4)
+        let lastPlayedAt = Self.columnOptionalDouble(stmt, 5)
+        let isPlayed = playState == "played"
+        let isInProgress = playState == "inProgress"
+        let isDownloaded = Self.columnString(stmt, 6) == "downloaded"
+        let hasDownloadPath = sqlite3_column_type(stmt, 7) != SQLITE_NULL
+        let dlBytes = sqlite3_column_type(stmt, 8) != SQLITE_NULL ? sqlite3_column_int64(stmt, 8) : 0
+
+        if isPlayed, isDownloaded, hasDownloadPath {
+            let touch = completedAt ?? lastPlayedAt ?? 0
+            if touch > 0, touch < cutoffs.reap {
+                totals.reapableCount &+= 1
+                totals.reapableBytes &+= dlBytes
+            }
+        }
+        guard let dur = episodeDuration.removeValue(forKey: EpisodeKey(podcastID: pid, guid: guid)) else { return }
+        totals.backlogSeconds += isInProgress ? max(0, dur - playPos) : (isPlayed ? 0 : dur)
+        if isPlayed || isInProgress, let touch = completedAt ?? lastPlayedAt, touch >= cutoffs.rate {
+            totals.recentListeningSeconds += isPlayed ? dur : playPos
+        }
+        if isDownloaded {
+            totals.downloadedCount &+= 1
+            totals.downloadedBytes &+= dlBytes
+            if playState == "unplayed" {
+                var cur = totals.unplayedByShow[pid] ?? (0, 0)
+                cur.count &+= 1
+                cur.bytes &+= dlBytes
+                totals.unplayedByShow[pid] = cur
+            }
+        }
+    }
+
+    private static func topDeadFeeds(
+        latestPubByShow: [Int64: Double],
+        titlesByID: [Int64: String],
+        cutoff: Double
+    ) -> (total: Int, top: [LibraryPodcastReport.DeadFeed]) {
+        var deadFeeds = latestPubByShow.compactMap { pid, latest -> LibraryPodcastReport.DeadFeed? in
+            latest < cutoff ? .init(id: pid, title: titlesByID[pid] ?? "", lastPublishedAt: latest) : nil
+        }
+        deadFeeds.sort {
+            $0.lastPublishedAt != $1.lastPublishedAt ? $0.lastPublishedAt < $1.lastPublishedAt : $0.id < $1.id
+        }
+        return (deadFeeds.count, Array(deadFeeds.prefix(LibraryHygieneReport.maxExamples)))
+    }
+
+    private static func sortedUnplayedDownloads(
+        unplayedByShow: [Int64: (count: Int, bytes: Int64)],
+        titlesByID: [Int64: String]
+    ) -> [LibraryPodcastReport.UnplayedDownloads] {
+        unplayedByShow.map { pid, agg in
+            .init(id: pid, title: titlesByID[pid] ?? "", episodeCount: agg.count, bytes: agg.bytes)
+        }
+        .sorted {
+            $0.bytes != $1.bytes ? $0.bytes > $1.bytes : Self.binaryPrecedes($0.title, $1.title)
+        }
+    }
 }
