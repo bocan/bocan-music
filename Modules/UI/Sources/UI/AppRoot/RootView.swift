@@ -103,38 +103,34 @@ public struct BocanRootView: View {
     /// within the Swift type-checker's limits.
     private var windowContent: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                NavigationSplitView {
-                    Sidebar(vm: self.vm)
-                } detail: {
-                    ContentPane(vm: self.vm)
-                }
-                // Routed: the library query everywhere, History's own query
-                // on History (ADR-094 slice 2).
-                .searchable(text: self.$vm.searchText, placement: .toolbar, prompt: Text(localized: "Search"))
-                .searchFocused(self.$searchFocused)
-                .toolbar {
-                    MainToolbarItems(
-                        vm: self.vm,
-                        miniPlayerOpen: self.windowMode.miniPlayerOpen,
-                        toggleMiniPlayer: { self.windowMode.toggleMiniPlayer() },
-                        lyricsPaneVisible: self.$lyricsPaneVisible,
-                        queuePaneVisible: self.$queuePaneVisible,
-                        visualizerPaneVisible: self.$visualizerPaneVisible,
-                        immersiveOpen: self.immersiveOpen,
-                        toggleImmersive: {
-                            if self.immersiveOpen {
-                                self.dismissWindow(id: ImmersiveWindowView.windowID)
-                            } else {
-                                self.openWindow(id: ImmersiveWindowView.windowID)
-                            }
-                        },
-                        reduceMotion: self.reduceMotion
-                    )
-                }
-
-                NowPlayingStrip(vm: self.vm.nowPlaying, scrobbleSettingsVM: self.scrobbleSettingsVM)
-                    .environmentObject(self.visualizerVM)
+            NavigationSplitView {
+                Sidebar(vm: self.vm, bottomClearance: Theme.nowPlayingStripHeight + 18)
+            } detail: {
+                ContentPane(vm: self.vm)
+                    .contentMargins(.bottom, Theme.nowPlayingStripHeight + 18, for: .scrollContent)
+            }
+            // Routed: the library query everywhere, History's own query
+            // on History (ADR-094 slice 2).
+            .searchable(text: self.$vm.searchText, placement: .toolbar, prompt: Text(localized: "Search"))
+            .searchFocused(self.$searchFocused)
+            .toolbar {
+                MainToolbarItems(
+                    vm: self.vm,
+                    miniPlayerOpen: self.windowMode.miniPlayerOpen,
+                    toggleMiniPlayer: { self.windowMode.toggleMiniPlayer() },
+                    lyricsPaneVisible: self.$lyricsPaneVisible,
+                    queuePaneVisible: self.$queuePaneVisible,
+                    visualizerPaneVisible: self.$visualizerPaneVisible,
+                    immersiveOpen: self.immersiveOpen,
+                    toggleImmersive: {
+                        if self.immersiveOpen {
+                            self.dismissWindow(id: ImmersiveWindowView.windowID)
+                        } else {
+                            self.openWindow(id: ImmersiveWindowView.windowID)
+                        }
+                    },
+                    reduceMotion: self.reduceMotion
+                )
             }
 
             TrailingSidePane(
@@ -146,6 +142,14 @@ public struct BocanRootView: View {
                 visualizerPaneVisible: self.$visualizerPaneVisible,
                 showQueueInSidePane: self.$showQueueInSidePane
             )
+        }
+        .animation(self.reduceMotion ? nil : .easeInOut(duration: 0.2), value: self.lyricsPaneVisible)
+        .animation(self.reduceMotion ? nil : .easeInOut(duration: 0.2), value: self.visualizerPaneVisible)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            NowPlayingStrip(vm: self.vm.nowPlaying, scrobbleSettingsVM: self.scrobbleSettingsVM)
+                .environmentObject(self.visualizerVM)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
         }
         .modifier(LyricsPlaybackDriver(lyricsVM: self.lyricsVM, nowPlaying: self.vm.nowPlaying))
         .safeAreaInset(edge: .top, spacing: 0) {

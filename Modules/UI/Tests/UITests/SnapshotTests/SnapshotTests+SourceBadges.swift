@@ -50,9 +50,7 @@ extension UISnapshotTests {
             // 1200 pt is inside the app's 1100 pt default window.
             let size = CGSize(width: 1200, height: Theme.nowPlayingStripHeight)
             let view = NowPlayingStrip(vm: vm)
-                .environmentObject(vizVM)
-                .environmentObject(libraryVM)
-                .environment(DSPViewModel(engine: AudioEngine()))
+                .nowPlayingStripSnapshotEnvironment(vizVM: vizVM, libraryVM: libraryVM)
                 .frame(width: size.width, height: size.height)
             assertSnapshot(
                 of: host(view, size: size),

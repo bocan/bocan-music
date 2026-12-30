@@ -21,9 +21,8 @@ struct LyricsOffsetControl: View {
         } label: {
             Image(systemName: "timer")
                 .symbolVariant(self.vm.userOffsetMS != 0 ? .fill : .none)
-                .foregroundStyle(self.vm.userOffsetMS != 0 ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GlassPaneIconButtonStyle(isActive: self.vm.userOffsetMS != 0))
         .help(
             self.vm.userOffsetMS == 0
                 ? L10n.string("Adjust sync offset")

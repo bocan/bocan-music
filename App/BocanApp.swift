@@ -261,6 +261,8 @@ struct BocanApp: App {
         Settings {
             SettingsWindowContent(model: self.model, showMenuBarExtra: self.$showMenuBarExtra)
         }
+        .windowToolbarStyle(.unified)
+        .windowResizability(.contentMinSize)
 
         // MARK: Visualizer fullscreen
 

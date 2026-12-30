@@ -11,9 +11,9 @@ struct MainToolbarItems: ToolbarContent {
     let vm: LibraryViewModel
     let miniPlayerOpen: Bool
     let toggleMiniPlayer: () -> Void
-    let lyricsPaneVisible: Binding<Bool>
-    let queuePaneVisible: Binding<Bool>
-    let visualizerPaneVisible: Binding<Bool>
+    @Binding var lyricsPaneVisible: Bool
+    @Binding var queuePaneVisible: Bool
+    @Binding var visualizerPaneVisible: Bool
     /// Immersive Mode (ADR-089) is its own window; the root opens or
     /// dismisses it, and `immersiveOpen` mirrors the window's state.
     let immersiveOpen: Bool
@@ -48,40 +48,43 @@ struct MainToolbarItems: ToolbarContent {
             .accessibilityIdentifier(A11y.Toolbar.miniPlayerToggle)
 
             Button(
-                self.lyricsPaneVisible.wrappedValue ? L10n.string("Hide Lyrics") : L10n.string("Show Lyrics"),
+                self.lyricsPaneVisible ? L10n.string("Hide Lyrics") : L10n.string("Show Lyrics"),
                 systemImage: "text.quote"
             ) {
                 self.toggleTrailingPane(
-                    self.lyricsPaneVisible,
-                    closing: [self.queuePaneVisible, self.visualizerPaneVisible]
+                    self.$lyricsPaneVisible,
+                    closing: [self.$queuePaneVisible, self.$visualizerPaneVisible]
                 )
             }
+            .foregroundStyle(self.lyricsPaneVisible ? Color.accentColor : Color.primary)
             .help(L10n.string("Toggle lyrics pane (⌥⌘L)"))
             .accessibilityIdentifier(A11y.Toolbar.lyricsToggle)
 
             Button(
-                self.queuePaneVisible.wrappedValue ? L10n.string("Hide Up Next") : L10n.string("Show Up Next"),
+                self.queuePaneVisible ? L10n.string("Hide Up Next") : L10n.string("Show Up Next"),
                 systemImage: "list.bullet.indent"
             ) {
                 self.toggleTrailingPane(
-                    self.queuePaneVisible,
-                    closing: [self.lyricsPaneVisible, self.visualizerPaneVisible]
+                    self.$queuePaneVisible,
+                    closing: [self.$lyricsPaneVisible, self.$visualizerPaneVisible]
                 )
             }
+            .foregroundStyle(self.queuePaneVisible ? Color.accentColor : Color.primary)
             .help(L10n.string("Toggle Up Next side pane (⌥⌘U)"))
             .accessibilityIdentifier(A11y.QueuePane.toolbarToggle)
 
             Button(
-                self.visualizerPaneVisible.wrappedValue ? L10n.string("Hide Visualizer") : L10n.string("Show Visualizer"),
+                self.visualizerPaneVisible ? L10n.string("Hide Visualizer") : L10n.string("Show Visualizer"),
                 // Spectrum-bars glyph, distinct from the waveform +
                 // magnifier used by Identify Track right beside it.
                 systemImage: "chart.bar.xaxis"
             ) {
                 self.toggleTrailingPane(
-                    self.visualizerPaneVisible,
-                    closing: [self.lyricsPaneVisible, self.queuePaneVisible]
+                    self.$visualizerPaneVisible,
+                    closing: [self.$lyricsPaneVisible, self.$queuePaneVisible]
                 )
             }
+            .foregroundStyle(self.visualizerPaneVisible ? Color.accentColor : Color.primary)
             .help(L10n.string("Toggle visualizer pane (⇧⌘V)"))
             .accessibilityIdentifier(A11y.Toolbar.visualizerToggle)
 
