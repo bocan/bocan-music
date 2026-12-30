@@ -58,7 +58,20 @@ final class HistoryTableCoordinator: NSObject, NSTableViewDelegate, NSMenuDelega
         cell.textField?.stringValue = value
         // A listen of a song whose file has gone stays listed, greyed, the
         // way Up Next marks a song it cannot find. Reset on reuse.
-        cell.textField?.textColor = row.isMissing ? .tertiaryLabelColor : .labelColor
+        let role: TableAppearance.TextColumnRole = if row.isMissing {
+            .muted
+        } else if colID == "hcol.title" {
+            .primary
+        } else if colID == "hcol.playedAt" {
+            .numeric
+        } else {
+            .secondary
+        }
+        TableAppearance.styleTextCell(
+            cell.textField,
+            baseFont: NSFont.preferredFont(forTextStyle: .body),
+            role: role
+        )
         cell.toolTip = row.isMissing ? L10n.string("The file for this song is missing.") : nil
         let label = L10n.string("\(column.title): \(value)")
         // A table row has no label of its own, so one cell says the file is
@@ -106,17 +119,12 @@ final class HistoryTableCoordinator: NSObject, NSTableViewDelegate, NSMenuDelega
 
     // MARK: NSTableViewDelegate
 
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        TableAppearance.makeRowView(in: tableView, row: row)
+    }
+
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        switch UserDefaults.standard.string(forKey: "appearance.rowDensity") {
-        case "compact":
-            22
-
-        case "spacious":
-            36
-
-        default:
-            28
-        }
+        TableAppearance.rowHeight(for: UserDefaults.standard.string(forKey: "appearance.rowDensity"))
     }
 
     // MARK: Sort

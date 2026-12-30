@@ -13,14 +13,18 @@ public struct Sidebar: View {
     /// Jellyfin model's changes, so reading it through `vm` would leave the
     /// Jellyfin rows stale.
     @ObservedObject private var jellyfin: JellyfinSourceModel
+    /// Extra bottom scroll clearance so the final playlist row can scroll
+    /// completely above the floating playback bar.
+    public var bottomClearance: CGFloat
     @Environment(\.openSettings) private var openSettings
     @Environment(\.settingsRouter) private var settingsRouter
     private var sectionVisibility = SidebarSectionVisibilityStorage()
     @AppStorage(QueuePane.showInSidePaneKey) private var showQueueInSidePane = false
 
-    public init(vm: LibraryViewModel) {
+    public init(vm: LibraryViewModel, bottomClearance: CGFloat = 0) {
         self.vm = vm
         self.jellyfin = vm.jellyfin
+        self.bottomClearance = bottomClearance
     }
 
     public var body: some View {
@@ -195,6 +199,14 @@ public struct Sidebar: View {
                     onShowAllSections: { self.sectionVisibility.showAll() },
                     onOpenSidebarSettings: self.openAppearanceSettings
                 )
+            }
+
+            if self.bottomClearance > 0 {
+                Color.clear
+                    .frame(height: self.bottomClearance)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .accessibilityHidden(true)
             }
         }
         .listStyle(.sidebar)

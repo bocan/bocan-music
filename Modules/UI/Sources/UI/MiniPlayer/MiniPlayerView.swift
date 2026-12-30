@@ -14,13 +14,11 @@ public struct MiniPlayerView: View {
     @ObservedObject public var vm: MiniPlayerViewModel
     @EnvironmentObject private var windowMode: WindowModeController
     @EnvironmentObject private var visualizerVM: VisualizerViewModel
-    @Environment(\.colorScheme) private var colorScheme
     @AppStorage("appearance.colorScheme") private var colorSchemeKey = "system"
     @AppStorage("appearance.accentColor") private var accentColorKey = "system"
     /// Per-app reduce-motion toggle (Appearance Settings §3 — see issue #144).
     @AppStorage("appearance.reduceMotion") private var appReduceMotion = false
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     public init(vm: MiniPlayerViewModel) {
         self.vm = vm
@@ -93,28 +91,38 @@ public struct MiniPlayerView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.97)))
 
         case .compact:
-            MiniPlayerCompact(vm: self.vm)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                .overlay(alignment: .topTrailing) {
-                    self.chrome.padding(6)
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.97)))
+            ZStack(alignment: .topTrailing) {
+                MiniPlayerCompact(vm: self.vm)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    .padding(.top, 24)
+                self.chrome
+                    .padding(.top, 6)
+                    .padding(.trailing, 10)
+            }
+            .ignoresSafeArea(.container, edges: .top)
+            .transition(.opacity.combined(with: .scale(scale: 0.97)))
 
         case .square:
-            MiniPlayerSquare(vm: self.vm)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .topTrailing) {
-                    self.chrome.padding(6)
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.97)))
+            ZStack(alignment: .topTrailing) {
+                MiniPlayerSquare(vm: self.vm)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                self.chrome
+                    .padding(.top, 8)
+                    .padding(.trailing, 10)
+            }
+            .ignoresSafeArea(.container, edges: .top)
+            .transition(.opacity.combined(with: .scale(scale: 0.97)))
 
         case .visualizer:
-            MiniPlayerVisualizer(vm: self.vm)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .topTrailing) {
-                    self.chrome.padding(6)
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.97)))
+            ZStack(alignment: .topTrailing) {
+                MiniPlayerVisualizer(vm: self.vm)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                self.chrome
+                    .padding(.top, 8)
+                    .padding(.trailing, 10)
+            }
+            .ignoresSafeArea(.container, edges: .top)
+            .transition(.opacity.combined(with: .scale(scale: 0.97)))
         }
     }
 
@@ -140,42 +148,33 @@ public struct MiniPlayerView: View {
                 accentSize: 12
             )
 
-            Divider().frame(height: 14)
+            Rectangle()
+                .fill(Color.separatorAdaptive)
+                .frame(width: 1, height: 14)
 
-            self.layoutButton
-            self.pinButton
-            self.dismissButton
+            HStack(spacing: 2) {
+                self.layoutButton
+                self.pinButton
+                self.dismissButton
+            }
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 
-    // MARK: - Chrome overlay (compact + square)
+    // MARK: - Chrome overlay (compact + square + visualizer)
 
-    /// Inverted-colour pill containing the layout, pin, and dismiss buttons.
-    /// Uses a dark background in light mode and a light background in dark mode
-    /// so the icons (white / black via the inverted colorScheme environment)
-    /// remain fully legible over any album art colour.  Opacity increases to
-    /// 100 % when Reduce Transparency is on.
+    /// Floating Liquid Glass capsule containing the layout, pin, and dismiss
+    /// buttons, aligned with the window traffic lights at top-trailing.
     private var chrome: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             self.layoutButton
             self.pinButton
             self.dismissButton
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 8).fill(
-                self.colorScheme == .light
-                    ? AnyShapeStyle(Color.black.opacity(self.reduceTransparency ? 1 : 0.62))
-                    : AnyShapeStyle(Color.white.opacity(self.reduceTransparency ? 1 : 0.78))
-            )
-        )
-        // Invert the colour-scheme environment so Color.primary inside the
-        // buttons is white on the dark pill (light mode) and black on the
-        // light pill (dark mode), giving maximum contrast over any artwork.
-        .environment(\.colorScheme, self.colorScheme == .light ? .dark : .light)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 3)
+        .liquidGlassCapsule()
     }
 
     // MARK: - Buttons
@@ -186,12 +185,8 @@ public struct MiniPlayerView: View {
             // The window snap is driven by .onChange(of: vm.layout) on the body.
         } label: {
             Image(systemName: self.vm.layout.icon)
-                .scaledSystemFont(size: 11, weight: .medium)
-                .foregroundStyle(Color.primary)
-                .padding(6)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GlassPaneIconButtonStyle())
         .help(L10n.string(
             "Layout: \(self.vm.layout.rawValue.capitalized) — click to cycle Strip → Compact → Square → Visualizer"
         ))
@@ -204,12 +199,8 @@ public struct MiniPlayerView: View {
             self.vm.alwaysOnTop.toggle()
         } label: {
             Image(systemName: self.vm.alwaysOnTop ? "pin.fill" : "pin")
-                .scaledSystemFont(size: 11, weight: .medium)
-                .foregroundStyle(self.vm.alwaysOnTop ? Color.accentColor : Color.primary)
-                .padding(6)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GlassPaneIconButtonStyle(isActive: self.vm.alwaysOnTop))
         .help(
             self.vm.alwaysOnTop
                 ? L10n.string("Unpin — stop floating above other windows")
@@ -228,12 +219,8 @@ public struct MiniPlayerView: View {
             self.windowMode.toggleMiniPlayer()
         } label: {
             Image(systemName: "xmark")
-                .scaledSystemFont(size: 11, weight: .medium)
-                .foregroundStyle(Color.primary)
-                .padding(6)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GlassPaneIconButtonStyle())
         .help(L10n.string("Return to main window"))
         .accessibilityLabel(L10n.string("Return to main window"))
         .accessibilityIdentifier(A11y.MiniPlayer.dismissButton)

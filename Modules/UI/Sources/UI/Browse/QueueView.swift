@@ -101,7 +101,11 @@ private struct QueueContentView: View {
                             position: entry.index,
                             showsGenre: self.showsGenre
                         )
-                        .listRowBackground(entry.isCurrent ? Color.accentColor.opacity(0.15) : Color.clear)
+                        .listRowBackground(
+                            RoundedRectangle(cornerRadius: Theme.cornerRadiusMedium, style: .continuous)
+                                .fill(entry.isCurrent ? Color.accentColor.opacity(0.16) : Color.clear)
+                                .padding(.horizontal, 4)
+                        )
                         .contextMenu {
                             Button(L10n.string("Play From Here")) {
                                 Task {
@@ -180,6 +184,7 @@ private struct QueueContentView: View {
                     }
                 }
                 .listStyle(.inset)
+                .scrollContentBackground(.hidden)
             }
         }
         .modifier(OptionalNavigationTitle(title: L10n.string("Up Next"), isEnabled: self.setsNavigationTitle))

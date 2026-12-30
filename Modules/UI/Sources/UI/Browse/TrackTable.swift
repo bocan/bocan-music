@@ -119,8 +119,6 @@ public struct TrackTable: NSViewRepresentable {
         tableView.setAccessibilityIdentifier(A11y.TracksTable.table)
         tableView.setAccessibilityLabel(L10n.string("Track List"))
         tableView.setAccessibilityRoleDescription(L10n.string("Music track list"))
-        tableView.usesAlternatingRowBackgroundColors = true
-        tableView.style = .inset
         tableView.allowsMultipleSelection = true
         tableView.allowsColumnReordering = true
         tableView.allowsColumnResizing = true
@@ -139,6 +137,7 @@ public struct TrackTable: NSViewRepresentable {
             ? "bocan.tracksTable.sortable.v4"
             : "bocan.tracksTable.plain.v4"
         Self.addColumns(to: tableView, sortable: self.sortable, autosaveName: autosaveName)
+        TableAppearance.applyHeaderCells(to: tableView)
         // Arm autosave only after the columns exist: setting `autosaveName` is
         // the trigger that restores saved order/width, and it restores onto
         // whatever columns are present at that moment. Armed before
@@ -171,12 +170,13 @@ public struct TrackTable: NSViewRepresentable {
     }
 
     private func makeScrollView(wrapping tableView: NSTableView) -> NSScrollView {
-        let scrollView = NSScrollView()
+        let scrollView = GlassTableScrollView()
         scrollView.documentView = tableView
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
+        TableAppearance.configure(scrollView: scrollView, tableView: tableView)
         return scrollView
     }
 
@@ -255,6 +255,20 @@ public struct TrackTable: NSViewRepresentable {
         // 4 — Sort indicator changed externally (e.g. "Clear Sort" button).
         coordinator.syncSortIfNeeded(sortOrder: self.sortOrder)
 
+        self.applyTableChrome(
+            tableView: tableView,
+            coordinator: coordinator,
+            dataSource: dataSource,
+            nowPlayingID: nowPlayingID
+        )
+    }
+
+    private func applyTableChrome(
+        tableView: NSTableView,
+        coordinator: TrackTableCoordinator,
+        dataSource: TrackDiffableDataSource,
+        nowPlayingID: Int64?
+    ) {
         // 5 — Row density changed in Appearance settings.
         // The coordinator's heightOfRow delegate method reads UserDefaults directly;
         // noteHeightOfRows triggers NSTableView to re-query it for every row.
@@ -272,6 +286,11 @@ public struct TrackTable: NSViewRepresentable {
 
         // 7 — Scroll to the now-playing track when requested.
         self.applyScrollIfNeeded(coordinator: coordinator, tableView: tableView)
+
+        TableAppearance.refreshNowPlayingRows(in: tableView) { row in
+            guard let id = dataSource.itemIdentifier(forRow: row) else { return false }
+            return nowPlayingID == id
+        }
     }
 
     /// A different set of track IDs: rebuild the rows dictionary and apply a
@@ -365,15 +384,6 @@ public struct TrackTable: NSViewRepresentable {
     // MARK: - Row density
 
     private var desiredRowHeight: CGFloat {
-        switch self.rowDensity {
-        case "compact":
-            22
-
-        case "spacious":
-            36
-
-        default:
-            28
-        }
+        TableAppearance.rowHeight(for: self.rowDensity)
     }
 }

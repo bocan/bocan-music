@@ -55,10 +55,7 @@ public struct NowPlayingStrip: View {
         .animation(.easeInOut(duration: 0.25), value: self.vm.nowPlayingTrackID)
         .frame(height: Theme.nowPlayingStripHeight)
         .padding(.horizontal, 16)
-        .adaptiveMaterial()
-        .overlay(alignment: .top) {
-            Divider()
-        }
+        .liquidGlassCard(cornerRadius: 18)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(A11y.NowPlaying.strip)
         .sheet(isPresented: self.$showRecentScrobbles) {

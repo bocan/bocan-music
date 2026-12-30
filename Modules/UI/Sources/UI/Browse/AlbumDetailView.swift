@@ -28,8 +28,6 @@ public struct AlbumDetailView: View {
             // Header
             self.header
 
-            Divider()
-
             // Track list
             TracksView(vm: self.library.tracks, library: self.library)
         }
@@ -83,7 +81,14 @@ public struct AlbumDetailView: View {
                             .foregroundStyle(Color.textSecondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Color.bgTertiary, in: Capsule())
+                            .background {
+                                Capsule(style: .continuous)
+                                    .fill(Color.primary.opacity(0.07))
+                            }
+                            .overlay {
+                                Capsule(style: .continuous)
+                                    .strokeBorder(Color.separatorAdaptive, lineWidth: 0.5)
+                            }
                             .accessibilityLabel(L10n.string("Release kind: \(ReleaseKindLabel.string(for: kind))"))
                     }
                     if let total = album?.totalTracks {
@@ -128,7 +133,7 @@ public struct AlbumDetailView: View {
             Spacer()
         }
         .padding(20)
-        .background(Color.bgSecondary)
+        .liquidGlassHeaderBackground()
     }
 
     private var artworkView: some View {

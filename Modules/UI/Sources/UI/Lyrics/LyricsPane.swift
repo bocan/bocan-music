@@ -28,9 +28,7 @@ public struct LyricsPane: View {
     @AppStorage("lyrics.paneVisible") private var paneVisible = false
     @State private var searchText = ""
     @State private var showSearch = false
-    @State private var resizeDragStart: Double?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     // MARK: - Init
 
@@ -50,10 +48,10 @@ public struct LyricsPane: View {
         if self.paneVisible {
             VStack(spacing: 0) {
                 self.header
-                Divider()
+                GlassPaneHairline()
                 if self.showSearch {
                     self.searchBar
-                    Divider()
+                    GlassPaneHairline()
                 }
                 // Line highlight is driven by LyricsPlaybackDriver at the root,
                 // which forwards the engine position to the view model whether
@@ -62,40 +60,14 @@ public struct LyricsPane: View {
                 LyricsView(vm: self.vm, onSeek: self.onSeek, searchText: self.searchText)
             }
             .frame(width: self.paneWidth)
-            .background {
-                if self.reduceTransparency {
-                    Color(nsColor: .windowBackgroundColor)
-                } else {
-                    Color.clear.background(.ultraThinMaterial)
-                }
-            }
+            .liquidGlassInspectorPanel(cornerRadius: 16)
             .overlay(alignment: .leading) {
-                HStack(spacing: 0) {
-                    Rectangle()
-                        .fill(Color.clear)
-                        .frame(width: 6)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                                .onChanged { value in
-                                    if self.resizeDragStart == nil {
-                                        self.resizeDragStart = self.paneWidth
-                                    }
-                                    let newWidth = (self.resizeDragStart ?? self.paneWidth) - value.translation.width
-                                    self.paneWidth = max(220, min(600, newWidth))
-                                }
-                                .onEnded { _ in self.resizeDragStart = nil }
-                        )
-                        .onHover { hovering in
-                            if hovering {
-                                NSCursor.resizeLeftRight.push()
-                            } else {
-                                NSCursor.pop()
-                            }
-                        }
-                    Divider()
-                }
+                GlassPaneResizeHandle(paneWidth: self.$paneWidth)
             }
+            .padding(.top, 2)
+            .padding(.leading, 8)
+            .padding(.trailing, 10)
+            .padding(.bottom, 8)
             .sheet(isPresented: self.$vm.isEditorPresented) {
                 // The one position read in this file. It runs while the sheet
                 // is up, inside the sheet's own content, so the tick reaches
@@ -114,9 +86,9 @@ public struct LyricsPane: View {
     // MARK: - Sub-views
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             // Row 1: title, source badge, close
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Text(localized: "Lyrics")
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
@@ -138,14 +110,14 @@ public struct LyricsPane: View {
                 } label: {
                     Image(systemName: "xmark")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GlassPaneIconButtonStyle())
                 .help(L10n.string("Close lyrics pane (⌥⌘L)"))
                 .accessibilityLabel(L10n.string("Close lyrics pane"))
                 .accessibilityIdentifier(A11y.Lyrics.closeButton)
             }
 
-            // Row 2: font-size picker + action buttons
-            HStack(spacing: 6) {
+            // Row 2: segmented font-size picker + action buttons
+            HStack(spacing: 4) {
                 self.fontSizePicker
 
                 Spacer()
@@ -172,7 +144,7 @@ public struct LyricsPane: View {
                 } label: {
                     Image(systemName: "magnifyingglass")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GlassPaneIconButtonStyle(isActive: self.showSearch))
                 .help(L10n.string("Find in lyrics"))
                 .accessibilityLabel(L10n.string("Search lyrics"))
 
@@ -181,14 +153,14 @@ public struct LyricsPane: View {
                 } label: {
                     Image(systemName: "square.and.pencil")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GlassPaneIconButtonStyle())
                 .help(L10n.string("Edit lyrics (⌘⌥⇧L)"))
                 .accessibilityLabel(L10n.string("Edit lyrics"))
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
     }
 
     private func sourceBadge(_ label: String) -> some View {
@@ -199,11 +171,18 @@ public struct LyricsPane: View {
         }
         let detail = isSynced ? L10n.string("Synced") : L10n.string("Plain")
         return Text(localized: "\(label) · \(detail)")
-            .font(.caption2)
+            .font(.caption2.weight(.medium))
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(.quaternary, in: Capsule())
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background {
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(0.07))
+            }
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(Color.separatorAdaptive, lineWidth: 0.5)
+            }
             .help(L10n.string("Lyrics source: \(label) (\(detail))"))
             .accessibilityLabel(L10n.string("Lyrics source: \(label), \(detail)"))
     }
@@ -211,22 +190,27 @@ public struct LyricsPane: View {
     private var fontSizePicker: some View {
         HStack(spacing: 2) {
             ForEach(LyricsFontSize.allCases, id: \.self) { size in
+                let selected = self.vm.fontSizeKey == size
                 Button(size.label) {
                     self.vm.fontSizeKey = size
                 }
                 .buttonStyle(.plain)
-                .font(.caption)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 2)
-                .background(
-                    self.vm.fontSizeKey == size
-                        ? Color.accentColor.opacity(0.2)
-                        : Color.clear
-                )
-                .cornerRadius(4)
+                .font(.caption.weight(selected ? .semibold : .medium))
+                .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background {
+                    Capsule(style: .continuous)
+                        .fill(selected ? Color.accentColor.opacity(0.22) : Color.clear)
+                }
                 .help(L10n.string("\(size.fullName) font size"))
                 .accessibilityLabel(L10n.string("\(size.fullName) font size"))
             }
+        }
+        .padding(2)
+        .background {
+            Capsule(style: .continuous)
+                .fill(Color.primary.opacity(0.06))
         }
     }
 
@@ -249,8 +233,18 @@ public struct LyricsPane: View {
                 .accessibilityLabel(L10n.string("Clear search"))
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.vertical, 6)
+        .background {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.07))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.separatorAdaptive, lineWidth: 0.5)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     /// A compact header button that force-fetches lyrics from LRClib, replacing
@@ -260,6 +254,7 @@ public struct LyricsPane: View {
         if self.vm.isFetching {
             ProgressView()
                 .controlSize(.small)
+                .frame(width: 26, height: 26)
                 .help(L10n.string("Fetching from LRClib\u{2026}"))
         } else {
             Button {
@@ -267,7 +262,7 @@ public struct LyricsPane: View {
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(GlassPaneIconButtonStyle())
             .help(L10n.string("Replace with LRClib result"))
             .accessibilityLabel(L10n.string("Replace lyrics with LRClib result"))
             .accessibilityIdentifier(A11y.Lyrics.replaceButton)
