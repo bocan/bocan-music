@@ -265,7 +265,7 @@ public actor TranscodeCoordinator {
     /// transcoding: lossless, or lossy above the target bitrate (ADR-088).
     private func transcodeTargets(profile: SyncProfile, preset: TranscodePreset) async throws -> [Track] {
         let selected = try await self.membership.selectedTrackIDs(profile: profile)
-        return try await self.tracks.fetchAllIncludingDisabledForList()
+        return try await self.tracks.fetchAllIncludingDisabled()
             .filter { !$0.disabled }
             .filter { $0.contentHash != nil }
             .filter { track in track.id.map { selected?.contains($0) ?? true } ?? false }

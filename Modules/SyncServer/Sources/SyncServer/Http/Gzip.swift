@@ -31,25 +31,41 @@ enum Gzip {
         output.reserveCapacity(min(max(data.count / 4, 256), 4 * 1024 * 1024) + 18)
         output.append(contentsOf: header)
 
-        var stream = compression_stream(
-            dst_ptr: UnsafeMutablePointer<UInt8>(bitPattern: 1)!,
-            dst_size: 0,
-            src_ptr: UnsafePointer<UInt8>(bitPattern: 1)!,
-            src_size: 0,
-            state: nil
-        )
-        guard compression_stream_init(&stream, COMPRESSION_STREAM_ENCODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
-            return nil
-        }
-        defer { compression_stream_destroy(&stream) }
+        guard Self.deflate(data, into: &output) else { return nil }
 
-        let chunkSize = 65_536
-        let ok: Bool = withUnsafeTemporaryAllocation(of: UInt8.self, capacity: chunkSize) { chunkBuf in
+        // Trailer: CRC-32 of uncompressed data, then ISIZE (size mod 2^32), little-endian.
+        var trailer = [UInt8](repeating: 0, count: 8)
+        let crc = Self.crc32(data)
+        let isize = UInt32(truncatingIfNeeded: data.count)
+        trailer.withUnsafeMutableBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            Self.writeLittleEndian(crc, to: base)
+            Self.writeLittleEndian(isize, to: base + 4)
+        }
+        output.append(contentsOf: trailer)
+        return output
+    }
+
+    private static func deflate(_ data: Data, into output: inout Data) -> Bool {
+        let chunkSize = 65536
+        return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: chunkSize) { chunkBuf in
             guard let chunkBase = chunkBuf.baseAddress else { return false }
             return data.withUnsafeBytes { sourceBuffer -> Bool in
                 guard let sourceBase = sourceBuffer.bindMemory(to: UInt8.self).baseAddress else {
                     return false
                 }
+                var stream = compression_stream(
+                    dst_ptr: chunkBase,
+                    dst_size: chunkSize,
+                    src_ptr: sourceBase,
+                    src_size: data.count,
+                    state: nil
+                )
+                guard compression_stream_init(&stream, COMPRESSION_STREAM_ENCODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+                    return false
+                }
+                defer { compression_stream_destroy(&stream) }
+
                 stream.src_ptr = sourceBase
                 stream.src_size = data.count
 
@@ -64,27 +80,16 @@ enum Gzip {
                     switch status {
                     case COMPRESSION_STATUS_OK:
                         continue
+
                     case COMPRESSION_STATUS_END:
                         return true
+
                     default:
                         return false
                     }
                 }
             }
         }
-        guard ok else { return nil }
-
-        // Trailer: CRC-32 of uncompressed data, then ISIZE (size mod 2^32), little-endian.
-        var trailer = [UInt8](repeating: 0, count: 8)
-        let crc = Self.crc32(data)
-        let isize = UInt32(truncatingIfNeeded: data.count)
-        trailer.withUnsafeMutableBufferPointer { buf in
-            guard let base = buf.baseAddress else { return }
-            Self.writeLittleEndian(crc, to: base)
-            Self.writeLittleEndian(isize, to: base + 4)
-        }
-        output.append(contentsOf: trailer)
-        return output
     }
 
     // MARK: - CRC-32 (IEEE 802.3 via system libz)

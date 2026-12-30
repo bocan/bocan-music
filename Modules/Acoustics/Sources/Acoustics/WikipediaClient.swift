@@ -10,7 +10,9 @@ import Observability
 public actor WikipediaClient {
     /// Uses Wikidata's `wbgetentities` API filtered to `enwiki` sitelinks (~300 B
     /// instead of 2–10 MB for full `Special:EntityData/<QID>.json`).
-    private static let wikidataAPI = "https://www.wikidata.org/w/api.php?action=wbgetentities&props=sitelinks&sitefilter=enwiki&format=json&ids="
+    private static let wikidataAPI =
+        "https://www.wikidata.org/w/api.php?action=wbgetentities"
+            + "&props=sitelinks&sitefilter=enwiki&format=json&ids="
     private static let summaryBase = "https://en.wikipedia.org/api/rest_v1/page/summary/"
 
     /// Wikimedia asks for a descriptive User-Agent and modest rates.
