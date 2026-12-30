@@ -43,6 +43,21 @@ struct TableAppearanceTests {
         #expect(backdrop?.blendingMode == .withinWindow)
     }
 
+    @Test("TableAppearance.configure keeps the header context menu when replacing the header view")
+    func configurePreservesHeaderMenu() {
+        let scrollView = NSScrollView()
+        let tableView = NSTableView()
+        scrollView.documentView = tableView
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem(title: "Title", action: nil, keyEquivalent: ""))
+        tableView.headerView?.menu = menu
+
+        TableAppearance.configure(scrollView: scrollView, tableView: tableView)
+
+        #expect(tableView.headerView is GlassTableHeaderView)
+        #expect(tableView.headerView?.menu === menu)
+    }
+
     @Test("TableAppearance.rowHeight returns expected heights for each density")
     func rowHeightByDensity() {
         #expect(TableAppearance.rowHeight(for: "compact") == 24)

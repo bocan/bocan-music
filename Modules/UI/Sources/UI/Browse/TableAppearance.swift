@@ -41,9 +41,14 @@ enum TableAppearance {
         tableView.usesAlternatingRowBackgroundColors = false
         tableView.gridStyleMask = []
         tableView.intercellSpacing = NSSize(width: 8, height: 2)
-        tableView.headerView = GlassTableHeaderView(
-            frame: tableView.headerView?.frame ?? NSRect(x: 0, y: 0, width: 0, height: 26)
+        let existingHeader = tableView.headerView
+        let header = GlassTableHeaderView(
+            frame: existingHeader?.frame ?? NSRect(x: 0, y: 0, width: 0, height: 26)
         )
+        // Every table builds its column Show/Hide menu on the old header before
+        // calling configure; the replacement header must keep it.
+        header.menu = existingHeader?.menu
+        tableView.headerView = header
     }
 
     /// Replaces each column's header cell with a borderless translucent cell
