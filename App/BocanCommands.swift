@@ -16,6 +16,10 @@ struct BocanCommands: Commands {
     let updateController: UpdateController
     /// Mirrors `LyricsViewModel.paneVisible` (`@AppStorage("lyrics.paneVisible")`).
     @AppStorage("lyrics.paneVisible") private var lyricsPaneVisible = false
+    /// Mirrors `QueuePane` visible state for the Playback menu's Show/Hide Up Next label.
+    @AppStorage(QueuePane.visibleKey) private var queuePaneVisible = false
+    /// Mirrors the Settings preference: when on, `Show Up Next` toggles the side pane.
+    @AppStorage(QueuePane.showInSidePaneKey) private var showQueueInSidePane = false
     /// Mirrors `LyricsViewModel.lrclibEnabled` (`@AppStorage("lyrics.lrclibEnabled")`).
     /// Not `private`: the Track menu lives in an extension file.
     @AppStorage("lyrics.lrclibEnabled") var lyricsLrclibEnabled = false
@@ -66,6 +70,29 @@ struct BocanCommands: Commands {
             withAnimation(.easeInOut(duration: 0.2)) {
                 flag.wrappedValue.toggle()
             }
+        }
+    }
+
+    /// Toggles the Up Next side pane with the same animation as the other pane
+    /// toggles, closing Lyrics and the Visualizer first so the trailing slot
+    /// keeps one pane, unless Reduce Motion is active.
+    private func toggleQueuePane() {
+        let apply = {
+            let opening = !self.queuePaneVisible
+            if opening {
+                if self.lyricsPaneVisible {
+                    self.lyricsPaneVisible = false
+                }
+                if self.visualizerPaneVisible {
+                    self.visualizerPaneVisible = false
+                }
+            }
+            self.queuePaneVisible = opening
+        }
+        if self.reduceMotion {
+            apply()
+        } else {
+            withAnimation(.easeInOut(duration: 0.2), apply)
         }
     }
 
@@ -282,15 +309,9 @@ struct BocanCommands: Commands {
             .keyboardShortcut(KeyBindings.clearQueue)
             .disabled(!self.vm.nowPlaying.hasCurrentItem)
 
-            Button("Show Up Next") {
-                if UserDefaults.standard.bool(forKey: QueuePane.showInSidePaneKey) {
-                    let defaults = UserDefaults.standard
-                    let next = !defaults.bool(forKey: QueuePane.visibleKey)
-                    if next {
-                        self.lyricsPaneVisible = false
-                        self.visualizerPaneVisible = false
-                    }
-                    defaults.set(next, forKey: QueuePane.visibleKey)
+            Button(self.showQueueInSidePane && self.queuePaneVisible ? "Hide Up Next" : "Show Up Next") {
+                if self.showQueueInSidePane {
+                    self.toggleQueuePane()
                 } else {
                     Task { await self.vm.selectDestination(.upNext) }
                 }

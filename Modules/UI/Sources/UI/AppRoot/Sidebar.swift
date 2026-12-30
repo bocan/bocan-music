@@ -34,7 +34,7 @@ public struct Sidebar: View {
                 }
             }
         )) {
-            if self.sectionVisibility.allHidden {
+            if self.sectionVisibility.allHidden(queueInSidePane: self.showQueueInSidePane) {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(localized: "All sidebar sections are hidden.")
@@ -42,6 +42,7 @@ public struct Sidebar: View {
                             .foregroundStyle(Color.textTertiary)
                         Button(L10n.string("Show All Sections")) {
                             self.sectionVisibility.showAll()
+                            self.showQueueInSidePane = false
                         }
                         .buttonStyle(.link)
                         .help(L10n.string("Restore every hidden section to the sidebar."))

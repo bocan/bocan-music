@@ -41,30 +41,32 @@ public struct QueuePane: View {
     // MARK: - Body
 
     public var body: some View {
-        VStack(spacing: 0) {
-            self.header
-            Divider()
-            QueueView(vm: self.vm, showsGenre: false, setsNavigationTitle: false)
-                .scrollContentBackground(.hidden)
-        }
-        .frame(width: self.paneWidth)
-        .background {
-            if self.reduceTransparency {
-                Color(nsColor: .windowBackgroundColor)
-            } else {
-                Color.clear.background(.ultraThinMaterial)
+        if self.isPresented {
+            VStack(spacing: 0) {
+                self.header
+                Divider()
+                QueueView(vm: self.vm, showsGenre: false, setsNavigationTitle: false)
+                    .scrollContentBackground(.hidden)
             }
-        }
-        .overlay(alignment: .leading) {
-            self.resizeHandle
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(A11y.QueuePane.pane)
-        .accessibilityLabel(L10n.string("Up Next pane"))
-        .transition(self.reduceMotion ? .opacity : .move(edge: .trailing))
-        .task {
-            await self.refreshSummary()
-            await self.observeQueueChanges()
+            .frame(width: self.paneWidth)
+            .background {
+                if self.reduceTransparency {
+                    Color(nsColor: .windowBackgroundColor)
+                } else {
+                    Color.clear.background(.ultraThinMaterial)
+                }
+            }
+            .overlay(alignment: .leading) {
+                self.resizeHandle
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(A11y.QueuePane.pane)
+            .accessibilityLabel(L10n.string("Up Next pane"))
+            .transition(self.reduceMotion ? .opacity : .move(edge: .trailing))
+            .task {
+                await self.refreshSummary()
+                await self.observeQueueChanges()
+            }
         }
     }
 

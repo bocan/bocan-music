@@ -68,7 +68,7 @@ struct MainToolbarItems: ToolbarContent {
                     closing: [self.lyricsPaneVisible, self.visualizerPaneVisible]
                 )
             }
-            .help(L10n.string("Toggle Up Next side pane"))
+            .help(L10n.string("Toggle Up Next side pane (⌥⌘U)"))
             .accessibilityIdentifier(A11y.QueuePane.toolbarToggle)
 
             Button(

@@ -94,7 +94,7 @@ struct QueuePaneConventionTests {
         let requiredKeys = [
             "Hide Up Next",
             "Show Up Next",
-            "Toggle Up Next side pane",
+            "Toggle Up Next side pane (⌥⌘U)",
             "Up Next pane",
             "Close Up Next pane",
             "Clear queue",

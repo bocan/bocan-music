@@ -26651,18 +26651,18 @@
         }
       }
     },
-    "Toggle Up Next side pane" : {
+    "Toggle Up Next side pane (⌥⌘U)" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Toggle Up Next side pane"
+            "value" : "Toggle Up Next side pane (⌥⌘U)"
           }
         },
         "en-XA" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ţóĝĝĺé Úƥ Ñéxţ šíđé ƥáñé one two"
+            "value" : "Ţóĝĝĺé Úƥ Ñéxţ šíđé ƥáñé (⌥⌘Ú) one two three"
           }
         }
       }
