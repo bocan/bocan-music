@@ -136,9 +136,9 @@ public struct EpisodeRepository: Sendable {
                 let rows = try PodcastEpisode.fetchAll(
                     db,
                     sql: """
-                        SELECT * FROM podcast_episodes
-                        WHERE podcast_id = ? AND guid IN (\(marks))
-                        """,
+                    SELECT * FROM podcast_episodes
+                    WHERE podcast_id = ? AND guid IN (\(marks))
+                    """,
                     arguments: StatementArguments(args)
                 )
                 result.append(contentsOf: rows)

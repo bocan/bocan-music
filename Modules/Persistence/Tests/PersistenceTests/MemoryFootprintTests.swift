@@ -12,31 +12,15 @@ struct MemoryFootprintTests {
         return Int(stats.size_in_use)
     }
 
-    @Test("Track inline stride is tightly packed <= 200 bytes (down from ~768 bytes)")
-    func trackStructStride() {
-        let size = MemoryLayout<Track>.size
-        let stride = MemoryLayout<Track>.stride
-        let align = MemoryLayout<Track>.alignment
-        #expect(stride <= 200, "Track stride \(stride) B (size=\(size), align=\(align)) regressed above 200 B")
-    }
-
-    @Test("Track ColdStorage round-trips every field through Equatable, Codable, and SQLite")
-    func trackCompactRoundTrip() async throws {
-        let db = try await Database(location: .inMemory)
-        let repo = TrackRepository(database: db)
-        let artHash = String(repeating: "e", count: 64)
-        try await CoverArtRepository(database: db).save(
-            CoverArt(hash: artHash, path: "/tmp/e.jpg", width: 500, height: 500, format: "jpeg", byteSize: 1024, source: "embedded")
-        )
-
-        var full = Track(
+    private static func makeFullTrack(artHash: String) -> Track {
+        var track = Track(
             fileURL: "file:///music/test.flac",
             fileBookmark: Data(repeating: 0xAB, count: 1024),
             fileSize: 42_000_000,
             fileMtime: 1_700_000_000,
             fileFormat: "flac",
             duration: 245.5,
-            sampleRate: 96_000,
+            sampleRate: 96000,
             bitDepth: 24,
             bitrate: 2800,
             channelCount: 2,
@@ -53,22 +37,6 @@ struct MemoryFootprintTests {
             bpm: 120.5,
             key: "Am",
             isrc: "GBAYE9701377",
-            musicbrainzTrackID: "mb-track",
-            musicbrainzRecordingID: "mb-rec",
-            acoustidFingerprint: String(repeating: "A", count: 2048),
-            acoustidID: "aid-1",
-            musicbrainzArtistID: "mb-art",
-            musicbrainzAlbumArtistID: "mb-aa",
-            musicbrainzReleaseID: "mb-rel",
-            musicbrainzReleaseGroupID: "mb-rg",
-            replaygainTrackGain: -6.5,
-            replaygainTrackPeak: 0.98,
-            replaygainAlbumGain: -6.1,
-            replaygainAlbumPeak: 0.99,
-            provenanceSuspected: false,
-            provenanceConfidence: 0.12,
-            provenanceShelfHz: 20_000,
-            provenanceAnalysedAt: 1_700_000_100,
             playCount: 15,
             skipCount: 2,
             lastPlayedAt: 1_700_000_200,
@@ -88,7 +56,47 @@ struct MemoryFootprintTests {
             addedAt: 1_700_000_000,
             updatedAt: 1_700_000_000
         )
+        Self.populateExternalIDsAndAnalysis(&track)
+        return track
+    }
 
+    private static func populateExternalIDsAndAnalysis(_ track: inout Track) {
+        track.musicbrainzTrackID = "mb-track"
+        track.musicbrainzRecordingID = "mb-rec"
+        track.acoustidFingerprint = String(repeating: "A", count: 2048)
+        track.acoustidID = "aid-1"
+        track.musicbrainzArtistID = "mb-art"
+        track.musicbrainzAlbumArtistID = "mb-aa"
+        track.musicbrainzReleaseID = "mb-rel"
+        track.musicbrainzReleaseGroupID = "mb-rg"
+        track.replaygainTrackGain = -6.5
+        track.replaygainTrackPeak = 0.98
+        track.replaygainAlbumGain = -6.1
+        track.replaygainAlbumPeak = 0.99
+        track.provenanceSuspected = false
+        track.provenanceConfidence = 0.12
+        track.provenanceShelfHz = 20000
+        track.provenanceAnalysedAt = 1_700_000_100
+    }
+
+    @Test("Track inline stride is tightly packed <= 200 bytes (down from ~768 bytes)")
+    func trackStructStride() {
+        let size = MemoryLayout<Track>.size
+        let stride = MemoryLayout<Track>.stride
+        let align = MemoryLayout<Track>.alignment
+        #expect(stride <= 200, "Track stride \(stride) B (size=\(size), align=\(align)) regressed above 200 B")
+    }
+
+    @Test("Track ColdStorage round-trips every field through Equatable, Codable, and SQLite")
+    func trackCompactRoundTrip() async throws {
+        let db = try await Database(location: .inMemory)
+        let repo = TrackRepository(database: db)
+        let artHash = String(repeating: "e", count: 64)
+        try await CoverArtRepository(database: db).save(
+            CoverArt(hash: artHash, path: "/tmp/e.jpg", width: 500, height: 500, format: "jpeg", byteSize: 1024, source: "embedded")
+        )
+
+        var full = Self.makeFullTrack(artHash: artHash)
         let id = try await repo.insert(full)
         full.id = id
         let fetched = try await repo.fetch(id: id)
@@ -124,18 +132,10 @@ struct MemoryFootprintTests {
         #expect(cacheSize == -2048, "Expected bounded -2048 KiB cache_size, got \(cacheSize)")
     }
 
-    @Test("fetchAllForList cuts hydrated heap memory >10x vs full SELECT * on blob-bearing tracks")
-    func fetchAllForListMemoryReduction() async throws {
-        let db = try await Database(location: .inMemory)
-        let albumRepo = AlbumRepository(database: db)
-        let artistRepo = ArtistRepository(database: db)
-        let trackRepo = TrackRepository(database: db)
-
-        let artist = try await artistRepo.findOrCreate(name: "Benchmark Artist")
-        let album = try await albumRepo.findOrCreate(title: "Benchmark Album", albumArtistID: artist.id)
-
-        let count = 2000
-        let bookmark = Data(repeating: 0x5A, count: 1536) // 1.5 KiB security-scoped bookmark
+    private static func seedBlobTracks(in db: Persistence.Database, count: Int) async throws {
+        let artist = try await ArtistRepository(database: db).findOrCreate(name: "Benchmark Artist")
+        let album = try await AlbumRepository(database: db).findOrCreate(title: "Benchmark Album", albumArtistID: artist.id)
+        let bookmark = Data(repeating: 0x5A, count: 1536)
         let extTags = "{\"ALBUM\":[\"Benchmark Album\"],\"COMMENT\":[\"" + String(repeating: "c", count: 1024) + "\"]}"
         let fingerprint = String(repeating: "F", count: 2048)
         let contentHash = String(repeating: "a", count: 64)
@@ -145,39 +145,47 @@ struct MemoryFootprintTests {
         )
 
         try await db.write { conn in
-            for i in 0 ..< count {
-                var t = Track(
-                    fileURL: "file:///Volumes/Music/Artist/Album/Track_\(i).flac",
+            for idx in 0 ..< count {
+                var track = Track(
+                    fileURL: "file:///Volumes/Music/Artist/Album/Track_\(idx).flac",
                     fileBookmark: bookmark,
                     fileSize: 30_000_000,
                     fileMtime: 1_700_000_000,
                     fileFormat: "flac",
                     duration: 210.0,
-                    sampleRate: 44_100,
+                    sampleRate: 44100,
                     bitDepth: 16,
                     bitrate: 900,
                     channelCount: 2,
                     isLossless: true,
-                    title: "Track Number \(i)",
+                    title: "Track Number \(idx)",
                     artistID: artist.id,
                     albumID: album.id,
-                    trackNumber: (i % 12) + 1,
+                    trackNumber: (idx % 12) + 1,
                     year: 2020,
                     genre: "Electronic",
                     acoustidFingerprint: fingerprint,
-                    playCount: i % 20,
+                    playCount: idx % 20,
                     rating: 80,
-                    filePathDisplay: "/Volumes/Music/Artist/Album/Track_\(i).flac",
+                    filePathDisplay: "/Volumes/Music/Artist/Album/Track_\(idx).flac",
                     contentHash: contentHash,
-                    albumTrackSortKey: String(format: "01.%04d", (i % 12) + 1),
+                    albumTrackSortKey: String(format: "01.%04d", (idx % 12) + 1),
                     coverArtHash: artHash,
                     extendedTags: extTags,
-                    addedAt: 1_700_000_000 + Int64(i),
-                    updatedAt: 1_700_000_000 + Int64(i)
+                    addedAt: 1_700_000_000 + Int64(idx),
+                    updatedAt: 1_700_000_000 + Int64(idx)
                 )
-                try t.insert(conn)
+                try track.insert(conn)
             }
         }
+    }
+
+    @Test("fetchAllForList cuts hydrated heap memory >10x vs full SELECT * on blob-bearing tracks")
+    func fetchAllForListMemoryReduction() async throws {
+        let db = try await Database(location: .inMemory)
+        let trackRepo = TrackRepository(database: db)
+        let count = 2000
+        try await Self.seedBlobTracks(in: db, count: count)
 
         let beforeFull = Self.currentMallocBytes()
         let fullRows = try await trackRepo.fetchAll()

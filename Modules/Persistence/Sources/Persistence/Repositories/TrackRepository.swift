@@ -150,46 +150,46 @@ public struct TrackRepository: Sendable {
     /// for albumless singletons (`album_id IS NULL`), since album tracks resolve
     /// artwork through `AlbumRepository.fetchTitleAndCoverArtMap()`.
     public static let tableColumnsSQL = """
-        id, file_url, NULL AS file_bookmark, file_size, file_mtime, file_format,
-        duration, sample_rate, bit_depth, bitrate, channel_count, is_lossless,
-        title, artist_id, album_artist_id, album_id, track_number, track_total,
-        disc_number, disc_total, year, year_text, genre, composer, bpm, key,
-        NULL AS isrc, NULL AS musicbrainz_track_id, musicbrainz_recording_id,
-        NULL AS acoustid_fingerprint, NULL AS acoustid_id,
-        NULL AS musicbrainz_artist_id, NULL AS musicbrainz_album_artist_id,
-        NULL AS musicbrainz_release_id, NULL AS musicbrainz_release_group_id,
-        NULL AS replaygain_track_gain, NULL AS replaygain_track_peak,
-        NULL AS replaygain_album_gain, NULL AS replaygain_album_peak,
-        NULL AS provenance_suspected, NULL AS provenance_confidence,
-        NULL AS provenance_shelf_hz, NULL AS provenance_analysed_at,
-        play_count, skip_count, last_played_at, rating, loved,
-        excluded_from_shuffle, play_duration_total, NULL AS skip_after_seconds,
-        NULL AS file_path_display, NULL AS content_hash, disabled, user_edited,
-        needs_conflict_review, NULL AS album_track_sort_key,
-        CASE WHEN album_id IS NULL THEN cover_art_hash ELSE NULL END AS cover_art_hash,
-        NULL AS extended_tags, added_at, updated_at
-        """
+    id, file_url, NULL AS file_bookmark, file_size, file_mtime, file_format,
+    duration, sample_rate, bit_depth, bitrate, channel_count, is_lossless,
+    title, artist_id, album_artist_id, album_id, track_number, track_total,
+    disc_number, disc_total, year, year_text, genre, composer, bpm, key,
+    NULL AS isrc, NULL AS musicbrainz_track_id, musicbrainz_recording_id,
+    NULL AS acoustid_fingerprint, NULL AS acoustid_id,
+    NULL AS musicbrainz_artist_id, NULL AS musicbrainz_album_artist_id,
+    NULL AS musicbrainz_release_id, NULL AS musicbrainz_release_group_id,
+    NULL AS replaygain_track_gain, NULL AS replaygain_track_peak,
+    NULL AS replaygain_album_gain, NULL AS replaygain_album_peak,
+    NULL AS provenance_suspected, NULL AS provenance_confidence,
+    NULL AS provenance_shelf_hz, NULL AS provenance_analysed_at,
+    play_count, skip_count, last_played_at, rating, loved,
+    excluded_from_shuffle, play_duration_total, NULL AS skip_after_seconds,
+    NULL AS file_path_display, NULL AS content_hash, disabled, user_edited,
+    needs_conflict_review, NULL AS album_track_sort_key,
+    CASE WHEN album_id IS NULL THEN cover_art_hash ELSE NULL END AS cover_art_hash,
+    NULL AS extended_tags, added_at, updated_at
+    """
 
     /// Column projection for manifest/transcode queries that omits the three
     /// large per-track blobs (`file_bookmark`, `extended_tags`,
     /// `acoustid_fingerprint`), cutting hydrated heap memory by ~70–85%.
     public static let listColumnsSQL = """
-        id, file_url, NULL AS file_bookmark, file_size, file_mtime, file_format,
-        duration, sample_rate, bit_depth, bitrate, channel_count, is_lossless,
-        title, artist_id, album_artist_id, album_id, track_number, track_total,
-        disc_number, disc_total, year, year_text, genre, composer, bpm, key,
-        isrc, musicbrainz_track_id, musicbrainz_recording_id,
-        NULL AS acoustid_fingerprint, acoustid_id, musicbrainz_artist_id,
-        musicbrainz_album_artist_id, musicbrainz_release_id,
-        musicbrainz_release_group_id, replaygain_track_gain,
-        replaygain_track_peak, replaygain_album_gain, replaygain_album_peak,
-        provenance_suspected, provenance_confidence, provenance_shelf_hz,
-        provenance_analysed_at, play_count, skip_count, last_played_at, rating,
-        loved, excluded_from_shuffle, play_duration_total, skip_after_seconds,
-        file_path_display, content_hash, disabled, user_edited,
-        needs_conflict_review, album_track_sort_key, cover_art_hash,
-        NULL AS extended_tags, added_at, updated_at
-        """
+    id, file_url, NULL AS file_bookmark, file_size, file_mtime, file_format,
+    duration, sample_rate, bit_depth, bitrate, channel_count, is_lossless,
+    title, artist_id, album_artist_id, album_id, track_number, track_total,
+    disc_number, disc_total, year, year_text, genre, composer, bpm, key,
+    isrc, musicbrainz_track_id, musicbrainz_recording_id,
+    NULL AS acoustid_fingerprint, acoustid_id, musicbrainz_artist_id,
+    musicbrainz_album_artist_id, musicbrainz_release_id,
+    musicbrainz_release_group_id, replaygain_track_gain,
+    replaygain_track_peak, replaygain_album_gain, replaygain_album_peak,
+    provenance_suspected, provenance_confidence, provenance_shelf_hz,
+    provenance_analysed_at, play_count, skip_count, last_played_at, rating,
+    loved, excluded_from_shuffle, play_duration_total, skip_after_seconds,
+    file_path_display, content_hash, disabled, user_edited,
+    needs_conflict_review, album_track_sort_key, cover_art_hash,
+    NULL AS extended_tags, added_at, updated_at
+    """
 
     /// Fetches all enabled tracks, newest first, projecting only table columns
     /// (omitting blobs and unused cold fields).
@@ -218,10 +218,10 @@ public struct TrackRepository: Sendable {
             try Track.fetchAll(
                 db,
                 sql: """
-                    SELECT \(Self.tableColumnsSQL) FROM tracks
-                    WHERE album_id = ? AND disabled = 0
-                    ORDER BY disc_number, track_number
-                    """,
+                SELECT \(Self.tableColumnsSQL) FROM tracks
+                WHERE album_id = ? AND disabled = 0
+                ORDER BY disc_number, track_number
+                """,
                 arguments: [albumID]
             )
         }
@@ -233,10 +233,10 @@ public struct TrackRepository: Sendable {
             try Track.fetchAll(
                 db,
                 sql: """
-                    SELECT \(Self.tableColumnsSQL) FROM tracks
-                    WHERE artist_id = ? AND disabled = 0
-                    ORDER BY added_at DESC
-                    """,
+                SELECT \(Self.tableColumnsSQL) FROM tracks
+                WHERE artist_id = ? AND disabled = 0
+                ORDER BY added_at DESC
+                """,
                 arguments: [artistID]
             )
         }
@@ -248,10 +248,10 @@ public struct TrackRepository: Sendable {
             try Track.fetchAll(
                 db,
                 sql: """
-                    SELECT \(Self.tableColumnsSQL) FROM tracks
-                    WHERE genre = ? AND disabled = 0
-                    ORDER BY added_at DESC
-                    """,
+                SELECT \(Self.tableColumnsSQL) FROM tracks
+                WHERE genre = ? AND disabled = 0
+                ORDER BY added_at DESC
+                """,
                 arguments: [genre]
             )
         }
@@ -263,10 +263,10 @@ public struct TrackRepository: Sendable {
             try Track.fetchAll(
                 db,
                 sql: """
-                    SELECT \(Self.tableColumnsSQL) FROM tracks
-                    WHERE composer = ? AND disabled = 0
-                    ORDER BY added_at DESC
-                    """,
+                SELECT \(Self.tableColumnsSQL) FROM tracks
+                WHERE composer = ? AND disabled = 0
+                ORDER BY added_at DESC
+                """,
                 arguments: [composer]
             )
         }
@@ -324,14 +324,14 @@ public struct TrackRepository: Sendable {
             let rows = try Row.fetchCursor(
                 db,
                 sql: """
-                    SELECT id, file_url, file_bookmark FROM tracks
-                    WHERE disabled = 0
-                      AND file_url LIKE 'file://%'
-                      AND content_hash IS NULL
-                      AND id > ?
-                    ORDER BY id
-                    LIMIT ?
-                    """,
+                SELECT id, file_url, file_bookmark FROM tracks
+                WHERE disabled = 0
+                  AND file_url LIKE 'file://%'
+                  AND content_hash IS NULL
+                  AND id > ?
+                ORDER BY id
+                LIMIT ?
+                """,
                 arguments: [afterID, limit]
             )
             var result: [ContentHashTarget] = []
@@ -472,209 +472,6 @@ public struct TrackRepository: Sendable {
         guard !trimmed.isEmpty else { return [] }
         return try await self.database.read { db in
             try SQL.tracksFTSRichQuery(trimmed).fetchAll(db)
-        }
-    }
-
-    // MARK: - Smart folders
-
-    /// Fetches tracks added within the last `days` days, newest first.
-    public func recentlyAdded(days: Int = 30) async throws -> [Track] {
-        let cutoff = Int64(Date().timeIntervalSince1970) - Int64(days * 86400)
-        return try await self.database.read { db in
-            try Track
-                .filter(Column("disabled") == false)
-                .filter(Column("added_at") >= cutoff)
-                .order(Column("added_at").desc)
-                .fetchAll(db)
-        }
-    }
-
-    /// Fetches tracks played within the last `days` days, most-recently-played first.
-    public func recentlyPlayed(days: Int = 90) async throws -> [Track] {
-        let cutoff = Int64(Date().timeIntervalSince1970) - Int64(days * 86400)
-        return try await self.database.read { db in
-            try Track
-                .filter(Column("disabled") == false)
-                .filter(Column("last_played_at") >= cutoff)
-                .order(Column("last_played_at").desc)
-                .fetchAll(db)
-        }
-    }
-
-    /// Fetches the top `limit` most-played tracks, highest play count first.
-    public func mostPlayed(limit: Int = 100) async throws -> [Track] {
-        try await self.database.read { db in
-            try Track
-                .filter(Column("disabled") == false)
-                .filter(Column("play_count") > 0)
-                .order(Column("play_count").desc)
-                .limit(limit)
-                .fetchAll(db)
-        }
-    }
-
-    /// Fetches all tracks for a given artist ID.
-    public func fetchAll(artistID: Int64) async throws -> [Track] {
-        try await self.database.read { db in
-            try Track
-                .filter(Column("artist_id") == artistID)
-                .filter(Column("disabled") == false)
-                .order(Column("album_track_sort_key"), Column("title"))
-                .fetchAll(db)
-        }
-    }
-
-    /// Returns the track count for an artist (no row data loaded).
-    public func count(artistID: Int64) async throws -> Int {
-        try await self.database.read { db in
-            try Track
-                .filter(Column("artist_id") == artistID)
-                .filter(Column("disabled") == false)
-                .fetchCount(db)
-        }
-    }
-
-    /// Returns the track count for an album (no row data loaded).
-    public func count(albumID: Int64) async throws -> Int {
-        try await self.database.read { db in
-            try Track
-                .filter(Column("album_id") == albumID)
-                .filter(Column("disabled") == false)
-                .fetchCount(db)
-        }
-    }
-
-    /// Fetches all tracks for a given genre string.
-    public func fetchAll(genre: String) async throws -> [Track] {
-        try await self.database.read { db in
-            try Track
-                .filter(Column("genre") == genre)
-                .filter(Column("disabled") == false)
-                .order(Column("title"))
-                .fetchAll(db)
-        }
-    }
-
-    /// Fetches all tracks for a given composer string.
-    public func fetchAll(composer: String) async throws -> [Track] {
-        try await self.database.read { db in
-            try Track
-                .filter(Column("composer") == composer)
-                .filter(Column("disabled") == false)
-                .order(Column("title"))
-                .fetchAll(db)
-        }
-    }
-
-    /// Returns all distinct genre strings, sorted alphabetically.
-    public func allGenres() async throws -> [String] {
-        try await self.database.read { db in
-            let sql = "SELECT DISTINCT genre FROM tracks WHERE genre IS NOT NULL AND disabled = 0 ORDER BY genre"
-            let rows = try Row.fetchAll(db, sql: sql)
-            return rows.compactMap { $0["genre"] as? String }
-        }
-    }
-
-    /// Returns a dictionary mapping genre → track count.
-    public func genreTrackCounts() async throws -> [String: Int] {
-        try await self.database.read { db in
-            let rows = try Row.fetchAll(db, sql: """
-                SELECT genre, COUNT(*) AS cnt
-                FROM tracks
-                WHERE genre IS NOT NULL AND disabled = 0
-                GROUP BY genre
-            """)
-            var counts: [String: Int] = [:]
-            for row in rows {
-                if let genre: String = row["genre"], let cnt: Int = row["cnt"] {
-                    counts[genre] = cnt
-                }
-            }
-            return counts
-        }
-    }
-
-    /// Returns a dictionary mapping composer → track count.
-    public func composerTrackCounts() async throws -> [String: Int] {
-        try await self.database.read { db in
-            let rows = try Row.fetchAll(db, sql: """
-                SELECT composer, COUNT(*) AS cnt
-                FROM tracks
-                WHERE composer IS NOT NULL AND disabled = 0
-                GROUP BY composer
-            """)
-            var counts: [String: Int] = [:]
-            for row in rows {
-                if let composer: String = row["composer"], let cnt: Int = row["cnt"] {
-                    counts[composer] = cnt
-                }
-            }
-            return counts
-        }
-    }
-
-    /// Returns all distinct composer strings, sorted alphabetically.
-    public func allComposers() async throws -> [String] {
-        try await self.database.read { db in
-            let sql = "SELECT DISTINCT composer FROM tracks WHERE composer IS NOT NULL AND disabled = 0 ORDER BY composer"
-            let rows = try Row.fetchAll(db, sql: sql)
-            return rows.compactMap { $0["composer"] as? String }
-        }
-    }
-
-    // MARK: - Filename matching
-
-    /// Looks up the first non-disabled track whose `file_url` ends with `filename`
-    /// (case-insensitive). Used as a step-3 fallback in playlist resolution when
-    /// the full URL no longer matches (e.g. the file was moved or re-tagged).
-    public func findByFilename(_ filename: String) async throws -> Track? {
-        guard !filename.isEmpty else { return nil }
-        let normalised = filename.precomposedStringWithCanonicalMapping
-        return try await self.database.read { db in
-            // SQLite LIKE is case-insensitive for ASCII; use the `%/` prefix so we
-            // don't accidentally match a different file that shares the same suffix.
-            let pattern = "%/" + normalised.replacingOccurrences(of: "%", with: "\\%")
-                .replacingOccurrences(of: "_", with: "\\_")
-            return try Track
-                .filter(Column("disabled") == false)
-                .filter(sql: "file_url LIKE ? ESCAPE '\\'", arguments: [pattern])
-                .fetchOne(db)
-        }
-    }
-
-    // MARK: - Metadata-driven matching
-
-    /// Looks up a single track by artist + title, optionally constrained by
-    /// duration (in seconds) within `tolerance` seconds.
-    ///
-    /// All comparisons are case-insensitive. Returns the highest-quality match
-    /// (closest duration) or `nil` when no candidate is within tolerance.
-    public func findByMetadata(
-        artist: String?,
-        title: String?,
-        duration: TimeInterval? = nil,
-        tolerance: TimeInterval = 2.0
-    ) async throws -> Track? {
-        guard let title, !title.isEmpty else { return nil }
-        let titleNorm = title.precomposedStringWithCanonicalMapping
-        let artistNorm = (artist ?? "").precomposedStringWithCanonicalMapping
-        return try await self.database.read { db in
-            // Join with artists to compare names case-insensitively.
-            let sql = """
-            SELECT tracks.* FROM tracks
-            LEFT JOIN artists ON artists.id = tracks.artist_id
-            WHERE tracks.disabled = 0
-              AND lower(tracks.title) = lower(?)
-              AND (? = '' OR lower(artists.name) = lower(?))
-            """
-            let candidates = try Track.fetchAll(db, sql: sql, arguments: [titleNorm, artistNorm, artistNorm])
-            guard let target = duration else {
-                return candidates.first
-            }
-            // Pick the candidate whose duration is closest to `target` and within tolerance.
-            return candidates
-                .filter { abs($0.duration - target) <= tolerance }
-                .min { abs($0.duration - target) < abs($1.duration - target) }
         }
     }
 }

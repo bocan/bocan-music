@@ -67,7 +67,6 @@ public enum FileWalker {
                 self.singleFile = nil
                 return single
             }
-            let fm = FileManager.default
             while !self.stack.isEmpty {
                 if Task.isCancelled {
                     self.stack.removeAll(keepingCapacity: false)
@@ -78,41 +77,52 @@ public enum FileWalker {
                     self.stack.removeLast()
                     continue
                 }
-                let name = child.lastPathComponent
-                if name.hasPrefix(".") { continue }
-                if name.hasSuffix(".icloud") {
-                    if self.iCloudDownload {
-                        FileWalker.requestICloudDownload(ofPlaceholder: child, named: name)
-                    }
-                    continue
-                }
-                let resourceValues = try? child.resourceValues(
-                    forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey, .isHiddenKey]
-                )
-                if resourceValues?.isHidden == true { continue }
-                if resourceValues?.isSymbolicLink == true {
-                    let target = child.resolvingSymlinksInPath()
-                    guard fm.fileExists(atPath: target.path) else { continue }
-                }
-                if resourceValues?.isDirectory == true {
-                    if resourceValues?.isPackage == true { continue }
-                    if let sub = fm.enumerator(
-                        at: child,
-                        includingPropertiesForKeys: Self.resourceKeys,
-                        options: [.skipsSubdirectoryDescendants]
-                    ) {
-                        self.stack.append(sub)
-                    }
-                    continue
-                }
-                if self.supportedExtensions.contains(child.pathExtension.lowercased()) {
-                    return child
+                if let matched = self.inspect(child) {
+                    return matched
                 }
             }
             return nil
         }
+
+        private func inspect(_ child: URL) -> URL? {
+            let name = child.lastPathComponent
+            if name.hasPrefix(".") {
+                return nil
+            }
+            if name.hasSuffix(".icloud") {
+                if self.iCloudDownload {
+                    FileWalker.requestICloudDownload(ofPlaceholder: child, named: name)
+                }
+                return nil
+            }
+            let resourceValues = try? child.resourceValues(
+                forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey, .isHiddenKey]
+            )
+            if resourceValues?.isHidden == true {
+                return nil
+            }
+            if resourceValues?.isSymbolicLink == true {
+                let target = child.resolvingSymlinksInPath()
+                guard FileManager.default.fileExists(atPath: target.path) else { return nil }
+            }
+            if resourceValues?.isDirectory == true {
+                if resourceValues?.isPackage == true {
+                    return nil
+                }
+                if let sub = FileManager.default.enumerator(
+                    at: child,
+                    includingPropertiesForKeys: Self.resourceKeys,
+                    options: [.skipsSubdirectoryDescendants]
+                ) {
+                    self.stack.append(sub)
+                }
+                return nil
+            }
+            return self.supportedExtensions.contains(child.pathExtension.lowercased()) ? child : nil
+        }
     }
 
+    /// Lazily streams supported audio file URLs under `rootURL`.
     public static func walk(
         _ rootURL: URL,
         supportedExtensions: Set<String>,
@@ -123,10 +133,10 @@ public enum FileWalker {
             supportedExtensions: supportedExtensions,
             iCloudDownload: iCloudDownload
         )
-        return AsyncStream(unfolding: {
+        return AsyncStream {
             guard !Task.isCancelled else { return nil }
             return cursor.nextURL()
-        })
+        }
     }
 
     // MARK: - Private
