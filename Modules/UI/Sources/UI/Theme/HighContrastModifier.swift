@@ -6,6 +6,11 @@ extension EnvironmentValues {
     /// When `nil` (the default), views fall back to the system
     /// `colorSchemeContrast` environment value.
     @Entry var bocanHighContrast: Bool?
+
+    /// Snapshot-test override for `accessibilityReduceTransparency`.
+    ///
+    /// When `nil` (the default), views fall back to the system value.
+    @Entry var bocanReduceTransparency: Bool?
 }
 
 // MARK: - AdaptiveMaterialBackground
@@ -21,7 +26,12 @@ extension EnvironmentValues {
 private struct AdaptiveMaterialBackground: ViewModifier {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.bocanHighContrast) private var overrideHighContrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.bocanReduceTransparency) private var overrideReduceTransparency
+
+    private var reduceTransparency: Bool {
+        self.overrideReduceTransparency ?? self.systemReduceTransparency
+    }
 
     private var highContrast: Bool {
         self.overrideHighContrast ?? (self.colorSchemeContrast == .increased)
@@ -48,7 +58,12 @@ private struct LiquidGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
 
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.bocanHighContrast) private var overrideHighContrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.bocanReduceTransparency) private var overrideReduceTransparency
+
+    private var reduceTransparency: Bool {
+        self.overrideReduceTransparency ?? self.systemReduceTransparency
+    }
 
     private var highContrast: Bool {
         self.overrideHighContrast ?? (self.colorSchemeContrast == .increased)
@@ -88,7 +103,12 @@ private struct LiquidGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
 private struct LiquidGlassHeaderBackgroundModifier: ViewModifier {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.bocanHighContrast) private var overrideHighContrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.bocanReduceTransparency) private var overrideReduceTransparency
+
+    private var reduceTransparency: Bool {
+        self.overrideReduceTransparency ?? self.systemReduceTransparency
+    }
 
     private var highContrast: Bool {
         self.overrideHighContrast ?? (self.colorSchemeContrast == .increased)
@@ -123,7 +143,12 @@ private struct LiquidGlassInsetSurfaceModifier: ViewModifier {
 
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.bocanHighContrast) private var overrideHighContrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.bocanReduceTransparency) private var overrideReduceTransparency
+
+    private var reduceTransparency: Bool {
+        self.overrideReduceTransparency ?? self.systemReduceTransparency
+    }
 
     private var highContrast: Bool {
         self.overrideHighContrast ?? (self.colorSchemeContrast == .increased)
@@ -152,7 +177,12 @@ private struct LiquidGlassInspectorPanelModifier: ViewModifier {
 
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.bocanHighContrast) private var overrideHighContrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.bocanReduceTransparency) private var overrideReduceTransparency
+
+    private var reduceTransparency: Bool {
+        self.overrideReduceTransparency ?? self.systemReduceTransparency
+    }
 
     private var highContrast: Bool {
         self.overrideHighContrast ?? (self.colorSchemeContrast == .increased)

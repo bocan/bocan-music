@@ -143,6 +143,7 @@ struct TableAppearanceTests {
         #expect(text.contains("#available(macOS 26.0, *)"))
         #expect(text.contains(".glassEffect(.regular, in: self.shape)"))
         #expect(text.contains("accessibilityReduceTransparency"))
+        #expect(text.contains("bocanReduceTransparency"))
     }
 
     @Test("RootView hosts TrailingSidePane in the outer HStack and attaches the floating strip inset")
