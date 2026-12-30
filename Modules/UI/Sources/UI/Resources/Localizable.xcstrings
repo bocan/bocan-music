@@ -5145,6 +5145,23 @@
         }
       }
     },
+    "Bòcan sends updates only to the local Discord desktop app. Album art lookup is off, so no track information is sent to MusicBrainz or iTunes Search." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bòcan sends updates only to the local Discord desktop app. Album art lookup is off, so no track information is sent to MusicBrainz or iTunes Search."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ɓòçáñ šéñđš úƥđáţéš óñĺý ţó ţĥé ĺóçáĺ Đíšçóŕđ đéšķţóƥ áƥƥ. Áĺƀúḿ áŕţ ĺóóķúƥ íš óƒƒ, šó ñó ţŕáçķ íñƒóŕḿáţíóñ íš šéñţ ţó ḾúšíçƁŕáíñž óŕ íŢúñéš Šéáŕçĥ. one two three four five six seven eight nine"
+          }
+        }
+      }
+    },
     "Bòcan treats Subsonic-compatible servers (including Navidrome and Airsonic) as first-class sources alongside your local library." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6881,6 +6898,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Çóññéçţš ţó ţĥé ĺóçáĺ Đíšçóŕđ đéšķţóƥ áƥƥ óñ ţĥíš Ḿáç áñđ ĺóóķš úƥ áĺƀúḿ çóvéŕ ÚŔĹš víá ḾúšíçƁŕáíñž áñđ íŢúñéš Šéáŕçĥ. one two three four five six seven eight"
+          }
+        }
+      }
+    },
+    "Connects to the local Discord desktop app on this Mac. Looks up cover art by sending artist, album, and title to MusicBrainz and iTunes Search." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connects to the local Discord desktop app on this Mac. Looks up cover art by sending artist, album, and title to MusicBrainz and iTunes Search."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Çóññéçţš ţó ţĥé ĺóçáĺ Đíšçóŕđ đéšķţóƥ áƥƥ óñ ţĥíš Ḿáç. Ĺóóķš úƥ çóvéŕ áŕţ ƀý šéñđíñĝ áŕţíšţ, áĺƀúḿ, áñđ ţíţĺé ţó ḾúšíçƁŕáíñž áñđ íŢúñéš Šéáŕçĥ. one two three four five six seven eight nine"
           }
         }
       }
@@ -17501,6 +17535,23 @@
         }
       }
     },
+    "Numeric Discord Application ID. Leave blank to use the built-in ID." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Numeric Discord Application ID. Leave blank to use the built-in ID."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ñúḿéŕíç Đíšçóŕđ Áƥƥĺíçáţíóñ ÍĐ. Ĺéávé ƀĺáñķ ţó úšé ţĥé ƀúíĺţ-íñ ÍĐ. one two three four five"
+          }
+        }
+      }
+    },
     "OGG Vorbis / Speex / Ogg FLAC, Opus, MP2/MP1, AC-3, DTS, WMA, Wave64, RF64, Matroska/MKV/WebM, AU/SND, APE (Monkey's Audio), WavPack, DSD (DSF/DFF)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17729,6 +17780,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Óƥéñ Ɓòçáñ óñ ýóúŕ ƥĥóñé áñđ ţáƥ ţĥíš Ḿáç. one two three"
+          }
+        }
+      }
+    },
+    "Open Bòcan → Settings… → General → Discord and switch on Share listening status with Discord. Bòcan sends the current track, artist, album, and playback state to the local Discord desktop app on this Mac. The Discord app must be running for the status to appear. Switch on Show album art to let Bòcan send artist, album, and title to MusicBrainz, Cover Art Archive, and iTunes Search for a cover URL; leave it off to keep the lookup off your network." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Bòcan → Settings… → General → Discord and switch on Share listening status with Discord. Bòcan sends the current track, artist, album, and playback state to the local Discord desktop app on this Mac. The Discord app must be running for the status to appear. Switch on Show album art to let Bòcan send artist, album, and title to MusicBrainz, Cover Art Archive, and iTunes Search for a cover URL; leave it off to keep the lookup off your network."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Óƥéñ Ɓòçáñ → Šéţţíñĝš… → Ĝéñéŕáĺ → Đíšçóŕđ áñđ šŵíţçĥ óñ Šĥáŕé ĺíšţéñíñĝ šţáţúš ŵíţĥ Đíšçóŕđ. Ɓòçáñ šéñđš ţĥé çúŕŕéñţ ţŕáçķ, áŕţíšţ, áĺƀúḿ, áñđ ƥĺáýƀáçķ šţáţé ţó ţĥé ĺóçáĺ Đíšçóŕđ đéšķţóƥ áƥƥ óñ ţĥíš Ḿáç. Ţĥé Đíšçóŕđ áƥƥ ḿúšţ ƀé ŕúññíñĝ ƒóŕ ţĥé šţáţúš ţó áƥƥéáŕ. Šŵíţçĥ óñ Šĥóŵ áĺƀúḿ áŕţ ţó ĺéţ Ɓòçáñ šéñđ áŕţíšţ, áĺƀúḿ, áñđ ţíţĺé ţó ḾúšíçƁŕáíñž, Çóvéŕ Áŕţ Áŕçĥívé, áñđ íŢúñéš Šéáŕçĥ ƒóŕ á çóvéŕ ÚŔĹ; ĺéávé íţ óƒƒ ţó ķééƥ ţĥé ĺóóķúƥ óƒƒ ýóúŕ ñéţŵóŕķ. one two three four five six seven eight nine ten one two three four five six seven eight nine ten one two three four five six seven eight"
           }
         }
       }
@@ -22862,6 +22930,23 @@
         }
       }
     },
+    "Sends artist, album, and title to MusicBrainz and iTunes Search to find a cover URL." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sends artist, album, and title to MusicBrainz and iTunes Search to find a cover URL."
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Šéñđš áŕţíšţ, áĺƀúḿ, áñđ ţíţĺé ţó ḾúšíçƁŕáíñž áñđ íŢúñéš Šéáŕçĥ ţó ƒíñđ á çóvéŕ ÚŔĹ. one two three four five six"
+          }
+        }
+      }
+    },
     "Sends downloaded podcast episodes to the phone as well as music." : {
       "localizations" : {
         "en-XA" : {
@@ -23749,6 +23834,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Šĥóŵ ţŕáçķ-çĥáñĝé ñóţíƒíçáţíóñš one two three"
+          }
+        }
+      }
+    },
+    "Showing your listening status in Discord" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Showing your listening status in Discord"
+          }
+        },
+        "en-XA" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Šĥóŵíñĝ ýóúŕ ĺíšţéñíñĝ šţáţúš íñ Đíšçóŕđ one two three"
           }
         }
       }

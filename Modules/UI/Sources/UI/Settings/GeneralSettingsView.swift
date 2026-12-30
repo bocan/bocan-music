@@ -13,7 +13,7 @@ public struct GeneralSettingsView: View {
     @AppStorage(DiscordRPCConfig.enabledKey) private var discordRPCEnabled = false
     @AppStorage(DiscordRPCConfig.showWhenPausedKey) private var discordRPCShowWhenPaused = false
     @AppStorage(DiscordRPCConfig.showPodcastsAndRadioKey) private var discordRPCShowPodcastsAndRadio = true
-    @AppStorage(DiscordRPCConfig.fetchArtworkKey) private var discordFetchArtwork = true
+    @AppStorage(DiscordRPCConfig.fetchArtworkKey) private var discordFetchArtwork = false
     @AppStorage(DiscordRPCConfig.statusDisplayKey) private var discordStatusDisplay = DiscordStatusDisplayMode.song.rawValue
     @AppStorage(DiscordRPCConfig.customClientIDKey) private var discordCustomClientID = ""
     @Environment(\.menuBarExtraEnabled) private var showMenuBarExtra
@@ -79,7 +79,7 @@ public struct GeneralSettingsView: View {
                         .help(L10n.string("Shares podcast episodes and live radio stations with Discord."))
                     Toggle(L10n.string("Show album art"), isOn: self.$discordFetchArtwork)
                         .accessibilityIdentifier(A11y.SettingsIDs.discordRPCFetchArtwork)
-                        .help(L10n.string("Looks up album cover URLs via MusicBrainz Cover Art Archive, falling back to iTunes Search."))
+                        .help(L10n.string("Sends artist, album, and title to MusicBrainz and iTunes Search to find a cover URL."))
                     Picker(L10n.string("Listening to"), selection: self.$discordStatusDisplay) {
                         Text(localized: "Song").tag(DiscordStatusDisplayMode.song.rawValue)
                         Text(localized: "Artist").tag(DiscordStatusDisplayMode.artist.rawValue)
@@ -99,7 +99,7 @@ public struct GeneralSettingsView: View {
                         )
                     )
                     .accessibilityIdentifier(A11y.SettingsIDs.discordRPCCustomClientID)
-                    .help(L10n.string("Numeric Discord Application ID. Leave blank to use the built-in ID when provided."))
+                    .help(L10n.string("Numeric Discord Application ID. Leave blank to use the built-in ID."))
                 }
 
                 if self.discordRPCEnabled,
@@ -110,15 +110,20 @@ public struct GeneralSettingsView: View {
                 } else if self.discordRPCEnabled, self.discordFetchArtwork {
                     Text(
                         localized: """
-                        Connects to the local Discord desktop app on this Mac and \
-                        looks up album cover URLs via MusicBrainz and iTunes Search.
+                        Connects to the local Discord desktop app on this Mac. \
+                        Looks up cover art by sending artist, album, and title to MusicBrainz \
+                        and iTunes Search.
                         """
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 } else {
                     Text(
-                        localized: "Connects only to the local Discord desktop app on this Mac. No data is sent over the internet by Bòcan."
+                        localized: """
+                        Bòcan sends updates only to the local Discord desktop app. \
+                        Album art lookup is off, so no track information is sent to \
+                        MusicBrainz or iTunes Search.
+                        """
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)

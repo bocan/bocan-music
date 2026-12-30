@@ -133,6 +133,15 @@ enum HelpContent {
                 + " recording ID, so a track without one is loved in Bòcan only."
         ),
         HelpTopic(
+            title: "Showing your listening status in Discord",
+            body: "Open Bòcan → Settings… → General → Discord and switch on Share listening status"
+                + " with Discord. Bòcan sends the current track, artist, album, and playback state to"
+                + " the local Discord desktop app on this Mac. The Discord app must be running for the"
+                + " status to appear. Switch on Show album art to let Bòcan send artist, album, and"
+                + " title to MusicBrainz, Cover Art Archive, and iTunes Search for a cover URL; leave"
+                + " it off to keep the lookup off your network."
+        ),
+        HelpTopic(
             title: "Viewing logs",
             body: "Choose Help → Log Console (⌘⇧L) to open the in-app log console. It shows every log"
                 + " line since launch and tails new ones live. Filter by level or category, search the"
