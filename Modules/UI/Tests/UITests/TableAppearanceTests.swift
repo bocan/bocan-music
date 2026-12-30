@@ -145,15 +145,17 @@ struct TableAppearanceTests {
         #expect(text.contains("accessibilityReduceTransparency"))
     }
 
-    @Test("RootView gates LyricsPane on lyricsPaneVisible and attaches bottom inset on outer HStack")
-    func rootViewBottomInsetAndLyricsGate() throws {
+    @Test("RootView hosts TrailingSidePane in the outer HStack and attaches the floating strip inset")
+    func rootViewBottomInsetAndTrailingPane() throws {
         let text = try self.source("AppRoot/RootView.swift")
-        #expect(text.contains("else if self.lyricsPaneVisible {"))
         let hstack = try #require(text.range(of: "HStack(spacing: 0)"))
         let afterHStack = text[hstack.lowerBound...]
-        let visualizer = try #require(afterHStack.range(of: "VisualizerPane("))
+        let trailing = try #require(afterHStack.range(of: "TrailingSidePane("))
         let bottomInset = try #require(afterHStack.range(of: ".safeAreaInset(edge: .bottom"))
-        #expect(bottomInset.lowerBound > visualizer.lowerBound)
+        #expect(bottomInset.lowerBound > trailing.lowerBound)
+        #expect(afterHStack.contains("queuePaneVisible: self.$queuePaneVisible"))
+        #expect(afterHStack.contains("visualizerPaneVisible: self.$visualizerPaneVisible"))
+        #expect(afterHStack.contains("Sidebar(vm: self.vm, bottomClearance:"))
     }
 
     @Test("MainToolbarItems binds pane visibility dynamically and enforces mutual exclusivity")
