@@ -59,10 +59,9 @@ struct CrashRecoveryBanner: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(.bar)
-        .overlay(alignment: .bottom) {
-            Divider()
-        }
+        .liquidGlassCard(cornerRadius: 14)
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.string("Crash recovery banner"))
     }

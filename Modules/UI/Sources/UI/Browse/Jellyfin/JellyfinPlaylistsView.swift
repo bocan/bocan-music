@@ -135,6 +135,7 @@ public struct JellyfinPlaylistsView: View {
             }
         }
         .listStyle(.inset)
+        .scrollContentBackground(.hidden)
     }
 }
 

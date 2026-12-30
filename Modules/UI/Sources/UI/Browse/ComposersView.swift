@@ -153,5 +153,6 @@ public struct ComposersView: View {
                 .accessibilityLabel(composer)
                 .accessibilityAddTraits(.isButton)
         }
+        .scrollContentBackground(.hidden)
     }
 }

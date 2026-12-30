@@ -7,6 +7,7 @@ public struct AppearanceSettingsView: View {
     @AppStorage("appearance.accentColor") private var accentColor = "system"
     @AppStorage("appearance.rowDensity") private var rowDensity = "spacious"
     private var sidebarVisibility = SidebarSectionVisibilityStorage()
+    @AppStorage(QueuePane.showInSidePaneKey) private var showQueueInSidePane = false
 
     public init() {}
 
@@ -36,6 +37,12 @@ public struct AppearanceSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .help(L10n.string("Compact fits more tracks on screen; Spacious is easier to read at a distance."))
+
+                Toggle(L10n.string("Show Up Next in side pane"), isOn: self.$showQueueInSidePane)
+                    .help(L10n.string(
+                        "Moves Up Next out of the sidebar and opens it in the right-hand side pane alongside your library."
+                    ))
+                    .accessibilityIdentifier(A11y.QueuePane.showInSidePaneToggle)
             }
 
             Section(L10n.string("Sidebar Sections")) {

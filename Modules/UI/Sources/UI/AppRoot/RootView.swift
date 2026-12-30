@@ -59,6 +59,11 @@ public struct BocanRootView: View {
     /// re-renders when the pane opens or closes and not when a lyric line
     /// changes (#456). Both sides read and write one UserDefaults key.
     @AppStorage("lyrics.paneVisible") private var lyricsPaneVisible = false
+    /// Mirrors `VisualizerViewModel.paneVisible` so toolbar, menu, and pane
+    /// close actions share View-level `@AppStorage` updates cleanly.
+    @AppStorage("visualizer.paneVisible") private var visualizerPaneVisible = false
+    @AppStorage(QueuePane.visibleKey) private var queuePaneVisible = false
+    @AppStorage(QueuePane.showInSidePaneKey) private var showQueueInSidePane = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
@@ -98,51 +103,53 @@ public struct BocanRootView: View {
     /// within the Swift type-checker's limits.
     private var windowContent: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                NavigationSplitView {
-                    Sidebar(vm: self.vm)
-                } detail: {
-                    ContentPane(vm: self.vm)
-                }
-                // Routed: the library query everywhere, History's own query
-                // on History (ADR-094 slice 2).
-                .searchable(text: self.$vm.searchText, placement: .toolbar, prompt: Text(localized: "Search"))
-                .searchFocused(self.$searchFocused)
-                .toolbar {
-                    MainToolbarItems(
-                        vm: self.vm,
-                        miniPlayerOpen: self.windowMode.miniPlayerOpen,
-                        toggleMiniPlayer: { self.windowMode.toggleMiniPlayer() },
-                        lyricsPaneVisible: self.$lyricsPaneVisible,
-                        visualizerPaneVisible: self.$visualizerVM.paneVisible,
-                        immersiveOpen: self.immersiveOpen,
-                        toggleImmersive: {
-                            if self.immersiveOpen {
-                                self.dismissWindow(id: ImmersiveWindowView.windowID)
-                            } else {
-                                self.openWindow(id: ImmersiveWindowView.windowID)
-                            }
-                        },
-                        reduceMotion: self.reduceMotion
-                    )
-                }
-
-                NowPlayingStrip(vm: self.vm.nowPlaying, scrobbleSettingsVM: self.scrobbleSettingsVM)
-                    .environmentObject(self.visualizerVM)
+            NavigationSplitView {
+                Sidebar(vm: self.vm, bottomClearance: Theme.nowPlayingStripHeight + 18)
+            } detail: {
+                ContentPane(vm: self.vm)
+                    .contentMargins(.bottom, Theme.nowPlayingStripHeight + 18, for: .scrollContent)
+            }
+            // Routed: the library query everywhere, History's own query
+            // on History (ADR-094 slice 2).
+            .searchable(text: self.$vm.searchText, placement: .toolbar, prompt: Text(localized: "Search"))
+            .searchFocused(self.$searchFocused)
+            .toolbar {
+                MainToolbarItems(
+                    vm: self.vm,
+                    miniPlayerOpen: self.windowMode.miniPlayerOpen,
+                    toggleMiniPlayer: { self.windowMode.toggleMiniPlayer() },
+                    lyricsPaneVisible: self.$lyricsPaneVisible,
+                    queuePaneVisible: self.$queuePaneVisible,
+                    visualizerPaneVisible: self.$visualizerPaneVisible,
+                    immersiveOpen: self.immersiveOpen,
+                    toggleImmersive: {
+                        if self.immersiveOpen {
+                            self.dismissWindow(id: ImmersiveWindowView.windowID)
+                        } else {
+                            self.openWindow(id: ImmersiveWindowView.windowID)
+                        }
+                    },
+                    reduceMotion: self.reduceMotion
+                )
             }
 
-            // One trailing slot: Visualizer wins over Lyrics when both are on.
-            if self.visualizerVM.paneVisible {
-                VisualizerPane(vm: self.visualizerVM, nowPlayingVM: self.vm.nowPlaying)
-            } else {
-                // Pass the model, never `nowPlaying.position`: a position read
-                // here makes this whole body a dependent of the 0.5 s tick, and
-                // every child that cannot prove itself unchanged re-runs with it,
-                // down to the songs table re-diffing every row (#450).
-                LyricsPane(vm: self.lyricsVM, nowPlaying: self.vm.nowPlaying) { pos in
-                    Task { await self.vm.nowPlaying.scrub(to: pos) }
-                }
-            }
+            TrailingSidePane(
+                vm: self.vm,
+                lyricsVM: self.lyricsVM,
+                visualizerVM: self.visualizerVM,
+                lyricsPaneVisible: self.$lyricsPaneVisible,
+                queuePaneVisible: self.$queuePaneVisible,
+                visualizerPaneVisible: self.$visualizerPaneVisible,
+                showQueueInSidePane: self.$showQueueInSidePane
+            )
+        }
+        .animation(self.reduceMotion ? nil : .easeInOut(duration: 0.2), value: self.lyricsPaneVisible)
+        .animation(self.reduceMotion ? nil : .easeInOut(duration: 0.2), value: self.visualizerPaneVisible)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            NowPlayingStrip(vm: self.vm.nowPlaying, scrobbleSettingsVM: self.scrobbleSettingsVM)
+                .environmentObject(self.visualizerVM)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
         }
         .modifier(LyricsPlaybackDriver(lyricsVM: self.lyricsVM, nowPlaying: self.vm.nowPlaying))
         .safeAreaInset(edge: .top, spacing: 0) {
