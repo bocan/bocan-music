@@ -197,10 +197,12 @@ struct JellyfinServerEditorView: View {
                 ))
                 .accessibilityIdentifier(A11y.JellyfinSettings.scrobble)
             Toggle(L10n.string("Sync starred items"), isOn: self.$vm.editor.syncStars)
-                .help(L10n
-                    .string(
-                        "Sends the stars you set here to the server as favourites. With it off, a star is not sent and is lost on quit."
-                    ))
+                .help(
+                    L10n
+                        .string(
+                            "Sends the stars you set here to the server as favourites. With it off, a star is not sent and is lost on quit."
+                        )
+                )
                 .accessibilityIdentifier(A11y.JellyfinSettings.syncStars)
         }
     }
@@ -270,11 +272,13 @@ private struct JellyfinTestResultBlock: View {
             VStack(alignment: .leading, spacing: 4) {
                 Label(self.headline, systemImage: "checkmark.seal.fill")
                     .foregroundStyle(.green)
-                Text(self.result.quickConnectAvailable
-                    ? L10n.string("Quick Connect is on.")
-                    : L10n.string("Quick Connect is off on this server."))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(
+                    self.result.quickConnectAvailable
+                        ? L10n.string("Quick Connect is on.")
+                        : L10n.string("Quick Connect is off on this server.")
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 if self.result.signedIn == false {
                     Label(
                         L10n.string("The server does not accept the saved sign-in."),

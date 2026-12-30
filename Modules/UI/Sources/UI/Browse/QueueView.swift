@@ -10,14 +10,18 @@ public struct QueueView: View {
     /// Immersive Mode (ADR-089) drops the genre column so the narrower card
     /// keeps the title and artist readable.
     public var showsGenre: Bool
+    /// Embedded contexts (such as the Up Next side pane) disable this so the
+    /// queue does not overwrite the main window's navigation title.
+    public var setsNavigationTitle: Bool
 
-    public init(vm: LibraryViewModel, showsGenre: Bool = true) {
+    public init(vm: LibraryViewModel, showsGenre: Bool = true, setsNavigationTitle: Bool = true) {
         self.vm = vm
         self.showsGenre = showsGenre
+        self.setsNavigationTitle = setsNavigationTitle
     }
 
     public var body: some View {
-        QueueContentView(vm: self.vm, showsGenre: self.showsGenre)
+        QueueContentView(vm: self.vm, showsGenre: self.showsGenre, setsNavigationTitle: self.setsNavigationTitle)
     }
 }
 
@@ -29,14 +33,16 @@ private struct QueueContentView: View {
     /// Observed separately so the animated row indicator pauses when playback pauses.
     var nowPlaying: NowPlayingViewModel
     var showsGenre = true
+    var setsNavigationTitle = true
     @State private var items: [QueueItem] = []
     @State private var currentIndex: Int?
     @State private var unavailableIDs: Set<QueueItem.ID> = []
 
-    init(vm: LibraryViewModel, showsGenre: Bool = true) {
+    init(vm: LibraryViewModel, showsGenre: Bool = true, setsNavigationTitle: Bool = true) {
         self.vm = vm
         self.nowPlaying = vm.nowPlaying
         self.showsGenre = showsGenre
+        self.setsNavigationTitle = setsNavigationTitle
     }
 
     /// The slice of the queue shown in Up Next: the now-playing track followed by
@@ -95,7 +101,11 @@ private struct QueueContentView: View {
                             position: entry.index,
                             showsGenre: self.showsGenre
                         )
-                        .listRowBackground(entry.isCurrent ? Color.accentColor.opacity(0.15) : Color.clear)
+                        .listRowBackground(
+                            RoundedRectangle(cornerRadius: Theme.cornerRadiusMedium, style: .continuous)
+                                .fill(entry.isCurrent ? Color.accentColor.opacity(0.16) : Color.clear)
+                                .padding(.horizontal, 4)
+                        )
                         .contextMenu {
                             Button(L10n.string("Play From Here")) {
                                 Task {
@@ -174,9 +184,10 @@ private struct QueueContentView: View {
                     }
                 }
                 .listStyle(.inset)
+                .scrollContentBackground(.hidden)
             }
         }
-        .navigationTitle(L10n.string("Up Next"))
+        .modifier(OptionalNavigationTitle(title: L10n.string("Up Next"), isEnabled: self.setsNavigationTitle))
         // Accept streamed Subsonic songs dragged in from a server's song list (#332).
         .overlay(SubsonicSongDropTarget { payloads in
             Task {
@@ -355,11 +366,13 @@ private struct QueueRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(self.rowLabel)
-        .accessibilityHint(self.isUnavailable
-            ? L10n.string("File is missing. Use the context menu to remove it from the queue.")
-            : L10n.string(
-                "Double-tap to play from this item. Use the context menu to reorder, jump to album or artist, or remove from the queue."
-            ))
+        .accessibilityHint(
+            self.isUnavailable
+                ? L10n.string("File is missing. Use the context menu to remove it from the queue.")
+                : L10n.string(
+                    "Double-tap to play from this item. Use the context menu to reorder, jump to album or artist, or remove from the queue."
+                )
+        )
         .accessibilityAddTraits(self.isCurrent ? .isSelected : [])
     }
 
@@ -387,5 +400,20 @@ private struct QueueRow: View {
         }
         parts.append(Formatters.duration(self.item.duration))
         return parts.joined(separator: ", ")
+    }
+}
+
+// MARK: - OptionalNavigationTitle
+
+private struct OptionalNavigationTitle: ViewModifier {
+    let title: String
+    let isEnabled: Bool
+
+    func body(content: Content) -> some View {
+        if self.isEnabled {
+            content.navigationTitle(self.title)
+        } else {
+            content
+        }
     }
 }

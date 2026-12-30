@@ -110,6 +110,7 @@ public struct JellyfinArtistsView: View {
                 }
             }
             .listStyle(.inset)
+            .scrollContentBackground(.hidden)
         }
     }
 
@@ -151,6 +152,7 @@ public struct JellyfinArtistsView: View {
                     }
                 }
                 .listStyle(.inset)
+                .scrollContentBackground(.hidden)
             }
         }
     }

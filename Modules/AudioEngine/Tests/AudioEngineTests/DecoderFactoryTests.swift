@@ -380,7 +380,7 @@ struct DecoderFactoryTests {
     }
 
     @Test("Missing file → fileNotFound")
-    func missingFile() throws {
+    func missingFile() {
         let url = URL(fileURLWithPath: "/nonexistent/audio.wav")
         #expect(throws: AudioEngineError.self) {
             _ = try DecoderFactory.make(for: url)

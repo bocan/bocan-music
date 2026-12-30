@@ -45,8 +45,7 @@ public struct AdvancedSettingsView: View {
                 .accessibilityIdentifier(A11y.SettingsIDs.icloudBackupNow)
 
                 if !self.backupVM.iCloudAvailable {
-                    Text(localized:
-                        "iCloud Drive is not available on this Mac. Sign in to iCloud in System Settings to enable backups.")
+                    Text(localized: "iCloud Drive is not available on this Mac. Sign in to iCloud in System Settings to enable backups.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

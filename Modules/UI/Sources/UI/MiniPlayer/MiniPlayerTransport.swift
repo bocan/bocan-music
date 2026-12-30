@@ -222,9 +222,11 @@ struct MiniPlayerTransport: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(self.np.shuffleOn ? self.activeAccent : self.palette.inactiveAccent)
-        .help(self.np.shuffleOn
-            ? L10n.string("Shuffle: On — click to disable")
-            : L10n.string("Shuffle: Off — click to enable"))
+        .help(
+            self.np.shuffleOn
+                ? L10n.string("Shuffle: On — click to disable")
+                : L10n.string("Shuffle: Off — click to enable")
+        )
         .accessibilityLabel(self.np.shuffleOn ? L10n.string("Shuffle On") : L10n.string("Shuffle Off"))
         .accessibilityAddTraits(.isToggle)
         .accessibilityIdentifier(self.identifiers.shuffle)
@@ -254,12 +256,16 @@ struct MiniPlayerTransport: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(self.np.stopAfterCurrent ? self.activeAccent : self.palette.inactiveAccent)
-        .help(self.np.stopAfterCurrent
-            ? L10n.string("Stop after current track: On")
-            : L10n.string("Stop after current track: Off"))
-        .accessibilityLabel(self.np.stopAfterCurrent
-            ? L10n.string("Stop After Current: On")
-            : L10n.string("Stop After Current: Off"))
+        .help(
+            self.np.stopAfterCurrent
+                ? L10n.string("Stop after current track: On")
+                : L10n.string("Stop after current track: Off")
+        )
+        .accessibilityLabel(
+            self.np.stopAfterCurrent
+                ? L10n.string("Stop After Current: On")
+                : L10n.string("Stop After Current: Off")
+        )
         .accessibilityAddTraits(.isToggle)
         .accessibilityIdentifier(self.identifiers.stopAfter)
     }

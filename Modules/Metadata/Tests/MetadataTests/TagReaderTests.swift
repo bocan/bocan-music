@@ -116,10 +116,10 @@ struct TagReaderTests {
     }
 
     @Test("non-existent file throws MetadataError.unreadableFile")
-    func missingFileThrows() throws {
+    func missingFileThrows() {
         let url = URL(fileURLWithPath: "/tmp/does-not-exist-\(UUID().uuidString).mp3")
         #expect(throws: MetadataError.self) {
-            try reader.read(from: url)
+            try self.reader.read(from: url)
         }
     }
 

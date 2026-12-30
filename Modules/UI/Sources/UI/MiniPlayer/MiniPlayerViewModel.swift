@@ -39,7 +39,7 @@ public final class MiniPlayerViewModel: ObservableObject {
                 CGSize(width: 420, height: 58)
 
             case .compact:
-                CGSize(width: 585, height: 145)
+                CGSize(width: 585, height: 112)
 
             case .square:
                 CGSize(width: 372, height: 372)

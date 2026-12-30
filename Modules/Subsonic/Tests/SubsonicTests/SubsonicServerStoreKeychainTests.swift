@@ -29,7 +29,8 @@ struct SubsonicServerStoreTests {
     private func makeStore() async throws -> (SubsonicServerStore, SubsonicServerRepository) {
         let db = try await Persistence.Database(location: .inMemory)
         let repo = SubsonicServerRepository(database: db)
-        return (SubsonicServerStore(repository: repo), repo)
+        let service = "io.cloudcauldron.bocan.subsonic.test.\(UUID().uuidString)"
+        return (SubsonicServerStore(repository: repo, keychainService: service), repo)
     }
 
     private func makeServer(name: String = "Home") -> SubsonicServer {
@@ -164,6 +165,18 @@ struct SubsonicServerStoreTests {
         try await store.migrateOrphans()
         let secret = try await store.secret(for: server.id)
         #expect(secret == "live")
+        try? await store.remove(id: server.id)
+    }
+
+    @Test("migrateOrphans only sweeps its own Keychain service")
+    func migrateOrphansIsolatedByService() async throws {
+        let (store, _) = try await self.makeStore()
+        let (otherStore, _) = try await self.makeStore()
+        let server = self.makeServer()
+        try await store.add(server, secret: "isolated")
+        try await otherStore.migrateOrphans()
+        let secret = try await store.secret(for: server.id)
+        #expect(secret == "isolated")
         try? await store.remove(id: server.id)
     }
 

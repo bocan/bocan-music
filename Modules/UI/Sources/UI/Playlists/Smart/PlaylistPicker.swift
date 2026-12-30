@@ -44,8 +44,7 @@ struct PlaylistPicker: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(Color.bgSecondary)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .liquidGlassInsetSurface(cornerRadius: 8)
         }
         .menuStyle(.borderlessButton)
         .disabled(self.loaded && self.manualEntries.isEmpty)

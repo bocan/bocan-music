@@ -76,7 +76,9 @@ enum HelpContent {
         HelpTopic(
             title: "Up Next queue",
             body: "Right-click tracks and choose Add to Queue, or drag them onto the Up Next"
-                + " sidebar section. View the queue under Playback → Show Up Next (⌘⌥U)."
+                + " sidebar section. Open the queue in the right-hand side pane from the toolbar"
+                + " button, view it under Playback → Show Up Next (⌘⌥U), or move Up Next out of"
+                + " the sidebar under Bòcan → Settings… → Appearance."
         ),
         HelpTopic(
             title: "Editing track info",
@@ -129,6 +131,15 @@ enum HelpContent {
                 + " to enable automatic track scrobbling. When you love a track, Bòcan loves it on each"
                 + " connected account too. ListenBrainz and Rocksky find the track by its MusicBrainz"
                 + " recording ID, so a track without one is loved in Bòcan only."
+        ),
+        HelpTopic(
+            title: "Showing your listening status in Discord",
+            body: "Open Bòcan → Settings… → General → Discord and switch on Share listening status"
+                + " with Discord. Bòcan sends the current track, artist, album, and playback state to"
+                + " the local Discord desktop app on this Mac. The Discord app must be running for the"
+                + " status to appear. Switch on Show album art to let Bòcan send artist, album, and"
+                + " title to MusicBrainz, Cover Art Archive, and iTunes Search for a cover URL; leave"
+                + " it off to keep the lookup off your network."
         ),
         HelpTopic(
             title: "Viewing logs",

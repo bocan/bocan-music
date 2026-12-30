@@ -16,7 +16,7 @@ struct MiniPlayerCompact: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             self.artworkThumbnail
 
             VStack(alignment: .leading, spacing: 2) {
@@ -34,7 +34,7 @@ struct MiniPlayerCompact: View {
                     )
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: 110, maxWidth: .infinity, alignment: .leading)
 
             MiniPlayerTransport(
                 np: self.np,
@@ -48,16 +48,9 @@ struct MiniPlayerCompact: View {
             )
 
             self.scrubberStack
-
-            // Balances the title's greedy leading frame above. It must be the SAME
-            // construct (.frame(maxWidth: .infinity)), not a Spacer: a Spacer is a
-            // weaker claim and collapses next to a .frame(maxWidth: .infinity)
-            // sibling, leaving the controls pinned right. Two equal frames split the
-            // slack 50/50, centring the transport + scrubber group.
-            Color.clear.frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
     }
 
     // MARK: - Sub-views
@@ -72,8 +65,13 @@ struct MiniPlayerCompact: View {
                 GradientPlaceholder(seed: 1)
             }
         }
-        .frame(width: 48, height: 48)
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .frame(width: 50, height: 50)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.separatorAdaptive, lineWidth: 0.5)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
         .accessibilityHidden(true)
     }
 
@@ -84,7 +82,7 @@ struct MiniPlayerCompact: View {
         ) { slider, position in
             VStack(spacing: 2) {
                 slider
-                    .frame(width: 80)
+                    .frame(width: 112)
 
                 HStack {
                     Text(Formatters.duration(position))
@@ -93,11 +91,9 @@ struct MiniPlayerCompact: View {
                 }
                 .scaledSystemFont(size: 9)
                 .foregroundStyle(Color.textTertiary)
-                .frame(width: 80)
+                .frame(width: 112)
                 .monospacedDigit()
-                // The 80 pt strip holds two h:mm:ss readings at 9 pt with room to
-                // spare; a ten-hour audiobook overruns it. Truncate rather than
-                // wrap the pair onto a second line (#563).
+                // Truncate rather than wrap the pair onto a second line (#563).
                 .lineLimit(1)
             }
         }

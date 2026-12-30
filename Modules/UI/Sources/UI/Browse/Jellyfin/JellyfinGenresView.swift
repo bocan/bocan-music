@@ -82,6 +82,7 @@ public struct JellyfinGenresView: View {
                 }
             }
             .listStyle(.inset)
+            .scrollContentBackground(.hidden)
         }
     }
 

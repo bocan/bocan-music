@@ -80,6 +80,7 @@ public struct SubsonicGenresView: View {
                 }
             }
             .listStyle(.inset)
+            .scrollContentBackground(.hidden)
         }
     }
 
@@ -131,6 +132,7 @@ public struct SubsonicGenresView: View {
                     }
                 }
                 .listStyle(.inset)
+                .scrollContentBackground(.hidden)
             }
         } else {
             ContentUnavailableView(
