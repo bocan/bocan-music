@@ -12,13 +12,5 @@
     <true/>
     <key>com.apple.security.files.bookmarks.app-scope</key>
     <true/>
-    <!-- Required in direct-distributed sandboxed builds to reach Discord's local
-         IPC socket (discord-ipc-0..9) in the user's Darwin temp directory. Omit
-         for Mac App Store builds where local Discord IPC is unavailable. -->
-    <key>com.apple.security.temporary-exception.files.absolute-path.read-write</key>
-    <array>
-        <string>/private/var/folders/</string>
-        <string>/private/tmp/</string>
-    </array>
 </dict>
 </plist>

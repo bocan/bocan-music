@@ -355,12 +355,11 @@ public actor DiscordRPCService {
             case .frame, .handshake, .pong:
                 break
             }
-        } catch DiscordIPCError.disconnected {
+        } catch {
             await self.transport.disconnect()
             self.isConnected = false
             self.status = .waitingForDiscord
-        } catch {
-            // Timed out or transient read error; leave socket open for the next push.
+            self.bumpBackoff()
         }
     }
 }

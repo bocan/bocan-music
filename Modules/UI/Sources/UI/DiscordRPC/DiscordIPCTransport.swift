@@ -32,12 +32,15 @@ public protocol DiscordIPCTransport: Sendable {
 public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Sendable {
     private let queue = DispatchQueue(label: "io.cloudcauldron.bocan.discord-rpc")
     private let socketPathsProvider: @Sendable () -> [String]
+    private let responseTimeout: TimeInterval
     private var fd: Int32 = -1
 
     public init(
-        socketPathsProvider: @escaping @Sendable () -> [String] = { UnixDiscordIPCTransport.candidateSocketPaths() }
+        socketPathsProvider: @escaping @Sendable () -> [String] = { UnixDiscordIPCTransport.candidateSocketPaths() },
+        responseTimeout: TimeInterval = 2
     ) {
         self.socketPathsProvider = socketPathsProvider
+        self.responseTimeout = responseTimeout
     }
 
     deinit {
@@ -47,10 +50,12 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
         }
     }
 
-    /// Returns deduplicated candidate socket paths across Darwin's user temp dir,
-    /// common environment variables, and `/tmp`.
+    /// Returns deduplicated candidate socket paths under the current user's
+    /// own Darwin temp directories. Shared world-writable locations such as
+    /// `/tmp`, `TMP`, `TEMP`, and `XDG_RUNTIME_DIR` are intentionally excluded.
     public static func candidateSocketPaths(
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        uid: uid_t = getuid()
     ) -> [String] {
         var directories: [String] = []
         var seen: Set<String> = []
@@ -62,9 +67,11 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
             let normalized = trimmed.hasSuffix("/") && trimmed.count > 1
                 ? String(trimmed.dropLast())
                 : trimmed
-            if seen.insert(normalized).inserted {
-                directories.append(normalized)
+            guard Self.isTrustedDirectory(normalized, uid: uid),
+                  seen.insert(normalized).inserted else {
+                return
             }
+            directories.append(normalized)
         }
 
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
@@ -77,13 +84,9 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
         }
 
         addDir(environment["TMPDIR"])
-        for discovered in Self.discoverDarwinUserTempDirectories() {
+        for discovered in Self.discoverDarwinUserTempDirectories(uid: uid) {
             addDir(discovered)
         }
-        addDir(environment["XDG_RUNTIME_DIR"])
-        addDir(environment["TMP"])
-        addDir(environment["TEMP"])
-        addDir("/tmp")
 
         var paths: [String] = []
         for dir in directories {
@@ -94,10 +97,24 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
         return paths
     }
 
+    /// A candidate directory must exist, belong to the current user, and not
+    /// be world-writable.
+    static func isTrustedDirectory(_ path: String, uid: uid_t = getuid()) -> Bool {
+        var info = stat()
+        guard Darwin.lstat(path, &info) == 0 else { return false }
+        return info.st_uid == uid
+            && (info.st_mode & S_IFMT) == S_IFDIR
+            && (info.st_mode & 0o002) == 0
+    }
+
+    /// A socket candidate must be a socket owned by the current user.
+    static func isAcceptableSocket(_ info: stat, uid: uid_t = getuid()) -> Bool {
+        (info.st_mode & S_IFMT) == S_IFSOCK && info.st_uid == uid
+    }
+
     /// Scans `/private/var/folders/<bucket>/<hash>/T` for temp directories owned
     /// by the current user. Inside an App Sandbox, `TMPDIR` and `confstr` point
-    /// inside the app container, whereas Discord creates its IPC socket in the
-    /// unsandboxed Darwin user temp directory.
+    /// inside the app container and this scan fails without file access.
     static func discoverDarwinUserTempDirectories(
         uid: uid_t = getuid(),
         root: String = "/private/var/folders"
@@ -121,13 +138,9 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
             }
             for hash in hashes {
                 let candidate = "\(bucketPath)/\(hash)/T"
-                var info = stat()
-                guard Darwin.lstat(candidate, &info) == 0,
-                      info.st_uid == uid,
-                      (info.st_mode & S_IFMT) == S_IFDIR else {
-                    continue
+                if Self.isTrustedDirectory(candidate, uid: uid) {
+                    found.append(candidate)
                 }
-                found.append(candidate)
             }
         }
         return found
@@ -190,7 +203,7 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
         var sawPermissionDenied: Int32?
 
         for path in candidates {
-            let attempt = try self.tryConnectCandidate(path: path, clientID: clientID)
+            let attempt = self.tryConnectCandidate(path: path, clientID: clientID)
             switch attempt {
             case .connected:
                 return
@@ -200,6 +213,9 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
 
             case let .failed(err):
                 lastError = .connectFailed(err)
+
+            case let .handshakeFailed(message):
+                lastError = .handshakeFailed(message)
 
             case .skip:
                 continue
@@ -216,10 +232,11 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
         case connected
         case permissionDenied(Int32)
         case failed(Int32)
+        case handshakeFailed(String)
         case skip
     }
 
-    private func tryConnectCandidate(path: String, clientID: String) throws -> ConnectAttempt {
+    private func tryConnectCandidate(path: String, clientID: String) -> ConnectAttempt {
         var fileStat = stat()
         if Darwin.lstat(path, &fileStat) != 0 {
             let err = errno
@@ -228,11 +245,11 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
             }
             return err == ENOENT ? .skip : .failed(err)
         }
-        guard (fileStat.st_mode & S_IFMT) == S_IFSOCK else { return .skip }
+        guard Self.isAcceptableSocket(fileStat) else { return .skip }
 
         let sock = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard sock >= 0 else { return .failed(errno) }
-        Self.configureSocketTimeouts(sock)
+        self.configureSocketTimeouts(sock)
 
         guard let addr = Self.makeUnixAddress(path: path) else {
             Darwin.close(sock)
@@ -253,7 +270,19 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
                 return .connected
             } catch {
                 self.closeSync()
-                throw error
+                if let ipcError = error as? DiscordIPCError {
+                    switch ipcError {
+                    case let .handshakeFailed(message):
+                        return .handshakeFailed(message)
+
+                    case let .permissionDenied(err):
+                        return .permissionDenied(err)
+
+                    default:
+                        return .handshakeFailed(String(describing: ipcError))
+                    }
+                }
+                return .handshakeFailed(String(describing: error))
             }
         }
 
@@ -265,10 +294,12 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
         return (err == ENOENT || err == ECONNREFUSED) ? .skip : .failed(err)
     }
 
-    private static func configureSocketTimeouts(_ sock: Int32) {
+    private func configureSocketTimeouts(_ sock: Int32) {
         var noSigPipe: Int32 = 1
         setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-        var timeout = timeval(tv_sec: 2, tv_usec: 0)
+        let wholeSeconds = Int(self.responseTimeout)
+        let microseconds = Int32((self.responseTimeout - Double(wholeSeconds)) * 1_000_000)
+        var timeout = timeval(tv_sec: wholeSeconds, tv_usec: microseconds)
         setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     }
@@ -351,8 +382,8 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
                     continue
                 } else {
                     let err = errno
+                    self.closeSync()
                     if result == 0 || err == ECONNRESET {
-                        self.closeSync()
                         throw DiscordIPCError.disconnected
                     }
                     throw DiscordIPCError.ioFailed(err)

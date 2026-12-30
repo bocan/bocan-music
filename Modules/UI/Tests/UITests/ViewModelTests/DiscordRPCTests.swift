@@ -176,9 +176,10 @@ struct DiscordRPCTests {
 
     @Test("UnixDiscordIPCTransport completes handshake, SET_ACTIVITY, and clear over local socket")
     func unixSocketIntegration() async throws {
-        let socketPath = "/tmp/bocan-discord-test-\(UUID().uuidString).sock"
-        defer { unlink(socketPath) }
-        let serverFD = try Self.bindUnixListener(at: socketPath)
+        let directory = try makeDiscordTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let socketPath = directory.appendingPathComponent("s.sock").path
+        let serverFD = try discordBindListener(at: socketPath)
         defer { Darwin.close(serverFD) }
 
         let received = Task.detached { () -> [(DiscordIPCOpcode, String)] in
@@ -217,38 +218,17 @@ struct DiscordRPCTests {
         #expect(frames[2].1.contains("\"activity\":null"))
     }
 
-    private static func bindUnixListener(at socketPath: String) throws -> Int32 {
-        let serverFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        try #require(serverFD >= 0)
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(socketPath.utf8)
-        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
-            for (index, byte) in bytes.enumerated() {
-                raw[index] = byte
-            }
-            raw[bytes.count] = 0
-        }
-        let bindOK = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(serverFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        try #require(bindOK == 0)
-        try #require(Darwin.listen(serverFD, 1) == 0)
-        return serverFD
-    }
-
     private static func acceptAndRecordFrames(serverFD: Int32, count: Int) -> [(DiscordIPCOpcode, String)] {
         var frames: [(DiscordIPCOpcode, String)] = []
         let clientFD = Darwin.accept(serverFD, nil, nil)
         guard clientFD >= 0 else { return frames }
         defer { Darwin.close(clientFD) }
+        discordSetNoSigPipe(clientFD)
 
         for _ in 0 ..< count {
-            guard let header = Self.readExact(fd: clientFD, count: 8),
+            guard let header = discordReadExact(fd: clientFD, count: 8),
                   let parsed = DiscordIPCFrame.decodeHeader(header),
-                  let payload = Self.readExact(fd: clientFD, count: parsed.length) else {
+                  let payload = discordReadExact(fd: clientFD, count: parsed.length) else {
                 break
             }
             frames.append((parsed.opcode, String(bytes: payload, encoding: .utf8) ?? ""))
@@ -256,45 +236,29 @@ struct DiscordRPCTests {
                 ? "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\",\"data\":{}}"
                 : "{\"cmd\":\"SET_ACTIVITY\",\"evt\":null,\"data\":{}}"
             let data = DiscordIPCFrame.encode(opcode: .frame, payload: Data(reply.utf8))
-            data.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                _ = Darwin.send(clientFD, base, raw.count, 0)
-            }
+            _ = discordSendAll(fd: clientFD, data: data)
         }
         return frames
     }
 
-    private static func readExact(fd: Int32, count: Int) -> Data? {
-        var buf = Data(count: count)
-        var got = 0
-        let ok = buf.withUnsafeMutableBytes { raw -> Bool in
-            guard let base = raw.baseAddress else { return false }
-            while got < count {
-                let n = Darwin.recv(fd, base.advanced(by: got), count - got, 0)
-                if n <= 0 {
-                    return false
-                }
-                got += n
-            }
-            return true
-        }
-        return ok ? buf : nil
-    }
-
-    @Test("candidateSocketPaths normalizes, deduplicates, and ignores non-socket files")
+    @Test("candidateSocketPaths normalizes, deduplicates, and rejects shared temp locations")
     func candidateSocketPathsDiscovery() async throws {
+        let directory = try makeDiscordTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
         let paths = UnixDiscordIPCTransport.candidateSocketPaths(environment: [
-            "TMPDIR": "/tmp/bocan-dedup-test/",
-            "TMP": "/tmp/bocan-dedup-test",
-            "TEMP": "",
+            "TMPDIR": directory.path + "/",
+            "TMP": "/tmp/should-not-be-used",
+            "TEMP": "/tmp/should-not-be-used",
+            "XDG_RUNTIME_DIR": "/tmp/should-not-be-used",
         ])
-        #expect(paths.contains("/tmp/bocan-dedup-test/discord-ipc-0"))
-        #expect(paths.contains("/tmp/bocan-dedup-test/discord-ipc-9"))
-        #expect(paths.filter { $0 == "/tmp/bocan-dedup-test/discord-ipc-0" }.count == 1)
+        let zero = "\(directory.path)/discord-ipc-0"
+        #expect(paths.contains(zero))
+        #expect(paths.contains("\(directory.path)/discord-ipc-9"))
+        #expect(paths.filter { $0 == zero }.count == 1)
+        #expect(!paths.contains { $0.contains("should-not-be-used") || $0.hasPrefix("/tmp/") })
 
-        let regularFile = "/tmp/bocan-not-a-socket-\(UUID().uuidString)"
+        let regularFile = directory.appendingPathComponent("not-a-socket").path
         FileManager.default.createFile(atPath: regularFile, contents: Data())
-        defer { unlink(regularFile) }
 
         let transport = UnixDiscordIPCTransport { [regularFile] }
         do {
