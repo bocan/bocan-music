@@ -11,7 +11,7 @@ import Testing
 @Suite("Rate-limited clients honour cancellation")
 struct RateLimitCancellationTests {
     @Test("a cancelled AcoustID lookup throws and never fires the request")
-    func cancelledLookupSkipsRequest() async throws {
+    func cancelledLookupSkipsRequest() async {
         let mock = MockHTTPClient()
         let client = AcoustIDClient(
             apiKey: "test-key",
@@ -31,7 +31,7 @@ struct RateLimitCancellationTests {
     }
 
     @Test("a cancelled MusicBrainz fetch throws and never fires the request")
-    func cancelledFetchSkipsRequest() async throws {
+    func cancelledFetchSkipsRequest() async {
         let mock = MockHTTPClient()
         let client = MusicBrainzClient(
             userAgent: "BocanTests/1.0 ( https://example.invalid )",

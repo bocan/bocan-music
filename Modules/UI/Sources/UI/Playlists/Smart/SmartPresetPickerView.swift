@@ -98,12 +98,7 @@ private struct PresetCard: View {
             }
             .frame(maxWidth: .infinity, minHeight: 80, alignment: .leading)
             .padding(14)
-            .background(Color.bgSecondary)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.separatorAdaptive, lineWidth: 1)
-            )
+            .liquidGlassInsetSurface(cornerRadius: 10)
         }
         .buttonStyle(.plain)
         .help(L10n.string("Creates a smart playlist from this preset's rules, which you can edit afterwards."))

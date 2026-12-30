@@ -368,8 +368,10 @@ private struct DeleteDialogsModifier: ViewModifier {
                     self.vm.deleteRecursiveTarget = nil
                 }
             } message: { target in
-                Text(localized:
-                    "Delete \"\(target.name)\" and all playlists inside it? This cannot be undone. Tracks remain in your library.")
+                Text(localized: """
+                Delete "\(target.name)" and all playlists inside it? \
+                This cannot be undone. Tracks remain in your library.
+                """)
             }
     }
 }

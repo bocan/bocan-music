@@ -40,7 +40,7 @@ struct SubsonicSearchFailedBanner: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .adaptiveMaterial()
         .overlay(alignment: .bottom) { Divider() }
     }
 }

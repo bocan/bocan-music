@@ -42,6 +42,8 @@
     <string>$(PODCAST_INDEX_API_KEY)</string>
     <key>BocanPodcastIndexApiSecret</key>
     <string>$(PODCAST_INDEX_API_SECRET)</string>
+    <key>BocanDiscordClientId</key>
+    <string>$(BOCAN_DISCORD_CLIENT_ID)</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Bòcan needs Local Network access to discover and pair with AirPlay speakers and Apple TVs on your Wi-Fi.</string>
     <key>NSBonjourServices</key>

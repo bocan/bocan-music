@@ -82,6 +82,7 @@ public struct SubsonicInternetRadioView: View {
                     }
                 }
                 .listStyle(.inset)
+                .scrollContentBackground(.hidden)
             }
         }
         .navigationTitle(L10n.string("Internet Radio"))

@@ -155,7 +155,7 @@ struct FFmpegDecoderTests {
     // MARK: - Error paths
 
     @Test("Missing file → fileNotFound")
-    func missingFile() throws {
+    func missingFile() {
         let url = URL(fileURLWithPath: "/nonexistent/audio.ogg")
         #expect(throws: AudioEngineError.self) {
             _ = try FFmpegDecoder(url: url)

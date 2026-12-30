@@ -138,8 +138,8 @@ struct MetalNebulaSnapshotTests {
         guard
             let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
             let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
-        let bitmapInfo = CGBitmapInfo(rawValue:
-            CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        let bitmapInfo = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         )
         guard let cgImage = CGImage(
             width: width,

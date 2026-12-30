@@ -116,6 +116,8 @@ final class WindowMenuExcludeView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.isExcludedFromWindowsMenu = true
+        window?.titlebarAppearsTransparent = true
+        window?.isMovableByWindowBackground = true
         // viewDidMoveToWindow is always called on the main thread.
         MainActor.assumeIsolated {
             MiniPlayerWindowTracker.shared.window = self.window

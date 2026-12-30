@@ -77,10 +77,12 @@ public struct ReplayGainSettingsView: View {
                         .frame(width: 52, alignment: .trailing)
                 }
             }
-            Text(localized:
-                "Applied on top of the resolved ReplayGain value. A clipping guard prevents the output peak from exceeding −0.5 dBFS.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text(localized: """
+            Applied on top of the resolved ReplayGain value. \
+            A clipping guard prevents the output peak from exceeding −0.5 dBFS.
+            """)
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
     }
 

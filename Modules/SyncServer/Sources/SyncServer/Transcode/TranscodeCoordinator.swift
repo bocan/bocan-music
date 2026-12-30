@@ -395,10 +395,12 @@ public actor TranscodeCoordinator {
         preset: TranscodePreset
     ) -> (pending: [Track], released: Set<Int64>) {
         let validIDs = Set(valid.map(\.trackID))
-        let released = Set(valid.lazy
-            .filter { urgent.contains($0.trackID) }
-            .filter { !self.store.exists(trackID: $0.trackID, sourceContentHash: $0.sourceContentHash, preset: preset) }
-            .map(\.trackID))
+        let released = Set(
+            valid.lazy
+                .filter { urgent.contains($0.trackID) }
+                .filter { !self.store.exists(trackID: $0.trackID, sourceContentHash: $0.sourceContentHash, preset: preset) }
+                .map(\.trackID)
+        )
         var pending = targets.filter { track in
             guard let id = track.id, let hash = track.contentHash else { return false }
             guard !validIDs.contains(id) || released.contains(id) else { return false }

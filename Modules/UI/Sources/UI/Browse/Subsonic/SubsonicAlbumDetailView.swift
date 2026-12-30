@@ -173,8 +173,7 @@ public struct SubsonicAlbumDetailView: View {
         VStack(spacing: 0) {
             self.header(album, songs: songs)
                 .padding(20)
-                .background(Color.bgSecondary)
-            Divider()
+                .liquidGlassHeaderBackground()
             if songs.isEmpty {
                 ContentUnavailableView(
                     L10n.string("No Songs"),
