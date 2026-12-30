@@ -20,20 +20,29 @@ public enum Formatters {
         if hours > 0 {
             let hDigits = Self.digitCount(hours)
             return String(unsafeUninitializedCapacity: hDigits + 6) { dst in
-                var p = Self.writeInt(hours, digits: hDigits, into: dst, at: 0)
-                dst[p] = 0x3A; p += 1 // :
-                dst[p] = UInt8(0x30 + minutes / 10); dst[p + 1] = UInt8(0x30 + minutes % 10); p += 2
-                dst[p] = 0x3A; p += 1 // :
-                dst[p] = UInt8(0x30 + s / 10); dst[p + 1] = UInt8(0x30 + s % 10); p += 2
-                return p
+                var pos = Self.writeInt(hours, digits: hDigits, into: dst, at: 0)
+                dst[pos] = 0x3A
+                pos += 1 // :
+                dst[pos] = UInt8(0x30 + minutes / 10)
+                dst[pos + 1] = UInt8(0x30 + minutes % 10)
+                pos += 2
+                dst[pos] = 0x3A
+                pos += 1 // :
+                dst[pos] = UInt8(0x30 + s / 10)
+                dst[pos + 1] = UInt8(0x30 + s % 10)
+                pos += 2
+                return pos
             }
         } else {
             let mDigits = Self.digitCount(minutes)
             return String(unsafeUninitializedCapacity: mDigits + 3) { dst in
-                var p = Self.writeInt(minutes, digits: mDigits, into: dst, at: 0)
-                dst[p] = 0x3A; p += 1 // :
-                dst[p] = UInt8(0x30 + s / 10); dst[p + 1] = UInt8(0x30 + s % 10); p += 2
-                return p
+                var pos = Self.writeInt(minutes, digits: mDigits, into: dst, at: 0)
+                dst[pos] = 0x3A
+                pos += 1 // :
+                dst[pos] = UInt8(0x30 + s / 10)
+                dst[pos + 1] = UInt8(0x30 + s % 10)
+                pos += 2
+                return pos
             }
         }
     }
@@ -148,11 +157,11 @@ public enum Formatters {
             return state.gmtoff
         }
         let local = epochSeconds + gmtoff
-        return local >= 0 ? local / 86_400 : (local - 86_399) / 86_400
+        return local >= 0 ? local / 86400 : (local - 86399) / 86400
     }
 
     private struct GMTOffsetState: Sendable {
-        var quarterHour: Int64 = Int64.min
+        var quarterHour = Int64.min
         var gmtoff: Int64 = 0
     }
 
@@ -163,27 +172,33 @@ public enum Formatters {
     private static let _invalidationTokens: Void = {
         let nc = NotificationCenter.default
         nc.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil) { _ in
-            Formatters.shortDateQHCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
-            Formatters.shortDateCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
-            Formatters.shortDateTimeCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
+            Self.shortDateQHCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
+            Self.shortDateCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
+            Self.shortDateTimeCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
         }
         nc.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: nil) { _ in
-            Formatters.gmtoffCache.withLock { $0.quarterHour = Int64.min }
-            Formatters.shortDateQHCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
-            Formatters.shortDateCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
-            Formatters.shortDateTimeCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
+            Self.gmtoffCache.withLock { $0.quarterHour = Int64.min }
+            Self.shortDateQHCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
+            Self.shortDateCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
+            Self.shortDateTimeCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
         }
     }()
 
     @inline(__always)
     private static func digitCount(_ value: Int) -> Int {
-        if value < 10 { return 1 }
-        if value < 100 { return 2 }
-        if value < 1000 { return 3 }
-        var v = value
+        if value < 10 {
+            return 1
+        }
+        if value < 100 {
+            return 2
+        }
+        if value < 1000 {
+            return 3
+        }
+        var remaining = value
         var count = 0
-        while v > 0 {
-            v /= 10
+        while remaining > 0 {
+            remaining /= 10
             count += 1
         }
         return max(1, count)
@@ -196,11 +211,11 @@ public enum Formatters {
         into dst: UnsafeMutableBufferPointer<UInt8>,
         at start: Int
     ) -> Int {
-        var v = value
+        var remaining = value
         var i = start + digits - 1
         while i >= start {
-            dst[i] = UInt8(0x30 + (v % 10))
-            v /= 10
+            dst[i] = UInt8(0x30 + (remaining % 10))
+            remaining /= 10
             i -= 1
         }
         return start + digits
