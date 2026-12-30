@@ -353,21 +353,27 @@ public final class TracksViewModel {
     /// artist column blanks rather than the whole table (#491).
     private func fetchArtistNames() async -> (map: [Int64: String], succeeded: Bool) {
         do {
-            return (try await self.albumRepository.fetchArtistNameMap(), true)
+            return try await (self.albumRepository.fetchArtistNameMap(), true)
         } catch {
             self.log.warning("tracks.artistNames.failed", ["error": String(reflecting: error)])
             return ([:], false)
         }
     }
 
+    private struct AlbumLookups {
+        let titles: [Int64: String]
+        let artPaths: [Int64: String]
+        let succeeded: Bool
+    }
+
     /// Lightweight album title and cover-art maps without hydrating `Album` rows.
-    private func fetchAlbumLookups() async -> (titles: [Int64: String], artPaths: [Int64: String], succeeded: Bool) {
+    private func fetchAlbumLookups() async -> AlbumLookups {
         do {
             let result = try await self.albumRepository.fetchTitleAndCoverArtMap()
-            return (result.titles, result.artPaths, true)
+            return AlbumLookups(titles: result.titles, artPaths: result.artPaths, succeeded: true)
         } catch {
             self.log.warning("tracks.albumNames.failed", ["error": String(reflecting: error)])
-            return ([:], [:], false)
+            return AlbumLookups(titles: [:], artPaths: [:], succeeded: false)
         }
     }
 
@@ -440,75 +446,5 @@ public final class TracksViewModel {
         var result = TrackRowFastSort.filterRows(self.allRows, matching: self.filterText)
         TrackRowFastSort.sortRows(&result, using: self.sortOrder)
         self.rows = result
-    }
-
-    // MARK: - Sort column mapping
-
-    /// Builds the `KeyPathComparator` that matches a persisted
-    /// `(column, order)` pair.  Strings use `.localizedStandard` so
-    /// "Allman Brothers" sorts before "älfheim" the way users expect.
-    private static func comparator(
-        for column: TrackSortColumn,
-        order: SortOrder
-    ) -> KeyPathComparator<TrackRow> {
-        switch column {
-        case .title:
-            KeyPathComparator(\TrackRow.title, comparator: .localizedStandard, order: order)
-
-        case .artist:
-            KeyPathComparator(\TrackRow.artistName, comparator: .localizedStandard, order: order)
-
-        case .album:
-            KeyPathComparator(\TrackRow.albumName, comparator: .localizedStandard, order: order)
-
-        case .genre:
-            KeyPathComparator(\TrackRow.genre, comparator: .localizedStandard, order: order)
-
-        case .year:
-            KeyPathComparator(\TrackRow.year, order: order)
-
-        case .duration:
-            KeyPathComparator(\TrackRow.duration, order: order)
-
-        case .playCount:
-            KeyPathComparator(\TrackRow.playCount, order: order)
-
-        case .rating:
-            KeyPathComparator(\TrackRow.rating, order: order)
-
-        case .addedAt:
-            KeyPathComparator(\TrackRow.addedAt, order: order)
-
-        case .trackNumber:
-            KeyPathComparator(\TrackRow.trackNumber, order: order)
-
-        case .trackTotal:
-            KeyPathComparator(\TrackRow.trackTotal, order: order)
-
-        case .databaseID:
-            KeyPathComparator(\TrackRow.databaseID, order: order)
-        }
-    }
-
-    private static let keyPathToColumn: [AnyKeyPath: TrackSortColumn] = [
-        \TrackRow.title: .title,
-        \TrackRow.artistName: .artist,
-        \TrackRow.albumName: .album,
-        \TrackRow.genre: .genre,
-        \TrackRow.year: .year,
-        \TrackRow.duration: .duration,
-        \TrackRow.playCount: .playCount,
-        \TrackRow.rating: .rating,
-        \TrackRow.addedAt: .addedAt,
-        \TrackRow.trackNumber: .trackNumber,
-        \TrackRow.trackTotal: .trackTotal,
-        \TrackRow.databaseID: .databaseID,
-    ]
-
-    /// Reverse of `comparator(for:order:)` — recovers the persisted
-    /// column identifier from a live comparator so `LibraryViewModel`
-    /// can serialise `UIStateV1` without a parallel source of truth.
-    private static func column(for comparator: KeyPathComparator<TrackRow>) -> TrackSortColumn? {
-        self.keyPathToColumn[comparator.keyPath]
     }
 }

@@ -111,6 +111,120 @@ public final class DuplicateReviewViewModel: ObservableObject, Identifiable {
         var count: Int32
     }
 
+    private struct ProbeResult {
+        let slot: Int
+        let hash: UInt64
+        let matchedEntry: Int?
+    }
+
+    @MainActor
+    private struct DuplicateArena {
+        let mask: Int
+        var buckets: ContiguousArray<Int32>
+        var entries: ContiguousArray<ArenaEntry>
+        var arena: [UInt8] = []
+        var nextInGroup: ContiguousArray<Int32>
+        var duplicateEntryIndices = ContiguousArray<Int32>()
+
+        init(trackCount: Int) {
+            var tableSize = 16
+            while tableSize < trackCount * 2 {
+                tableSize <<= 1
+            }
+            self.mask = tableSize - 1
+            self.buckets = ContiguousArray<Int32>(repeating: -1, count: tableSize)
+            self.entries = ContiguousArray<ArenaEntry>()
+            self.entries.reserveCapacity(trackCount)
+            self.arena.reserveCapacity(trackCount * 24)
+            self.nextInGroup = ContiguousArray<Int32>(repeating: -1, count: trackCount)
+        }
+
+        mutating func insert(track: Track, index idx: Int, artistKeyID: UInt32) {
+            let titleSpan: (offset: UInt32, length: UInt32) = if let title = track.title {
+                DuplicateReviewViewModel.appendNormalizedTitle(title, into: &self.arena)
+            } else {
+                (UInt32(self.arena.count), 0)
+            }
+            let duration = Int(track.duration)
+            let tOff = Int(titleSpan.offset)
+            let tLen = Int(titleSpan.length)
+            let probe = self.probe(tOff: tOff, tLen: tLen, artistKeyID: artistKeyID, duration: duration)
+            if let matchedEntryIdx = probe.matchedEntry {
+                if tLen > 0 {
+                    self.arena.removeLast(tLen)
+                }
+                if self.entries[matchedEntryIdx].count == 1 {
+                    self.duplicateEntryIndices.append(Int32(matchedEntryIdx))
+                }
+                let prevTail = Int(self.entries[matchedEntryIdx].lastTrackIndex)
+                self.nextInGroup[prevTail] = Int32(idx)
+                self.entries[matchedEntryIdx].lastTrackIndex = Int32(idx)
+                self.entries[matchedEntryIdx].count &+= 1
+            } else {
+                self.buckets[probe.slot] = Int32(self.entries.count)
+                self.entries.append(
+                    ArenaEntry(
+                        hash: probe.hash,
+                        titleOffset: titleSpan.offset,
+                        titleLength: titleSpan.length,
+                        artistKeyID: artistKeyID,
+                        duration: duration,
+                        firstTrackIndex: Int32(idx),
+                        lastTrackIndex: Int32(idx),
+                        count: 1
+                    )
+                )
+            }
+        }
+
+        private func probe(
+            tOff: Int,
+            tLen: Int,
+            artistKeyID: UInt32,
+            duration: Int
+        ) -> ProbeResult {
+            self.arena.withUnsafeBufferPointer { aBuf in
+                let base = aBuf.baseAddress
+                let tPtr = base.map { $0 + tOff }
+                let hash = DuplicateReviewViewModel.mixHash(
+                    titlePtr: tLen > 0 ? tPtr : nil,
+                    titleLen: tLen,
+                    artistKeyID: artistKeyID,
+                    duration: duration
+                )
+                var slot = Int(truncatingIfNeeded: hash) & self.mask
+                while true {
+                    let eIdx = Int(self.buckets[slot])
+                    if eIdx == -1 {
+                        return ProbeResult(slot: slot, hash: hash, matchedEntry: nil)
+                    }
+                    let entry = self.entries[eIdx]
+                    if entry.hash == hash,
+                       entry.artistKeyID == artistKeyID,
+                       entry.duration == duration,
+                       Int(entry.titleLength) == tLen,
+                       Self.bytesMatch(base: base, offsetA: Int(entry.titleOffset), offsetB: tOff, length: tLen) {
+                        return ProbeResult(slot: slot, hash: hash, matchedEntry: eIdx)
+                    }
+                    slot = (slot + 1) & self.mask
+                }
+            }
+        }
+
+        private static func bytesMatch(
+            base: UnsafePointer<UInt8>?,
+            offsetA: Int,
+            offsetB: Int,
+            length: Int
+        ) -> Bool {
+            if length == 0 {
+                return true
+            }
+            guard let base else { return false }
+            return memcmp(base + offsetA, base + offsetB, length) == 0
+        }
+    }
+
     @inline(__always)
     private static func mixHash(
         titlePtr: UnsafePointer<UInt8>?,
@@ -119,46 +233,50 @@ public final class DuplicateReviewViewModel: ObservableObject, Identifiable {
         duration: Int
     ) -> UInt64 {
         // Fast FNV-1a-style 64-bit hash over normalized UTF-8 bytes + artistKeyID + duration.
-        var h: UInt64 = 14_695_981_039_346_656_037
+        var hash: UInt64 = 14_695_981_039_346_656_037
         if let ptr = titlePtr {
-            for i in 0..<titleLen {
-                h ^= UInt64(ptr[i])
-                h = h &* 1_099_511_628_211
+            for idx in 0 ..< titleLen {
+                hash ^= UInt64(ptr[idx])
+                hash = hash &* 1_099_511_628_211
             }
         }
-        h ^= UInt64(artistKeyID) &* 0x9E37_79B9_7F4A_7C15
-        h = h &* 1_099_511_628_211
-        h ^= UInt64(bitPattern: Int64(duration)) &* 0xBF58_476D_1CE4_E5B9
-        h ^= h >> 30
-        h = h &* 0xBF58_476D_1CE4_E5B9
-        h ^= h >> 27
-        return h
+        hash ^= UInt64(artistKeyID) &* 0x9E37_79B9_7F4A_7C15
+        hash = hash &* 1_099_511_628_211
+        hash ^= UInt64(bitPattern: Int64(duration)) &* 0xBF58_476D_1CE4_E5B9
+        hash ^= hash >> 30
+        hash = hash &* 0xBF58_476D_1CE4_E5B9
+        hash ^= hash >> 27
+        return hash
     }
 
     @inline(__always)
     private static func normalizeArtist(_ raw: String) -> String {
-        let fast: String?? = raw.utf8.withContiguousStorageIfAvailable { (buf) -> String? in
-            let n = buf.count
-            guard n > 0 else { return "" }
-            let p = buf.baseAddress!
+        let fast: String?? = raw.utf8.withContiguousStorageIfAvailable { buf -> String? in
+            let count = buf.count
+            guard count > 0 else { return "" }
+            guard let ptr = buf.baseAddress else { return nil }
             var hasUpper = false
-            for idx in 0..<n {
-                let b = p[idx]
-                if b >= 0x80 { return nil }
-                if b >= 0x41 && b <= 0x5A { hasUpper = true }
+            for idx in 0 ..< count {
+                let byte = ptr[idx]
+                if byte >= 0x80 {
+                    return nil
+                }
+                if byte >= 0x41, byte <= 0x5A {
+                    hasUpper = true
+                }
             }
             guard hasUpper else { return raw }
-            let bytes = [UInt8](unsafeUninitializedCapacity: n) { out, count in
-                let dst = out.baseAddress!
-                for i in 0..<n {
-                    let b = p[i]
-                    dst[i] = (b >= 0x41 && b <= 0x5A) ? (b | 0x20) : b
+            let bytes = [UInt8](unsafeUninitializedCapacity: count) { out, outCount in
+                guard let dst = out.baseAddress else { return }
+                for idx in 0 ..< count {
+                    let byte = ptr[idx]
+                    dst[idx] = (byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte
                 }
-                count = n
+                outCount = count
             }
-            return String(decoding: bytes, as: UTF8.self)
+            return String(bytes: bytes, encoding: .utf8)
         }
-        return (fast ?? nil) ?? raw.lowercased()
+        return fast.flatMap(\.self) ?? raw.lowercased()
     }
 
     /// Writes trimmed, lowercased UTF-8 bytes of `raw` into `arena`, returning
@@ -169,57 +287,39 @@ public final class DuplicateReviewViewModel: ObservableObject, Identifiable {
         into arena: inout [UInt8]
     ) -> (offset: UInt32, length: UInt32) {
         let startOffset = arena.count
-        let handled: UInt32? = raw.utf8.withContiguousStorageIfAvailable { (buf) -> UInt32? in
-            let n = buf.count
-            guard n > 0 else { return 0 }
-            let p = buf.baseAddress!
+        let handled: UInt32?? = raw.utf8.withContiguousStorageIfAvailable { buf -> UInt32? in
+            let count = buf.count
+            guard count > 0 else { return 0 }
+            guard let ptr = buf.baseAddress else { return nil }
             var start = 0
-            while start < n {
-                let b = p[start]
-                if b == 0x20 || b == 0x09 {
-                    start += 1
-                } else {
-                    break
-                }
+            while start < count, ptr[start] == 0x20 || ptr[start] == 0x09 {
+                start += 1
             }
-            var end = n
-            while end > start {
-                let b = p[end - 1]
-                if b == 0x20 || b == 0x09 {
-                    end -= 1
-                } else {
-                    break
-                }
+            var end = count
+            while end > start, ptr[end - 1] == 0x20 || ptr[end - 1] == 0x09 {
+                end -= 1
             }
             guard start < end else { return 0 }
             let len = end - start
-            for idx in start..<end where p[idx] >= 0x80 {
+            for idx in start ..< end where ptr[idx] >= 0x80 {
                 return nil
             }
             arena.reserveCapacity(startOffset + len)
-            for idx in start..<end {
-                let b = p[idx]
-                arena.append((b >= 0x41 && b <= 0x5A) ? (b | 0x20) : b)
+            for idx in start ..< end {
+                let byte = ptr[idx]
+                arena.append((byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte)
             }
             return UInt32(len)
-        } ?? nil
-
-        if let len = handled {
+        }
+        if let len = handled.flatMap(\.self) {
             return (UInt32(startOffset), len)
         }
         let normalized = raw.trimmingCharacters(in: .whitespaces).lowercased()
-        let utf8 = normalized.utf8
-        arena.append(contentsOf: utf8)
+        arena.append(contentsOf: normalized.utf8)
         return (UInt32(startOffset), UInt32(arena.count - startOffset))
     }
 
-    static func findDuplicates(
-        tracks: [Track],
-        artistNames: [Int64: String]
-    ) -> [DuplicateGroup] {
-        guard tracks.count >= 2 else { return [] }
-
-        // Deduplicate normalized artist names into compact integer IDs (0 = no artist).
+    private static func buildArtistKeyIDs(_ artistNames: [Int64: String]) -> [Int64: UInt32] {
         var artistNameToKeyID: [String: UInt32] = ["": 0]
         artistNameToKeyID.reserveCapacity(artistNames.count + 1)
         var artistIDToKeyID: [Int64: UInt32] = [:]
@@ -235,127 +335,45 @@ public final class DuplicateReviewViewModel: ObservableObject, Identifiable {
                 nextArtistKeyID &+= 1
             }
         }
+        return artistIDToKeyID
+    }
 
-        // Open-addressing power-of-2 hash table over zero-ARC flat byte arena.
-        let n = tracks.count
-        var tableSize = 16
-        while tableSize < n * 2 {
-            tableSize <<= 1
+    static func findDuplicates(
+        tracks: [Track],
+        artistNames: [Int64: String]
+    ) -> [DuplicateGroup] {
+        guard tracks.count >= 2 else { return [] }
+        let artistIDToKeyID = Self.buildArtistKeyIDs(artistNames)
+        var table = DuplicateArena(trackCount: tracks.count)
+        for idx in tracks.indices {
+            let artistKeyID = tracks[idx].artistID.flatMap { artistIDToKeyID[$0] } ?? 0
+            table.insert(track: tracks[idx], index: idx, artistKeyID: artistKeyID)
         }
-        let mask = tableSize - 1
-        var buckets = ContiguousArray<Int32>(repeating: -1, count: tableSize)
-        var entries = ContiguousArray<ArenaEntry>()
-        entries.reserveCapacity(n)
-        var arena: [UInt8] = []
-        arena.reserveCapacity(n * 24)
-
-        var nextInGroup = ContiguousArray<Int32>(repeating: -1, count: n)
-        var duplicateEntryIndices = ContiguousArray<Int32>()
-
-        tracks.withUnsafeBufferPointer { trackBuf in
-            for idx in 0..<n {
-                let titleSpan: (offset: UInt32, length: UInt32)
-                if let title = trackBuf[idx].title {
-                    titleSpan = Self.appendNormalizedTitle(title, into: &arena)
-                } else {
-                    titleSpan = (UInt32(arena.count), 0)
-                }
-                let artistKeyID = trackBuf[idx].artistID.flatMap { artistIDToKeyID[$0] } ?? 0
-                let duration = Int(trackBuf[idx].duration)
-                let tOff = Int(titleSpan.offset)
-                let tLen = Int(titleSpan.length)
-
-                var slot = 0
-                var hash: UInt64 = 0
-                var matchedEntryIdx = -1
-                arena.withUnsafeBufferPointer { aBuf in
-                    let base = aBuf.baseAddress
-                    let tPtr = base.map { $0 + tOff }
-                    hash = Self.mixHash(
-                        titlePtr: tLen > 0 ? tPtr : nil,
-                        titleLen: tLen,
-                        artistKeyID: artistKeyID,
-                        duration: duration
-                    )
-                    slot = Int(truncatingIfNeeded: hash) & mask
-                    while true {
-                        let eIdx = Int(buckets[slot])
-                        if eIdx == -1 { break }
-                        let e = entries[eIdx]
-                        if e.hash == hash
-                            && e.artistKeyID == artistKeyID
-                            && e.duration == duration
-                            && Int(e.titleLength) == tLen
-                            && (tLen == 0 || (base != nil && memcmp(base! + Int(e.titleOffset), base! + tOff, tLen) == 0))
-                        {
-                            matchedEntryIdx = eIdx
-                            break
-                        }
-                        slot = (slot + 1) & mask
-                    }
-                }
-
-                if matchedEntryIdx >= 0 {
-                    // Roll back duplicate title bytes from arena to keep memory tight.
-                    if tLen > 0 { arena.removeLast(tLen) }
-                    if entries[matchedEntryIdx].count == 1 {
-                        duplicateEntryIndices.append(Int32(matchedEntryIdx))
-                    }
-                    let prevTail = Int(entries[matchedEntryIdx].lastTrackIndex)
-                    nextInGroup[prevTail] = Int32(idx)
-                    entries[matchedEntryIdx].lastTrackIndex = Int32(idx)
-                    entries[matchedEntryIdx].count &+= 1
-                } else {
-                    buckets[slot] = Int32(entries.count)
-                    entries.append(
-                        ArenaEntry(
-                            hash: hash,
-                            titleOffset: titleSpan.offset,
-                            titleLength: titleSpan.length,
-                            artistKeyID: artistKeyID,
-                            duration: duration,
-                            firstTrackIndex: Int32(idx),
-                            lastTrackIndex: Int32(idx),
-                            count: 1
-                        )
-                    )
-                }
-            }
-        }
-
-        guard !duplicateEntryIndices.isEmpty else { return [] }
+        guard !table.duplicateEntryIndices.isEmpty else { return [] }
         let unknown = L10n.string("Unknown")
-        let groupCount = duplicateEntryIndices.count
-        var groupTitles: [String] = []
-        groupTitles.reserveCapacity(groupCount)
-        tracks.withUnsafeBufferPointer { trackBuf in
-            for eIdx in duplicateEntryIndices {
-                let firstIdx = Int(entries[Int(eIdx)].firstTrackIndex)
-                groupTitles.append(trackBuf[firstIdx].title ?? unknown)
-            }
+        let groupTitles = table.duplicateEntryIndices.map { eIdx in
+            tracks[Int(table.entries[Int(eIdx)].firstTrackIndex)].title ?? unknown
         }
         let order = TrackRowFastSort.sortedIndicesLocalized(groupTitles)
         var groups: [DuplicateGroup] = []
-        groups.reserveCapacity(groupCount)
-        tracks.withUnsafeBufferPointer { trackBuf in
-            for gPos in order {
-                let entry = entries[Int(duplicateEntryIndices[gPos])]
-                var groupTracks: [Track] = []
-                groupTracks.reserveCapacity(Int(entry.count))
-                var cur = Int(entry.firstTrackIndex)
-                while cur != -1 {
-                    groupTracks.append(trackBuf[cur])
-                    cur = Int(nextInGroup[cur])
-                }
-                let artist = trackBuf[Int(entry.firstTrackIndex)].artistID.flatMap { artistNames[$0] } ?? ""
-                groups.append(
-                    DuplicateGroup(
-                        tracks: groupTracks,
-                        representativeTitle: groupTitles[gPos],
-                        representativeArtist: artist
-                    )
-                )
+        groups.reserveCapacity(groupTitles.count)
+        for gPos in order {
+            let entry = table.entries[Int(table.duplicateEntryIndices[gPos])]
+            var groupTracks: [Track] = []
+            groupTracks.reserveCapacity(Int(entry.count))
+            var cur = Int(entry.firstTrackIndex)
+            while cur != -1 {
+                groupTracks.append(tracks[cur])
+                cur = Int(table.nextInGroup[cur])
             }
+            let artist = tracks[Int(entry.firstTrackIndex)].artistID.flatMap { artistNames[$0] } ?? ""
+            groups.append(
+                DuplicateGroup(
+                    tracks: groupTracks,
+                    representativeTitle: groupTitles[gPos],
+                    representativeArtist: artist
+                )
+            )
         }
         return groups
     }

@@ -155,21 +155,50 @@ public struct TrackRow: Identifiable, Hashable, Sendable {
     @inline(__always)
     private static func uppercasedFormat(_ format: String) -> String {
         switch format {
-        case "flac", "FLAC": "FLAC"
-        case "mp3", "MP3": "MP3"
-        case "m4a", "M4A": "M4A"
-        case "aac", "AAC": "AAC"
-        case "alac", "ALAC": "ALAC"
-        case "wav", "WAV": "WAV"
-        case "aiff", "AIFF": "AIFF"
-        case "aif", "AIF": "AIF"
-        case "ogg", "OGG": "OGG"
-        case "opus", "OPUS": "OPUS"
-        case "dsf", "DSF": "DSF"
-        case "dff", "DFF": "DFF"
-        case "wv", "WV": "WV"
-        case "ape", "APE": "APE"
-        default: format.uppercased()
+        case "flac", "FLAC":
+            "FLAC"
+
+        case "mp3", "MP3":
+            "MP3"
+
+        case "m4a", "M4A":
+            "M4A"
+
+        case "aac", "AAC":
+            "AAC"
+
+        case "alac", "ALAC":
+            "ALAC"
+
+        case "wav", "WAV":
+            "WAV"
+
+        case "aiff", "AIFF":
+            "AIFF"
+
+        case "aif", "AIF":
+            "AIF"
+
+        case "ogg", "OGG":
+            "OGG"
+
+        case "opus", "OPUS":
+            "OPUS"
+
+        case "dsf", "DSF":
+            "DSF"
+
+        case "dff", "DFF":
+            "DFF"
+
+        case "wv", "WV":
+            "WV"
+
+        case "ape", "APE":
+            "APE"
+
+        default:
+            format.uppercased()
         }
     }
 }
