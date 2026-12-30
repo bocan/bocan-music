@@ -8,6 +8,7 @@ import Observation
 /// forwarding updates off the main actor to ``DiscordRPCService``.
 @MainActor
 public final class DiscordRPCController {
+    /// The underlying Discord Rich Presence service actor.
     public let service: DiscordRPCService
 
     private weak var vm: NowPlayingViewModel?
@@ -17,6 +18,7 @@ public final class DiscordRPCController {
     private nonisolated(unsafe) var defaultsObserver: NSObjectProtocol?
     private var isTracking = false
 
+    /// Creates a controller forwarding state updates to `service`.
     public init(service: DiscordRPCService = DiscordRPCService()) {
         self.service = service
     }

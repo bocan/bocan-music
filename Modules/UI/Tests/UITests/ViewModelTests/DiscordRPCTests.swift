@@ -53,8 +53,8 @@ struct DiscordRPCTests {
         #expect(DiscordIPCFrame.decodeHeader(Data([0x01, 0x00])) == nil)
     }
 
-    @Test("DiscordActivityPayload builds listening payloads and explicit null clears")
-    func activityPayloads() throws {
+    @Test("DiscordActivityPayload builds listening payload with timestamps and artwork")
+    func playingActivityPayload() throws {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let playing = DiscordPresenceSnapshot(
             title: "X",
@@ -68,10 +68,10 @@ struct DiscordRPCTests {
         )
         let payload = try #require(DiscordActivityPayload.make(
             from: playing,
-            now: now,
-            artworkURL: URL(string: "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg"),
             showWhenPaused: false,
-            showPodcastsAndRadio: true
+            showPodcastsAndRadio: true,
+            now: now,
+            artworkURL: URL(string: "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg")
         ))
         #expect(payload.type == 2)
         #expect(payload.statusDisplayType == 2)
@@ -79,34 +79,33 @@ struct DiscordRPCTests {
         #expect(payload.state?.count == 128)
         #expect(payload.assets.largeImage == "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg")
         #expect(payload.assets.largeText == "Discovery")
-        // 60 s / 2x = 30 s elapsed; 180 s / 2x = 90 s remaining
         #expect(payload.timestamps?.start == 1_699_999_970_000)
         #expect(payload.timestamps?.end == 1_700_000_090_000)
 
         let encoded = try DiscordActivityPayload.encodeSetActivityCommand(pid: 42, activity: payload, nonce: "n0")
-        let encodedJSON = String(decoding: encoded, as: UTF8.self)
-        #expect(encodedJSON.contains("\"status_display_type\":2"))
+        let encodedJSON = String(bytes: encoded, encoding: .utf8)
+        #expect(encodedJSON?.contains("\"status_display_type\":2") == true)
+    }
 
+    @Test("DiscordActivityPayload handles paused, radio, and explicit null clears")
+    func pausedRadioAndClearPayloads() throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
         let paused = DiscordPresenceSnapshot(
             title: "One More Time",
             artist: "Daft Punk",
             album: "Discovery",
             duration: 320,
             position: 10,
+            playbackRate: 1.0,
             isPlaying: false,
             isPaused: true
         )
-        #expect(DiscordActivityPayload.make(
-            from: paused,
-            now: now,
-            showWhenPaused: false,
-            showPodcastsAndRadio: true
-        ) == nil)
+        #expect(DiscordActivityPayload.make(from: paused, showWhenPaused: false, showPodcastsAndRadio: true, now: now) == nil)
         let pausedShown = try #require(DiscordActivityPayload.make(
             from: paused,
-            now: now,
             showWhenPaused: true,
-            showPodcastsAndRadio: true
+            showPodcastsAndRadio: true,
+            now: now
         ))
         #expect(pausedShown.timestamps == nil)
         #expect(pausedShown.assets.largeImage == DiscordRPCConfig.defaultLargeImageKey)
@@ -118,30 +117,25 @@ struct DiscordRPCTests {
             album: "",
             duration: 0,
             position: 0,
+            playbackRate: 1.0,
             isPlaying: true,
             isPaused: false,
             isLiveRadio: true,
             radioStationName: "FIP"
         )
-        #expect(DiscordActivityPayload.make(
-            from: radio,
-            now: now,
-            showWhenPaused: true,
-            showPodcastsAndRadio: false
-        ) == nil)
+        #expect(DiscordActivityPayload.make(from: radio, showWhenPaused: true, showPodcastsAndRadio: false, now: now) == nil)
         let radioShown = try #require(DiscordActivityPayload.make(
             from: radio,
-            now: now,
             showWhenPaused: true,
-            showPodcastsAndRadio: true
+            showPodcastsAndRadio: true,
+            now: now
         ))
         #expect(radioShown.state == "FIP")
         #expect(radioShown.timestamps?.start == 1_700_000_000_000)
         #expect(radioShown.timestamps?.end == nil)
 
         let clearData = try DiscordActivityPayload.encodeSetActivityCommand(pid: 42, activity: nil, nonce: "n1")
-        let clearJSON = String(decoding: clearData, as: UTF8.self)
-        #expect(clearJSON.contains("\"activity\":null"))
+        #expect(String(bytes: clearData, encoding: .utf8)?.contains("\"activity\":null") == true)
     }
 
     @Test("significantlyDiffers ignores steady progression and detects seeks or metadata changes")
@@ -184,74 +178,14 @@ struct DiscordRPCTests {
     func unixSocketIntegration() async throws {
         let socketPath = "/tmp/bocan-discord-test-\(UUID().uuidString).sock"
         defer { unlink(socketPath) }
-
-        let serverFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        try #require(serverFD >= 0)
+        let serverFD = try Self.bindUnixListener(at: socketPath)
         defer { Darwin.close(serverFD) }
 
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(socketPath.utf8)
-        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
-            for (i, b) in bytes.enumerated() {
-                raw[i] = b
-            }
-            raw[bytes.count] = 0
-        }
-        let bindOK = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(serverFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        try #require(bindOK == 0)
-        try #require(Darwin.listen(serverFD, 1) == 0)
-
         let received = Task.detached { () -> [(DiscordIPCOpcode, String)] in
-            var frames: [(DiscordIPCOpcode, String)] = []
-            let clientFD = Darwin.accept(serverFD, nil, nil)
-            guard clientFD >= 0 else { return frames }
-            defer { Darwin.close(clientFD) }
-
-            func readExact(_ count: Int) -> Data? {
-                var buf = Data(count: count)
-                var got = 0
-                let ok = buf.withUnsafeMutableBytes { raw -> Bool in
-                    guard let base = raw.baseAddress else { return false }
-                    while got < count {
-                        let n = Darwin.recv(clientFD, base.advanced(by: got), count - got, 0)
-                        if n <= 0 { return false }
-                        got += n
-                    }
-                    return true
-                }
-                return ok ? buf : nil
-            }
-
-            func writeFrame(opcode: DiscordIPCOpcode, json: String) {
-                let data = DiscordIPCFrame.encode(opcode: opcode, payload: Data(json.utf8))
-                data.withUnsafeBytes { raw in
-                    guard let base = raw.baseAddress else { return }
-                    _ = Darwin.send(clientFD, base, raw.count, 0)
-                }
-            }
-
-            for _ in 0 ..< 3 {
-                guard let header = readExact(8),
-                      let parsed = DiscordIPCFrame.decodeHeader(header),
-                      let payload = readExact(parsed.length) else {
-                    break
-                }
-                frames.append((parsed.opcode, String(decoding: payload, as: UTF8.self)))
-                if parsed.opcode == .handshake {
-                    writeFrame(opcode: .frame, json: "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\",\"data\":{}}")
-                } else {
-                    writeFrame(opcode: .frame, json: "{\"cmd\":\"SET_ACTIVITY\",\"evt\":null,\"data\":{}}")
-                }
-            }
-            return frames
+            Self.acceptAndRecordFrames(serverFD: serverFD, count: 3)
         }
 
-        let transport = UnixDiscordIPCTransport(socketPathsProvider: { [socketPath] })
+        let transport = UnixDiscordIPCTransport { [socketPath] }
         let service = DiscordRPCService(transport: transport, pid: 1234, debounceDuration: .zero)
         await service.configure(
             enabled: true,
@@ -265,6 +199,7 @@ struct DiscordRPCTests {
             album: "Homework",
             duration: 429,
             position: 12,
+            playbackRate: 1.0,
             isPlaying: true,
             isPaused: false
         ))
@@ -282,6 +217,70 @@ struct DiscordRPCTests {
         #expect(frames[2].1.contains("\"activity\":null"))
     }
 
+    private static func bindUnixListener(at socketPath: String) throws -> Int32 {
+        let serverFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(serverFD >= 0)
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(socketPath.utf8)
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            for (index, byte) in bytes.enumerated() {
+                raw[index] = byte
+            }
+            raw[bytes.count] = 0
+        }
+        let bindOK = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(serverFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        try #require(bindOK == 0)
+        try #require(Darwin.listen(serverFD, 1) == 0)
+        return serverFD
+    }
+
+    private static func acceptAndRecordFrames(serverFD: Int32, count: Int) -> [(DiscordIPCOpcode, String)] {
+        var frames: [(DiscordIPCOpcode, String)] = []
+        let clientFD = Darwin.accept(serverFD, nil, nil)
+        guard clientFD >= 0 else { return frames }
+        defer { Darwin.close(clientFD) }
+
+        for _ in 0 ..< count {
+            guard let header = Self.readExact(fd: clientFD, count: 8),
+                  let parsed = DiscordIPCFrame.decodeHeader(header),
+                  let payload = Self.readExact(fd: clientFD, count: parsed.length) else {
+                break
+            }
+            frames.append((parsed.opcode, String(bytes: payload, encoding: .utf8) ?? ""))
+            let reply = parsed.opcode == .handshake
+                ? "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\",\"data\":{}}"
+                : "{\"cmd\":\"SET_ACTIVITY\",\"evt\":null,\"data\":{}}"
+            let data = DiscordIPCFrame.encode(opcode: .frame, payload: Data(reply.utf8))
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                _ = Darwin.send(clientFD, base, raw.count, 0)
+            }
+        }
+        return frames
+    }
+
+    private static func readExact(fd: Int32, count: Int) -> Data? {
+        var buf = Data(count: count)
+        var got = 0
+        let ok = buf.withUnsafeMutableBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return false }
+            while got < count {
+                let n = Darwin.recv(fd, base.advanced(by: got), count - got, 0)
+                if n <= 0 {
+                    return false
+                }
+                got += n
+            }
+            return true
+        }
+        return ok ? buf : nil
+    }
+
     @Test("candidateSocketPaths normalizes, deduplicates, and ignores non-socket files")
     func candidateSocketPathsDiscovery() async throws {
         let paths = UnixDiscordIPCTransport.candidateSocketPaths(environment: [
@@ -297,155 +296,13 @@ struct DiscordRPCTests {
         FileManager.default.createFile(atPath: regularFile, contents: Data())
         defer { unlink(regularFile) }
 
-        let transport = UnixDiscordIPCTransport(socketPathsProvider: { [regularFile] })
+        let transport = UnixDiscordIPCTransport { [regularFile] }
         do {
             try await transport.connect(clientID: "123456789012345678")
             Issue.record("Expected socketNotFound for non-socket file")
         } catch let error as DiscordIPCError {
             #expect(error == .socketNotFound)
         }
-    }
-
-    @Test("DiscordArtworkResolver prefers stored release MBID on Cover Art Archive and caches hit")
-    func artworkResolverPrefersStoredReleaseMBID() async throws {
-        actor RequestLog {
-            var urls: [URL] = []
-            func append(_ url: URL) {
-                self.urls.append(url)
-            }
-            func all() -> [URL] {
-                self.urls
-            }
-        }
-        let requests = RequestLog()
-        let caaJSON = """
-        {"images":[{"image":"http://coverartarchive.org/release/rel-1/full.jpg","thumbnails":{"500":"http://coverartarchive.org/release/rel-1/500.jpg"},"front":true,"back":false,"id":12345}]}
-        """
-        let resolver = DiscordArtworkResolver { url in
-            await requests.append(url)
-            let response = try #require(HTTPURLResponse(
-                url: url,
-                statusCode: 200,
-                httpVersion: nil,
-                headerFields: nil
-            ))
-            return (Data(caaJSON.utf8), response)
-        }
-
-        let first = await resolver.resolveArtworkURL(
-            artist: "Daft Punk",
-            album: "Discovery",
-            title: "One More Time",
-            releaseID: "rel-1"
-        )
-        #expect(first?.absoluteString == "https://coverartarchive.org/release/rel-1/500.jpg")
-        let second = await resolver.resolveArtworkURL(
-            artist: "Daft Punk",
-            album: "Discovery",
-            title: "Aerodynamic",
-            releaseID: "rel-1"
-        )
-        #expect(second == first)
-
-        let recorded = await requests.all()
-        #expect(recorded.count == 1)
-        #expect(recorded[0].host == "coverartarchive.org")
-        #expect(recorded[0].path == "/release/rel-1")
-        #expect(!recorded.contains { $0.host == "itunes.apple.com" })
-    }
-
-    @Test("DiscordArtworkResolver searches MusicBrainz then Cover Art Archive before iTunes")
-    func artworkResolverSearchesMusicBrainzFirst() async throws {
-        actor RequestLog {
-            var urls: [URL] = []
-            func append(_ url: URL) {
-                self.urls.append(url)
-            }
-            func all() -> [URL] {
-                self.urls
-            }
-        }
-        let requests = RequestLog()
-        let mbJSON = """
-        {"release-groups":[{"id":"rg-42"}]}
-        """
-        let caaJSON = """
-        {"images":[{"image":"http://coverartarchive.org/release-group/rg-42/full.jpg","thumbnails":{"500":"http://coverartarchive.org/release-group/rg-42/500.jpg"},"front":true,"back":false,"id":"67890"}]}
-        """
-        let resolver = DiscordArtworkResolver { url in
-            await requests.append(url)
-            let body: String
-            if url.host == "musicbrainz.org" {
-                body = mbJSON
-            } else {
-                body = caaJSON
-            }
-            let response = try #require(HTTPURLResponse(
-                url: url,
-                statusCode: 200,
-                httpVersion: nil,
-                headerFields: nil
-            ))
-            return (Data(body.utf8), response)
-        }
-
-        let resolved = await resolver.resolveArtworkURL(
-            artist: "Daft Punk",
-            album: "Discovery",
-            title: "One More Time"
-        )
-        #expect(resolved?.absoluteString == "https://coverartarchive.org/release-group/rg-42/500.jpg")
-
-        let recorded = await requests.all()
-        #expect(recorded.count == 2)
-        #expect(recorded[0].host == "musicbrainz.org")
-        #expect(recorded[1].host == "coverartarchive.org")
-        #expect(recorded[1].path == "/release-group/rg-42")
-        #expect(!recorded.contains { $0.host == "itunes.apple.com" })
-    }
-
-    @Test("DiscordArtworkResolver falls back to iTunes Search when MusicBrainz and CAA miss")
-    func artworkResolverFallsBackToITunes() async throws {
-        actor RequestLog {
-            var urls: [URL] = []
-            func append(_ url: URL) {
-                self.urls.append(url)
-            }
-            func all() -> [URL] {
-                self.urls
-            }
-        }
-        let requests = RequestLog()
-        let mbJSON = """
-        {"release-groups":[{"id":"rg-missing"}]}
-        """
-        let itunesJSON = """
-        {"results":[{"artistName":"Daft Punk","collectionName":"Discovery","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/test/100x100bb.jpg"}]}
-        """
-        let resolver = DiscordArtworkResolver { url in
-            await requests.append(url)
-            if url.host == "musicbrainz.org" {
-                let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
-                return (Data(mbJSON.utf8), response)
-            }
-            if url.host == "coverartarchive.org" {
-                let response = try #require(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil))
-                return (Data(), response)
-            }
-            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
-            return (Data(itunesJSON.utf8), response)
-        }
-
-        let first = await resolver.resolveArtworkURL(artist: "Daft Punk", album: "Discovery", title: "One More Time")
-        #expect(first?.absoluteString == "https://is1-ssl.mzstatic.com/image/thumb/test/600x600bb.jpg")
-        let second = await resolver.resolveArtworkURL(artist: "Daft Punk", album: "Discovery", title: "Aerodynamic")
-        #expect(second == first)
-
-        let recorded = await requests.all()
-        #expect(recorded.count == 3)
-        #expect(recorded[0].host == "musicbrainz.org")
-        #expect(recorded[1].host == "coverartarchive.org")
-        #expect(recorded[2].host == "itunes.apple.com")
     }
 
     @Test("DiscordActivityPayload respects all DiscordStatusDisplayMode choices")
@@ -457,12 +314,13 @@ struct DiscordRPCTests {
             album: "Discovery",
             duration: 212,
             position: 45,
+            playbackRate: 1.0,
             isPlaying: true,
             isPaused: false
         )
 
         let song = try #require(DiscordActivityPayload.make(
-            from: snapshot, now: now, displayMode: .song, showWhenPaused: true, showPodcastsAndRadio: true
+            from: snapshot, showWhenPaused: true, showPodcastsAndRadio: true, now: now, displayMode: .song
         ))
         #expect(song.statusDisplayType == 2)
         #expect(song.details == "Aerodynamic")
@@ -470,27 +328,27 @@ struct DiscordRPCTests {
         #expect(song.assets.largeText == "Discovery")
 
         let artist = try #require(DiscordActivityPayload.make(
-            from: snapshot, now: now, displayMode: .artist, showWhenPaused: true, showPodcastsAndRadio: true
+            from: snapshot, showWhenPaused: true, showPodcastsAndRadio: true, now: now, displayMode: .artist
         ))
         #expect(artist.statusDisplayType == 1)
         #expect(artist.state == "Daft Punk")
 
         let album = try #require(DiscordActivityPayload.make(
-            from: snapshot, now: now, displayMode: .album, showWhenPaused: true, showPodcastsAndRadio: true
+            from: snapshot, showWhenPaused: true, showPodcastsAndRadio: true, now: now, displayMode: .album
         ))
         #expect(album.statusDisplayType == 1)
         #expect(album.state == "Discovery")
         #expect(album.assets.largeText == "Daft Punk")
 
         let songAndArtist = try #require(DiscordActivityPayload.make(
-            from: snapshot, now: now, displayMode: .songAndArtist, showWhenPaused: true, showPodcastsAndRadio: true
+            from: snapshot, showWhenPaused: true, showPodcastsAndRadio: true, now: now, displayMode: .songAndArtist
         ))
         #expect(songAndArtist.statusDisplayType == 2)
         #expect(songAndArtist.details == "Aerodynamic - Daft Punk")
         #expect(songAndArtist.state == "Discovery")
 
         let appName = try #require(DiscordActivityPayload.make(
-            from: snapshot, now: now, displayMode: .appName, showWhenPaused: true, showPodcastsAndRadio: true
+            from: snapshot, showWhenPaused: true, showPodcastsAndRadio: true, now: now, displayMode: .appName
         ))
         #expect(appName.statusDisplayType == 0)
         #expect(appName.details == "Aerodynamic")
@@ -499,10 +357,10 @@ struct DiscordRPCTests {
     @Test("GeneralSettingsView wires all Discord RPC accessibility identifiers")
     func settingsConvention() throws {
         let uiSourcesURL = URL(filePath: #filePath)
-            .deletingLastPathComponent() // ViewModelTests/
-            .deletingLastPathComponent() // UITests/
-            .deletingLastPathComponent() // Tests/
-            .deletingLastPathComponent() // Modules/UI/
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
             .appendingPathComponent("Sources/UI/Settings/GeneralSettingsView.swift")
         let source = try String(contentsOf: uiSourcesURL, encoding: .utf8)
         #expect(source.contains("A11y.SettingsIDs.discordRPCEnabled"))

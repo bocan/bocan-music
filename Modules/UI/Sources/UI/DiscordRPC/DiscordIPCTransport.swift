@@ -71,7 +71,9 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
         let len = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
         if len > 0, let terminator = buffer.firstIndex(of: 0) {
             let bytes = buffer[..<terminator].map { UInt8(bitPattern: $0) }
-            addDir(String(decoding: bytes, as: UTF8.self))
+            if let path = String(bytes: bytes, encoding: .utf8) {
+                addDir(path)
+            }
         }
 
         addDir(environment["TMPDIR"])
@@ -188,62 +190,19 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
         var sawPermissionDenied: Int32?
 
         for path in candidates {
-            var fileStat = stat()
-            if Darwin.lstat(path, &fileStat) != 0 {
-                let err = errno
-                if err == EPERM || err == EACCES {
-                    sawPermissionDenied = err
-                } else if err != ENOENT {
-                    lastError = .connectFailed(err)
-                }
-                continue
-            }
-            guard (fileStat.st_mode & S_IFMT) == S_IFSOCK else {
-                continue
-            }
+            let attempt = try self.tryConnectCandidate(path: path, clientID: clientID)
+            switch attempt {
+            case .connected:
+                return
 
-            let sock = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-            guard sock >= 0 else {
-                lastError = .connectFailed(errno)
-                continue
-            }
-
-            var noSigPipe: Int32 = 1
-            setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-
-            var timeout = timeval(tv_sec: 2, tv_usec: 0)
-            setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-            setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-
-            guard let addr = Self.makeUnixAddress(path: path) else {
-                Darwin.close(sock)
-                continue
-            }
-
-            var mutableAddr = addr
-            let connectResult = withUnsafePointer(to: &mutableAddr) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                    Darwin.connect(sock, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-                }
-            }
-
-            if connectResult == 0 {
-                self.fd = sock
-                do {
-                    try self.performHandshakeSync(clientID: clientID)
-                    return
-                } catch {
-                    self.closeSync()
-                    throw error
-                }
-            }
-
-            let err = errno
-            Darwin.close(sock)
-            if err == EPERM || err == EACCES {
+            case let .permissionDenied(err):
                 sawPermissionDenied = err
-            } else if err != ENOENT, err != ECONNREFUSED {
+
+            case let .failed(err):
                 lastError = .connectFailed(err)
+
+            case .skip:
+                continue
             }
         }
 
@@ -251,6 +210,67 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
             throw DiscordIPCError.permissionDenied(perm)
         }
         throw lastError
+    }
+
+    private enum ConnectAttempt {
+        case connected
+        case permissionDenied(Int32)
+        case failed(Int32)
+        case skip
+    }
+
+    private func tryConnectCandidate(path: String, clientID: String) throws -> ConnectAttempt {
+        var fileStat = stat()
+        if Darwin.lstat(path, &fileStat) != 0 {
+            let err = errno
+            if err == EPERM || err == EACCES {
+                return .permissionDenied(err)
+            }
+            return err == ENOENT ? .skip : .failed(err)
+        }
+        guard (fileStat.st_mode & S_IFMT) == S_IFSOCK else { return .skip }
+
+        let sock = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard sock >= 0 else { return .failed(errno) }
+        Self.configureSocketTimeouts(sock)
+
+        guard let addr = Self.makeUnixAddress(path: path) else {
+            Darwin.close(sock)
+            return .skip
+        }
+
+        var mutableAddr = addr
+        let connectResult = withUnsafePointer(to: &mutableAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.connect(sock, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+
+        if connectResult == 0 {
+            self.fd = sock
+            do {
+                try self.performHandshakeSync(clientID: clientID)
+                return .connected
+            } catch {
+                self.closeSync()
+                throw error
+            }
+        }
+
+        let err = errno
+        Darwin.close(sock)
+        if err == EPERM || err == EACCES {
+            return .permissionDenied(err)
+        }
+        return (err == ENOENT || err == ECONNREFUSED) ? .skip : .failed(err)
+    }
+
+    private static func configureSocketTimeouts(_ sock: Int32) {
+        var noSigPipe: Int32 = 1
+        setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        var timeout = timeval(tv_sec: 2, tv_usec: 0)
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     }
 
     private func performHandshakeSync(clientID: String) throws {

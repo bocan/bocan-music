@@ -108,13 +108,20 @@ public struct GeneralSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else if self.discordRPCEnabled, self.discordFetchArtwork {
-                    Text(localized: "Connects to the local Discord desktop app on this Mac and looks up album cover URLs via MusicBrainz and iTunes Search.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text(
+                        localized: """
+                        Connects to the local Discord desktop app on this Mac and \
+                        looks up album cover URLs via MusicBrainz and iTunes Search.
+                        """
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 } else {
-                    Text(localized: "Connects only to the local Discord desktop app on this Mac. No data is sent over the internet by Bòcan.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text(
+                        localized: "Connects only to the local Discord desktop app on this Mac. No data is sent over the internet by Bòcan."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
             }
         }

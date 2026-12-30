@@ -31,6 +31,7 @@ public actor DiscordRPCService {
     private var pendingDebounceTask: Task<Void, Never>?
     private var artworkTask: Task<Void, Never>?
 
+    /// Creates a service managing Discord IPC state and artwork lookups.
     public init(
         transport: any DiscordIPCTransport = UnixDiscordIPCTransport(),
         artworkResolver: DiscordArtworkResolver = DiscordArtworkResolver(),
@@ -47,6 +48,7 @@ public actor DiscordRPCService {
         self.now = now
     }
 
+    /// Returns the service's current connection and configuration status.
     public func currentStatus() -> DiscordRPCStatus {
         self.status
     }
@@ -165,62 +167,11 @@ public actor DiscordRPCService {
 
         let timestamp = self.now()
         if !self.isConnected {
-            guard self.shouldAttemptReconnect(at: timestamp) else { return }
-            self.lastConnectAttemptAt = timestamp
-            do {
-                try await self.transport.connect(clientID: clientID)
-                self.isConnected = true
-                self.status = .connected
-                self.reconnectBackoffSeconds = 5
-                self.log.info("discord.rpc.connected")
-            } catch let error as DiscordIPCError {
-                switch error {
-                case .permissionDenied:
-                    self.status = .sandboxBlocked
-                    self.reconnectBackoffSeconds = 30
-                    self.log.warning("discord.rpc.sandbox_blocked")
-
-                case .socketNotFound:
-                    self.status = .waitingForDiscord
-                    self.bumpBackoff()
-
-                default:
-                    self.status = .waitingForDiscord
-                    self.bumpBackoff()
-                    self.log.debug("discord.rpc.connect_failed", ["error": String(describing: error)])
-                }
-                return
-            } catch {
-                self.status = .waitingForDiscord
-                self.bumpBackoff()
-                self.log.debug("discord.rpc.connect_failed", ["error": String(reflecting: error)])
-                return
-            }
+            let connected = await self.connectIfNeeded(at: timestamp, clientID: clientID)
+            guard connected else { return }
         }
 
-        var resolvedArtworkURL: URL?
-        var shouldFetchInBackground: DiscordPresenceSnapshot?
-        if self.fetchArtwork, let snapshot = self.lastSnapshot, !snapshot.isLiveRadio {
-            let cached = await self.artworkResolver.cachedArtworkURL(
-                artist: snapshot.artist,
-                album: snapshot.album,
-                title: snapshot.title,
-                releaseID: snapshot.musicbrainzReleaseID,
-                releaseGroupID: snapshot.musicbrainzReleaseGroupID
-            )
-            switch cached {
-            case let .hit(url):
-                resolvedArtworkURL = url
-
-            case .miss:
-                resolvedArtworkURL = nil
-
-            case .uncached:
-                resolvedArtworkURL = nil
-                shouldFetchInBackground = snapshot
-            }
-        }
-
+        let (resolvedArtworkURL, shouldFetchInBackground) = await self.lookupCachedArtwork()
         let sent = await self.sendSnapshot(self.lastSnapshot, artworkURL: resolvedArtworkURL, at: timestamp)
         guard sent else { return }
 
@@ -239,6 +190,68 @@ public actor DiscordRPCService {
                 guard !Task.isCancelled, let url else { return }
                 await self?.applyResolvedArtwork(url, for: target)
             }
+        }
+    }
+
+    private func connectIfNeeded(at timestamp: Date, clientID: String) async -> Bool {
+        guard self.shouldAttemptReconnect(at: timestamp) else { return false }
+        self.lastConnectAttemptAt = timestamp
+        do {
+            try await self.transport.connect(clientID: clientID)
+            self.isConnected = true
+            self.status = .connected
+            self.reconnectBackoffSeconds = 5
+            self.log.info("discord.rpc.connected")
+            return true
+        } catch let error as DiscordIPCError {
+            self.handleIPCConnectError(error)
+            return false
+        } catch {
+            self.status = .waitingForDiscord
+            self.bumpBackoff()
+            self.log.debug("discord.rpc.connect_failed", ["error": String(reflecting: error)])
+            return false
+        }
+    }
+
+    private func handleIPCConnectError(_ error: DiscordIPCError) {
+        switch error {
+        case .permissionDenied:
+            self.status = .sandboxBlocked
+            self.reconnectBackoffSeconds = 30
+            self.log.warning("discord.rpc.sandbox_blocked")
+
+        case .socketNotFound:
+            self.status = .waitingForDiscord
+            self.bumpBackoff()
+
+        default:
+            self.status = .waitingForDiscord
+            self.bumpBackoff()
+            self.log.debug("discord.rpc.connect_failed", ["error": String(describing: error)])
+        }
+    }
+
+    private func lookupCachedArtwork() async -> (URL?, DiscordPresenceSnapshot?) {
+        guard self.fetchArtwork, let snapshot = self.lastSnapshot, !snapshot.isLiveRadio else {
+            return (nil, nil)
+        }
+        let cached = await self.artworkResolver.cachedArtworkURL(
+            artist: snapshot.artist,
+            album: snapshot.album,
+            title: snapshot.title,
+            releaseID: snapshot.musicbrainzReleaseID,
+            releaseGroupID: snapshot.musicbrainzReleaseGroupID
+        )
+        switch cached {
+        case let .hit(url):
+            return (url, nil)
+
+        case .miss:
+            return (nil, nil)
+
+        case .uncached:
+            return (nil, snapshot)
         }
     }
 
@@ -262,11 +275,11 @@ public actor DiscordRPCService {
         let activity = snapshot.flatMap {
             DiscordActivityPayload.make(
                 from: $0,
+                showWhenPaused: self.showWhenPaused,
+                showPodcastsAndRadio: self.showPodcastsAndRadio,
                 now: timestamp,
                 artworkURL: artworkURL,
-                displayMode: self.displayMode,
-                showWhenPaused: self.showWhenPaused,
-                showPodcastsAndRadio: self.showPodcastsAndRadio
+                displayMode: self.displayMode
             )
         }
 

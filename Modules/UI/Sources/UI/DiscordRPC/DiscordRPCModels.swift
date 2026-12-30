@@ -32,7 +32,7 @@ public enum DiscordIPCFrame: Sendable {
     /// Decodes an 8-byte Discord IPC frame header, rejecting unknown opcodes or
     /// payloads larger than ``maxPayloadBytes``.
     public static func decodeHeader(_ data: Data) -> (opcode: DiscordIPCOpcode, length: Int)? {
-        guard data.count >= Self.headerBytes else { return nil }
+        guard data.count >= self.headerBytes else { return nil }
         let start = data.startIndex
         let rawOpcode: UInt32 = (0 ..< 4).reduce(0) { acc, i in
             acc | (UInt32(data[start + i]) << (UInt32(i) * 8))
@@ -82,7 +82,7 @@ public struct DiscordPresenceSnapshot: Sendable, Equatable {
         album: String,
         duration: TimeInterval,
         position: TimeInterval,
-        playbackRate: Float = 1.0,
+        playbackRate: Float,
         isPlaying: Bool,
         isPaused: Bool,
         isPodcast: Bool = false,
@@ -138,43 +138,48 @@ public struct DiscordPresenceSnapshot: Sendable, Equatable {
 
 // MARK: - DiscordActivityPayload
 
+/// Timestamps sent inside a Discord Rich Presence `SET_ACTIVITY` payload.
+public struct DiscordActivityTimestamps: Sendable, Equatable, Encodable {
+    public let start: Int64
+    public let end: Int64?
+
+    public init(start: Int64, end: Int64? = nil) {
+        self.start = start
+        self.end = end
+    }
+}
+
+/// Asset keys and hover text sent inside a Discord Rich Presence payload.
+public struct DiscordActivityAssets: Sendable, Equatable, Encodable {
+    public let largeImage: String
+    public let largeText: String?
+    public let smallImage: String?
+    public let smallText: String?
+
+    enum CodingKeys: String, CodingKey {
+        case largeImage = "large_image"
+        case largeText = "large_text"
+        case smallImage = "small_image"
+        case smallText = "small_text"
+    }
+
+    public init(
+        largeImage: String,
+        largeText: String? = nil,
+        smallImage: String? = nil,
+        smallText: String? = nil
+    ) {
+        self.largeImage = largeImage
+        self.largeText = largeText
+        self.smallImage = smallImage
+        self.smallText = smallText
+    }
+}
+
 /// Discord Rich Presence `SET_ACTIVITY` payload (`type = 2`, Listening).
 public struct DiscordActivityPayload: Sendable, Equatable, Encodable {
-    public struct Timestamps: Sendable, Equatable, Encodable {
-        public let start: Int64
-        public let end: Int64?
-
-        public init(start: Int64, end: Int64? = nil) {
-            self.start = start
-            self.end = end
-        }
-    }
-
-    public struct Assets: Sendable, Equatable, Encodable {
-        public let largeImage: String
-        public let largeText: String?
-        public let smallImage: String?
-        public let smallText: String?
-
-        enum CodingKeys: String, CodingKey {
-            case largeImage = "large_image"
-            case largeText = "large_text"
-            case smallImage = "small_image"
-            case smallText = "small_text"
-        }
-
-        public init(
-            largeImage: String,
-            largeText: String? = nil,
-            smallImage: String? = nil,
-            smallText: String? = nil
-        ) {
-            self.largeImage = largeImage
-            self.largeText = largeText
-            self.smallImage = smallImage
-            self.smallText = smallText
-        }
-    }
+    public typealias Timestamps = DiscordActivityTimestamps
+    public typealias Assets = DiscordActivityAssets
 
     public let type: Int
     /// Discord status display mode: `2` displays `details` (the track title)
@@ -195,12 +200,12 @@ public struct DiscordActivityPayload: Sendable, Equatable, Encodable {
     }
 
     public init(
-        type: Int = 2,
-        statusDisplayType: Int = 2,
         details: String,
         state: String?,
         timestamps: Timestamps?,
-        assets: Assets
+        assets: Assets,
+        type: Int = 2,
+        statusDisplayType: Int = 2
     ) {
         self.type = type
         self.statusDisplayType = statusDisplayType
@@ -228,98 +233,113 @@ public struct DiscordActivityPayload: Sendable, Equatable, Encodable {
     /// `nil` when Rich Presence should be cleared.
     public static func make(
         from snapshot: DiscordPresenceSnapshot,
+        showWhenPaused: Bool,
+        showPodcastsAndRadio: Bool,
         now: Date = Date(),
         artworkURL: URL? = nil,
-        displayMode: DiscordStatusDisplayMode = .song,
-        showWhenPaused: Bool,
-        showPodcastsAndRadio: Bool
+        displayMode: DiscordStatusDisplayMode = .song
     ) -> Self? {
         guard snapshot.isPlaying || snapshot.isPaused else { return nil }
-        if snapshot.isPaused, !showWhenPaused { return nil }
-        if (snapshot.isPodcast || snapshot.isLiveRadio), !showPodcastsAndRadio { return nil }
-        guard let titleField = Self.clampField(snapshot.title) else { return nil }
+        if snapshot.isPaused, !showWhenPaused {
+            return nil
+        }
+        if snapshot.isPodcast || snapshot.isLiveRadio, !showPodcastsAndRadio {
+            return nil
+        }
+        guard let titleField = clampField(snapshot.title) else { return nil }
 
-        let artistSource = snapshot.isLiveRadio
-            ? (snapshot.radioStationName ?? snapshot.artist)
-            : snapshot.artist
-        let artistField = Self.clampField(artistSource)
-        let albumField = Self.clampField(snapshot.album)
-            ?? (snapshot.isLiveRadio ? Self.clampField(snapshot.radioStationName ?? "") : nil)
+        let fields = Self.resolveDisplayFields(
+            snapshot: snapshot,
+            titleField: titleField,
+            displayMode: displayMode
+        )
+        let timestamps = Self.resolveTimestamps(snapshot: snapshot, now: now)
+        let assets = Assets(
+            largeImage: artworkURL?.absoluteString ?? DiscordRPCConfig.defaultLargeImageKey,
+            largeText: fields.largeText,
+            smallImage: snapshot.isPlaying ? DiscordRPCConfig.playingSmallImageKey : DiscordRPCConfig.pausedSmallImageKey,
+            smallText: snapshot.isPlaying ? "Playing" : "Paused"
+        )
+        return Self(
+            details: fields.details,
+            state: fields.state,
+            timestamps: timestamps,
+            assets: assets,
+            type: 2,
+            statusDisplayType: fields.statusDisplayType
+        )
+    }
 
+    private struct DisplayFields {
         let details: String
         let state: String?
         let largeText: String
         let statusDisplayType: Int
+    }
+
+    private static func resolveDisplayFields(
+        snapshot: DiscordPresenceSnapshot,
+        titleField: String,
+        displayMode: DiscordStatusDisplayMode
+    ) -> DisplayFields {
+        let artistSource = snapshot.isLiveRadio ? (snapshot.radioStationName ?? snapshot.artist) : snapshot.artist
+        let artistField = Self.clampField(artistSource)
+        let albumField = Self.clampField(snapshot.album)
+            ?? (snapshot.isLiveRadio ? Self.clampField(snapshot.radioStationName ?? "") : nil)
 
         switch displayMode {
         case .song:
-            details = titleField
-            state = artistField
-            largeText = albumField ?? "Bòcan Music"
-            statusDisplayType = 2
+            return DisplayFields(details: titleField, state: artistField, largeText: albumField ?? "Bòcan Music", statusDisplayType: 2)
 
         case .artist:
-            details = titleField
-            state = artistField
-            largeText = albumField ?? "Bòcan Music"
-            statusDisplayType = state != nil ? 1 : 2
+            return DisplayFields(
+                details: titleField,
+                state: artistField,
+                largeText: albumField ?? "Bòcan Music",
+                statusDisplayType: artistField != nil ? 1 : 2
+            )
 
         case .album:
-            details = titleField
-            state = albumField ?? artistField
-            largeText = artistField ?? albumField ?? "Bòcan Music"
-            statusDisplayType = state != nil ? 1 : 2
+            let state = albumField ?? artistField
+            return DisplayFields(
+                details: titleField,
+                state: state,
+                largeText: artistField ?? albumField ?? "Bòcan Music",
+                statusDisplayType: state != nil ? 1 : 2
+            )
 
         case .songAndArtist:
+            let details: String
             if artistField != nil {
-                let combined = "\(snapshot.title.trimmingCharacters(in: .whitespacesAndNewlines)) - \(artistSource.trimmingCharacters(in: .whitespacesAndNewlines))"
-                details = Self.clampField(combined) ?? titleField
+                let cleanTitle = snapshot.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanArtist = artistSource.trimmingCharacters(in: .whitespacesAndNewlines)
+                details = Self.clampField("\(cleanTitle) - \(cleanArtist)") ?? titleField
             } else {
                 details = titleField
             }
-            state = albumField ?? artistField
-            largeText = albumField ?? "Bòcan Music"
-            statusDisplayType = 2
+            return DisplayFields(
+                details: details,
+                state: albumField ?? artistField,
+                largeText: albumField ?? "Bòcan Music",
+                statusDisplayType: 2
+            )
 
         case .appName:
-            details = titleField
-            state = artistField
-            largeText = albumField ?? "Bòcan Music"
-            statusDisplayType = 0
+            return DisplayFields(details: titleField, state: artistField, largeText: albumField ?? "Bòcan Music", statusDisplayType: 0)
         }
+    }
 
+    private static func resolveTimestamps(snapshot: DiscordPresenceSnapshot, now: Date) -> Timestamps? {
+        guard snapshot.isPlaying else { return nil }
         let nowMS = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
-        let timestamps: Timestamps?
-        if snapshot.isPlaying {
-            if snapshot.isLiveRadio {
-                timestamps = Timestamps(start: nowMS, end: nil)
-            } else if snapshot.duration > 0, snapshot.playbackRate > 0 {
-                let rate = Double(snapshot.playbackRate)
-                let elapsedMS = Int64((max(0, snapshot.position) / rate * 1000.0).rounded())
-                let remainingMS = Int64((max(0, snapshot.duration - snapshot.position) / rate * 1000.0).rounded())
-                timestamps = Timestamps(start: nowMS - elapsedMS, end: nowMS + remainingMS)
-            } else {
-                timestamps = nil
-            }
-        } else {
-            timestamps = nil
+        if snapshot.isLiveRadio {
+            return Timestamps(start: nowMS, end: nil)
         }
-
-        let assets = Assets(
-            largeImage: artworkURL?.absoluteString ?? DiscordRPCConfig.defaultLargeImageKey,
-            largeText: largeText,
-            smallImage: snapshot.isPlaying ? DiscordRPCConfig.playingSmallImageKey : DiscordRPCConfig.pausedSmallImageKey,
-            smallText: snapshot.isPlaying ? "Playing" : "Paused"
-        )
-
-        return Self(
-            type: 2,
-            statusDisplayType: statusDisplayType,
-            details: details,
-            state: state,
-            timestamps: timestamps,
-            assets: assets
-        )
+        guard snapshot.duration > 0, snapshot.playbackRate > 0 else { return nil }
+        let rate = Double(snapshot.playbackRate)
+        let elapsedMS = Int64((max(0, snapshot.position) / rate * 1000.0).rounded())
+        let remainingMS = Int64((max(0, snapshot.duration - snapshot.position) / rate * 1000.0).rounded())
+        return Timestamps(start: nowMS - elapsedMS, end: nowMS + remainingMS)
     }
 
     /// Encodes a `SET_ACTIVITY` command JSON payload. When `activity` is `nil`,

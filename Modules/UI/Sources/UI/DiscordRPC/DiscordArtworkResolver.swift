@@ -29,6 +29,7 @@ public actor DiscordArtworkResolver {
     private let log = AppLogger.make(.ui)
     private var cache: [String: CacheEntry] = [:]
 
+    /// Creates a resolver using `dataFetcher` for MusicBrainz, CAA, and iTunes requests.
     public init(
         dataFetcher: @escaping @Sendable (URL) async throws -> (Data, URLResponse) = { url in
             var request = URLRequest(url: url, timeoutInterval: 3.5)
@@ -275,7 +276,7 @@ public actor DiscordArtworkResolver {
         releaseID: String?,
         releaseGroupID: String?
     ) -> String? {
-        if let releaseID = Self.cleanedID(releaseID) {
+        if let releaseID = cleanedID(releaseID) {
             return "mb-release:\(releaseID.lowercased())"
         }
         if let releaseGroupID = Self.cleanedID(releaseGroupID) {

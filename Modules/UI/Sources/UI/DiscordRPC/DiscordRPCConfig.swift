@@ -56,8 +56,8 @@ public enum DiscordRPCConfig: Sendable {
         bundle: Bundle = .main,
         defaultID: String = Self.defaultClientID
     ) -> String? {
-        Self.sanitizedClientID(customOverride)
-            ?? Self.bundledClientID(bundle: bundle, defaultID: defaultID)
+        self.sanitizedClientID(customOverride)
+            ?? self.bundledClientID(bundle: bundle, defaultID: defaultID)
     }
 }
 
