@@ -146,8 +146,8 @@ private extension LibraryStatsRepository {
             pubByEpisode[EpisodeKey(podcastID: pid, guid: Self.columnString(stmt, 1))] = pub
             guard sqlite3_column_type(stmt, 2) != SQLITE_NULL else { return }
             let dur = sqlite3_column_double(stmt, 2)
-            guard dur > 0 else { return }
-            let year = bucketer.year(of: Int64(pub))
+            guard dur > 0, let epoch = Self.yearBucketingEpoch(pub) else { return }
+            let year = bucketer.year(of: epoch)
             var years = creepByShowYear[pid] ?? [:]
             var agg = years[year] ?? YearAgg()
             agg.sum += dur
@@ -155,6 +155,16 @@ private extension LibraryStatsRepository {
             years[year] = agg
             creepByShowYear[pid] = years
         }
+    }
+
+    /// Converts a REAL epoch to the whole-second value SQLite's `unixepoch`
+    /// uses, returning nil for non-finite or out-of-range values where
+    /// `strftime` returns NULL.
+    private static func yearBucketingEpoch(_ seconds: Double) -> Int64? {
+        guard seconds.isFinite else { return nil }
+        let floored = floor(seconds)
+        guard floored >= Double(Int64.min), floored < -Double(Int64.min) else { return nil }
+        return Int64(floored)
     }
 
     private static func scanBehaviourState(
