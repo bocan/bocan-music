@@ -94,7 +94,7 @@ public extension LibraryStatsRepository {
                   AND COALESCE(state.completed_at, state.last_played_at, 0) < ?
                   AND COALESCE(state.completed_at, state.last_played_at, 0) > 0
                 """,
-                bind: { stmt in sqlite3_bind_double(stmt, 1, cutoff) },
+                bind: { stmt in try Self.bindDouble(stmt, 1, cutoff) },
                 onRow: { stmt in
                     result.append(ReapableEpisode(
                         podcastID: sqlite3_column_int64(stmt, 0),

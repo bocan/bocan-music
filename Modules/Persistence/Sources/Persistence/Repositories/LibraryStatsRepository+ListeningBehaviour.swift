@@ -343,7 +343,7 @@ private extension LibraryStatsRepository {
             """,
             bind: { stmt in
                 for (i, id) in ids.enumerated() {
-                    sqlite3_bind_int64(stmt, Int32(i + 1), id)
+                    try Self.bindInt64(stmt, Int32(i + 1), id)
                 }
             },
             onRow: { stmt in
@@ -391,7 +391,7 @@ private extension LibraryStatsRepository {
             """,
             bind: { stmt in
                 for (i, id) in ids.enumerated() {
-                    sqlite3_bind_int64(stmt, Int32(i + 1), id)
+                    try Self.bindInt64(stmt, Int32(i + 1), id)
                 }
             },
             onRow: { stmt in

@@ -171,7 +171,7 @@ extension LibraryStatsRepository {
                 sql: sqlBuilder(placeholders),
                 bind: { stmt in
                     for i in 0 ..< count {
-                        sqlite3_bind_int64(stmt, Int32(i + 1), ids[start + i])
+                        try Self.bindInt64(stmt, Int32(i + 1), ids[start + i])
                     }
                 },
                 onRow: onRow
@@ -181,20 +181,56 @@ extension LibraryStatsRepository {
     }
 
     static func maxRowID(_ db: GRDB.Database, table: String) throws -> Int {
-        guard let conn = db.sqliteConnection else { return 0 }
+        guard let conn = db.sqliteConnection else {
+            throw DatabaseError(resultCode: .SQLITE_MISUSE, message: "Missing SQLite connection")
+        }
         let sql = "SELECT MAX(id) FROM \(table)"
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            return 0
+        let prepare = sqlite3_prepare_v2(conn, sql, -1, &stmt, nil)
+        guard prepare == SQLITE_OK, let stmt else {
+            throw DatabaseError(
+                resultCode: ResultCode(rawValue: prepare),
+                message: String(cString: sqlite3_errmsg(conn)),
+                sql: sql
+            )
         }
         defer { sqlite3_finalize(stmt) }
-        if sqlite3_step(stmt) == SQLITE_ROW, sqlite3_column_type(stmt, 0) != SQLITE_NULL {
+        let step = sqlite3_step(stmt)
+        if step == SQLITE_ROW, sqlite3_column_type(stmt, 0) != SQLITE_NULL {
             let val = sqlite3_column_int64(stmt, 0)
             if val > 0, val <= 500_000 {
                 return Int(val)
             }
+            return 0
+        }
+        guard step == SQLITE_DONE || step == SQLITE_ROW else {
+            throw DatabaseError(
+                resultCode: ResultCode(rawValue: step),
+                message: String(cString: sqlite3_errmsg(conn)),
+                sql: sql
+            )
         }
         return 0
+    }
+
+    static func bindInt64(_ stmt: OpaquePointer, _ index: Int32, _ value: Int64) throws {
+        let rc = sqlite3_bind_int64(stmt, index, value)
+        guard rc == SQLITE_OK else {
+            throw DatabaseError(
+                resultCode: ResultCode(rawValue: rc),
+                message: String(cString: sqlite3_errmsg(sqlite3_db_handle(stmt)))
+            )
+        }
+    }
+
+    static func bindDouble(_ stmt: OpaquePointer, _ index: Int32, _ value: Double) throws {
+        let rc = sqlite3_bind_double(stmt, index, value)
+        guard rc == SQLITE_OK else {
+            throw DatabaseError(
+                resultCode: ResultCode(rawValue: rc),
+                message: String(cString: sqlite3_errmsg(sqlite3_db_handle(stmt)))
+            )
+        }
     }
 
     @inline(__always)

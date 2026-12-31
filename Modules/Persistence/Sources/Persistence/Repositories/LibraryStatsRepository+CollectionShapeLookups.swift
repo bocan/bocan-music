@@ -83,7 +83,7 @@ extension LibraryStatsRepository {
             LEFT JOIN albums ON albums.id = tracks.album_id
             WHERE tracks.id = ?
             """,
-            bind: { stmt in sqlite3_bind_int64(stmt, 1, id) },
+            bind: { stmt in try Self.bindInt64(stmt, 1, id) },
             onRow: { stmt in
                 result = LibraryCollectionShapeReport.ExtremeTrack(
                     id: sqlite3_column_int64(stmt, 0),
@@ -112,7 +112,7 @@ extension LibraryStatsRepository {
             LEFT JOIN artists ON artists.id = albums.album_artist_id
             WHERE albums.id = ?
             """,
-            bind: { stmt in sqlite3_bind_int64(stmt, 1, id) },
+            bind: { stmt in try Self.bindInt64(stmt, 1, id) },
             onRow: { stmt in
                 result = LibraryCollectionShapeReport.ExtremeAlbum(
                     id: sqlite3_column_int64(stmt, 0),
