@@ -100,4 +100,38 @@ struct RenderKernelTests {
         state = alpha * state + (1 - alpha)
         #expect(abs(nextRight[0] - level * state) < 1e-6)
     }
+
+    @Test("Vectorized kernels match scalar reference across odd tail lengths")
+    func oddLengthEquivalence() throws {
+        let count = 37 // exercises 8-wide NEON loop + 4-wide + scalar tail
+        var expL = (0 ..< count).map { Float(sin(Double($0) * 0.17)) }
+        var expR = (0 ..< count).map { Float(cos(Double($0) * 0.23)) }
+        let refExpL = expL
+        let refExpR = expR
+        let width: Float = 1.65
+        #expect(try BocanRenderInPlace(self.expander(width: width), &expL, &expR, UInt32(count)) == noErr)
+        for i in 0 ..< count {
+            let mid = 0.5 * (refExpL[i] + refExpR[i])
+            let side = 0.5 * (refExpL[i] - refExpR[i]) * width
+            #expect(abs(expL[i] - (mid + side)) < 1e-6)
+            #expect(abs(expR[i] - (mid - side)) < 1e-6)
+        }
+
+        var cfL = (0 ..< count).map { Float(sin(Double($0) * 0.13)) }
+        var cfR = (0 ..< count).map { Float(cos(Double($0) * 0.19)) }
+        let refCfL = cfL
+        let refCfR = cfR
+        let amount: Float = 0.75
+        let level = amount * 0.333
+        let alpha = Float(exp(-2.0 * .pi * 700.0 / 44100.0))
+        #expect(try BocanRenderInPlace(self.crossfeed(amount: amount), &cfL, &cfR, UInt32(count)) == noErr)
+        var sL: Float = 0
+        var sR: Float = 0
+        for i in 0 ..< count {
+            sL = alpha * sL + (1 - alpha) * refCfL[i]
+            sR = alpha * sR + (1 - alpha) * refCfR[i]
+            #expect(abs(cfL[i] - (refCfL[i] + level * sR)) < 1e-6)
+            #expect(abs(cfR[i] - (refCfR[i] + level * sL)) < 1e-6)
+        }
+    }
 }
