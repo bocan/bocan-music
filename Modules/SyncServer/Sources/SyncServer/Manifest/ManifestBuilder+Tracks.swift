@@ -178,8 +178,11 @@ extension ManifestBuilder {
         let stemEnd: String.UTF8View.Index
         if let dot = lastDot {
             let fileNameStart = lastSlash.map { utf8.index(after: $0) } ?? utf8.startIndex
-            // Leading dot (e.g. ".hidden") is not an extension delimiter in NSString.
-            stemEnd = dot == fileNameStart ? utf8.endIndex : dot
+            // Leading dots (".hidden") and a trailing dot ("foo.") are not
+            // extension delimiters in NSString.
+            let isLeadingDot = dot == fileNameStart
+            let isTrailingDot = utf8.index(after: dot) == utf8.endIndex
+            stemEnd = isLeadingDot || isTrailingDot ? utf8.endIndex : dot
         } else {
             stemEnd = utf8.endIndex
         }
