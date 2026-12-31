@@ -97,6 +97,7 @@ public enum Formatters {
 
     /// Formats an epoch timestamp as a short date string.
     public static func shortDate(epochSeconds: Int64) -> String {
+        _ = self._invalidationTokens
         let qh = epochSeconds >= 0 ? epochSeconds / 900 : (epochSeconds - 899) / 900
         if let cached = Self.shortDateQHCache.withLock({ $0.entries[qh] }) {
             return cached
@@ -106,7 +107,6 @@ public enum Formatters {
         if let dayCached = Self.shortDateCache.withLock({ $0.entries[dayKey] }) {
             formatted = dayCached
         } else {
-            _ = Self._invalidationTokens
             formatted = Self.shortDateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(epochSeconds)))
             Self.shortDateCache.withLock { state in
                 if state.entries.count >= 1024 {
@@ -127,11 +127,11 @@ public enum Formatters {
     /// Formats an epoch timestamp as a short date with the time of day, for a
     /// list where the same day appears many times (the play history).
     public static func shortDateTime(epochSeconds: Int64) -> String {
+        _ = self._invalidationTokens
         let minuteKey = epochSeconds >= 0 ? epochSeconds / 60 : (epochSeconds - 59) / 60
         if let cached = Self.shortDateTimeCache.withLock({ $0.entries[minuteKey] }) {
             return cached
         }
-        _ = Self._invalidationTokens
         let formatted = Self.shortDateTimeFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(epochSeconds)))
         Self.shortDateTimeCache.withLock { state in
             if state.entries.count >= 1024 {
@@ -241,6 +241,8 @@ public enum Formatters {
 
     private static let shortDateFormatter: DateFormatter = {
         let f = DateFormatter()
+        f.locale = .autoupdatingCurrent
+        f.timeZone = .autoupdatingCurrent
         f.dateStyle = .medium
         f.timeStyle = .none
         return f
@@ -248,6 +250,8 @@ public enum Formatters {
 
     private static let shortDateTimeFormatter: DateFormatter = {
         let f = DateFormatter()
+        f.locale = .autoupdatingCurrent
+        f.timeZone = .autoupdatingCurrent
         f.dateStyle = .medium
         f.timeStyle = .short
         return f

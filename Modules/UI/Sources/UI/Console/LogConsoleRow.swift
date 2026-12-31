@@ -1,4 +1,5 @@
 import Darwin
+import Foundation
 import Observability
 import SwiftUI
 import Synchronization
@@ -81,6 +82,19 @@ public struct LogConsoleRow: View {
 
     private static let localTimeCache = Mutex(LocalTimeCacheState())
 
+    /// Clears the cached UTC offset when the system timezone changes. The cache
+    /// is keyed by 15-minute buckets, so without this reset the current bucket
+    /// would keep the old offset until the next bucket.
+    private static let timeZoneObserver: Void = {
+        NotificationCenter.default.addObserver(
+            forName: .NSSystemTimeZoneDidChange,
+            object: nil,
+            queue: nil
+        ) { _ in
+            Self.localTimeCache.withLock { $0 = LocalTimeCacheState() }
+        }
+    }()
+
     /// Returns `(hour, minute, second)` in local time for integer epoch `whole`,
     /// caching `tm_gmtoff` per 15-minute bucket (exact across all global DST/TZ
     /// offsets including 15-min and 30-min zones) and caching the last formatted second.
@@ -92,6 +106,7 @@ public struct LogConsoleRow: View {
 
     @inline(__always)
     static func localClockComponents(for whole: Int64) -> ClockComponents {
+        _ = self.timeZoneObserver
         let qh = whole >= 0 ? whole / 900 : (whole - 899) / 900
         return self.localTimeCache.withLock { state in
             if state.lastSecond == whole {
@@ -198,6 +213,7 @@ public struct LogConsoleRow: View {
     }
 
     private static func cachedGMTOffset(for whole: Int64) -> Int64 {
+        _ = self.timeZoneObserver
         let qh = whole >= 0 ? whole / 900 : (whole - 899) / 900
         return self.localTimeCache.withLock { state -> Int64 in
             if state.quarterHour != qh {
