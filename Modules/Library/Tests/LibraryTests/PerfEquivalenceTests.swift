@@ -180,6 +180,14 @@ struct PerfEquivalenceTests {
         #expect(rows[1][2] == "A, \"B\" & C")
     }
 
+    @Test("LRC timestamp detection matches LRCParser for non-ASCII digits")
+    func lrcTimestampUsesParserForNonASCII() {
+        let text = "[٠٠:٠١.٠٠]Line"
+        let parsed = if case .synced = LRCParser.parseDocument(text) { true } else { false }
+        #expect(TrackImporter.hasLRCTimestamp(text) == parsed)
+        #expect(TrackImporter.hasLRCTimestamp("[00:01.00]Line"))
+    }
+
     @Test("ExtendedTagsJSON matches JSONEncoder sortedKeys output byte-for-byte")
     func extendedTagsJSONParity() throws {
         let maps: [[String: [String]]] = [
