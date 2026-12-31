@@ -233,8 +233,10 @@ private extension LibraryStatsRepository {
         state: inout BehaviourState
     ) {
         let id = sqlite3_column_int64(stmt, 0)
-        let playCount = sqlite3_column_type(stmt, 2) != SQLITE_NULL ? Int(sqlite3_column_int64(stmt, 2)) : 0
-        let skipCount = sqlite3_column_type(stmt, 3) != SQLITE_NULL ? Int(sqlite3_column_int64(stmt, 3)) : 0
+        let playCountNull = sqlite3_column_type(stmt, 2) == SQLITE_NULL
+        let skipCountNull = sqlite3_column_type(stmt, 3) == SQLITE_NULL
+        let playCount = playCountNull ? 0 : Int(sqlite3_column_int64(stmt, 2))
+        let skipCount = skipCountNull ? 0 : Int(sqlite3_column_int64(stmt, 3))
         let lastPlayed = sqlite3_column_type(stmt, 4) != SQLITE_NULL ? sqlite3_column_int64(stmt, 4) : 0
         let importAgg = (id >= 0 && id < Int64(importsDense.count)) ? importsDense[Int(id)] : (importsOverflow[id] ?? ImportAgg())
 
@@ -249,7 +251,8 @@ private extension LibraryStatsRepository {
         } else {
             state.highPlays.append(lifetime)
         }
-        if skipCount >= Self.skipCandidateMinimumSkips, skipCount > playCount {
+        if !skipCountNull, !playCountNull,
+           skipCount >= Self.skipCandidateMinimumSkips, skipCount > playCount {
             state.skipCandidates.append(SkipCandidateRaw(
                 id: id,
                 playCount: playCount,
@@ -258,7 +261,7 @@ private extension LibraryStatsRepository {
             ))
         }
         let lastAny = max(lastPlayed, importAgg.playCount == 0 ? 0 : importAgg.lastPlayedAt)
-        if lifetime >= Self.dormantMinimumLifetimePlays, lastAny > 0, lastAny < cutoff {
+        if !playCountNull, lifetime >= Self.dormantMinimumLifetimePlays, lastAny > 0, lastAny < cutoff {
             state.dormantCandidates.append(DormantCandidateRaw(id: id, lifetime: lifetime, lastAny: lastAny))
         }
         guard sqlite3_column_type(stmt, 1) != SQLITE_NULL, sqlite3_column_type(stmt, 5) != SQLITE_NULL else { return }

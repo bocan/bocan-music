@@ -199,6 +199,22 @@ struct LibraryStatsDifferentialTests {
         #expect(report.missingFileCount == 0)
     }
 
+    @Test("NULL play_count does not create skip or dormant candidates")
+    func nullPlayCountCandidates() async throws {
+        let db = try await makeDB()
+        try await db.write { conn in
+            try conn.execute(sql: """
+            INSERT INTO tracks (file_url, file_size, file_mtime, file_format, duration,
+                                title, play_count, skip_count, last_played_at, added_at, updated_at)
+            VALUES ('file:///null-plays.flac', 1, 0, 'flac', 10,
+                    'Null plays', NULL, 5, 100, 0, 0)
+            """)
+        }
+        let report = try await LibraryStatsRepository(database: db).fetchListeningBehaviour()
+        #expect(report.skipCandidateCount == 0)
+        #expect(report.dormantFavouriteCount == 0)
+    }
+
     @Test("Boundary years, Unicode collation, overflow bitmasks, empty format quirk, and ties")
     func richEdgeCases() async throws {
         let db = try await makeDB()
