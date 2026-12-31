@@ -123,11 +123,19 @@ public struct Artwork: View {
     }
 
     @State private var loadedImage: NSImage?
+    @State private var loadedPath: String?
     @State private var isLoaded = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public var body: some View {
+        let cachedImage = self.artPath.flatMap {
+            ArtworkLoader.shared.cachedImage(at: $0, maxDimensionPoints: self.size)
+        }
+        let stateImage = self.loadedPath == self.artPath ? self.loadedImage : nil
+        let shownImage = cachedImage ?? stateImage
+        let shownLoaded = cachedImage != nil || (self.loadedPath == self.artPath && self.isLoaded)
+
         // Layout is driven by a fixed-aspect base shape; the image and the
         // placeholder sit in overlays so the container's size is not affected
         // by the image's native aspect ratio (some embedded covers are far
@@ -137,15 +145,15 @@ public struct Artwork: View {
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 GradientPlaceholder(seed: self.seed)
-                    .opacity(self.loadedImage == nil ? 1 : 0)
+                    .opacity(shownImage == nil ? 1 : 0)
             }
             .overlay {
-                if let image = loadedImage {
+                if let image = shownImage {
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFill()
-                        .opacity(self.isLoaded ? 1 : 0)
-                        .animation(self.reduceMotion ? .none : Theme.animationNormal, value: self.isLoaded)
+                        .opacity(shownLoaded ? 1 : 0)
+                        .animation(self.reduceMotion ? .none : Theme.animationNormal, value: shownLoaded)
                 }
             }
             .clipShape(
@@ -154,19 +162,22 @@ public struct Artwork: View {
             .task(id: self.artPath) {
                 guard !Task.isCancelled else { return }
                 guard let path = artPath else {
+                    self.loadedPath = nil
                     self.isLoaded = false
                     self.loadedImage = nil
                     return
                 }
                 if let cached = ArtworkLoader.shared.cachedImage(at: path, maxDimensionPoints: self.size) {
+                    self.loadedPath = path
                     self.loadedImage = cached
                     self.isLoaded = true
                     return
                 }
+                self.loadedPath = path
                 self.isLoaded = false
                 self.loadedImage = nil
                 let img = await ArtworkLoader.shared.image(at: path, maxDimensionPoints: self.size)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.loadedPath == path else { return }
                 self.loadedImage = img
                 self.isLoaded = img != nil
             }
