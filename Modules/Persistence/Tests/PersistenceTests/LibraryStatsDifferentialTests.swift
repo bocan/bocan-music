@@ -122,8 +122,12 @@ struct LibraryStatsDifferentialTests {
         self.assertClose(optPod.backlogSeconds, refPod.backlogSeconds, "\(label) podcast.backlog")
         self.assertClose(optPod.weeklyListeningSeconds, refPod.weeklyListeningSeconds, "\(label) podcast.weeklyRate")
         #expect(optPod.deadFeedCount == refPod.deadFeedCount)
-        #expect(Set(optPod.deadFeeds.map(\.id)) == Set(refPod.deadFeeds.map(\.id)))
-        #expect(optPod.deadFeeds.map(\.lastPublishedAt) == refPod.deadFeeds.map(\.lastPublishedAt))
+        #expect(optPod.deadFeeds.count == refPod.deadFeeds.count)
+        for (lhs, rhs) in zip(optPod.deadFeeds, refPod.deadFeeds) {
+            #expect(lhs.id == rhs.id, "\(label) podcast.deadFeed id")
+            #expect(lhs.title == rhs.title, "\(label) podcast.deadFeed title")
+            #expect(lhs.lastPublishedAt == rhs.lastPublishedAt, "\(label) podcast.deadFeed timestamp")
+        }
         #expect(optPod.downloadedEpisodeCount == refPod.downloadedEpisodeCount)
         #expect(optPod.downloadedBytes == refPod.downloadedBytes)
         #expect(optPod.unplayedDownloadShowCount == refPod.unplayedDownloadShowCount)
@@ -156,7 +160,8 @@ struct LibraryStatsDifferentialTests {
         }
         #expect(optPodBeh.creeps.count == refPodBeh.creeps.count)
         for (lhs, rhs) in zip(optPodBeh.creeps, refPodBeh.creeps) {
-            #expect(lhs.id == rhs.id && lhs.firstYear == rhs.firstYear && lhs.latestYear == rhs.latestYear)
+            #expect(lhs.id == rhs.id && lhs.title == rhs.title)
+            #expect(lhs.firstYear == rhs.firstYear && lhs.latestYear == rhs.latestYear)
             self.assertClose(lhs.firstYearMeanSeconds, rhs.firstYearMeanSeconds)
             self.assertClose(lhs.latestYearMeanSeconds, rhs.latestYearMeanSeconds)
         }
