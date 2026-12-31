@@ -178,6 +178,12 @@ struct PerfEquivalenceTests {
         let rows = LastFMExportParser.csvRows(csv)
         #expect(rows.count == 7)
         #expect(rows[1][2] == "A, \"B\" & C")
+
+        let blankQuoted = "uts,utc_time,artist,album,track,track_mbid\r\n\"\"\r\n1000,x,A,,T,\r\n"
+        let blankResult = try LastFMExportParser.parse(blankQuoted)
+        #expect(blankResult.listens.count == 1)
+        #expect(blankResult.malformedRows == 0)
+        #expect(LastFMExportParser.csvRows(blankQuoted).count == 2)
     }
 
     @Test("LRC timestamp detection matches LRCParser for non-ASCII digits")

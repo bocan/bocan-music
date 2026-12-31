@@ -82,10 +82,15 @@ public enum LastFMExportParser {
                 cursor.pos += 1
                 continue
             }
-            if let listen = Self.parseRow(&cursor, map: map) {
+            switch Self.parseRow(&cursor, map: map) {
+            case let .listen(listen):
                 listens.append(listen)
-            } else {
+
+            case .malformed:
                 malformed += 1
+
+            case .blank:
+                break
             }
         }
 
@@ -119,14 +124,24 @@ public enum LastFMExportParser {
         )
     }
 
-    private static func parseRow(_ cursor: inout CSVCursor, map: ColumnMap) -> ImportedListen? {
+    private enum RowParseResult {
+        case listen(ImportedListen)
+        case malformed
+        case blank
+    }
+
+    private static func parseRow(_ cursor: inout CSVCursor, map: ColumnMap) -> RowParseResult {
         var colIdx = 0
         var acc = RowAccumulator()
         var rowDone = false
+        var firstFieldEmpty = false
 
         while !rowDone {
             let needed = map.needs(column: colIdx)
             let field = cursor.scanField(needed: needed)
+            if colIdx == 0 {
+                firstFieldEmpty = field.usedScratch ? cursor.scratch.isEmpty : field.start == field.end
+            }
             if needed {
                 Self.assignColumn(colIdx, field: field, cursor: cursor, map: map, into: &acc)
             }
@@ -134,16 +149,19 @@ public enum LastFMExportParser {
             rowDone = field.rowEnded
         }
 
-        guard colIdx >= map.minRequired, let validUTS = acc.uts, !acc.artist.isEmpty, !acc.title.isEmpty else {
-            return nil
+        if colIdx == 1, firstFieldEmpty {
+            return .blank
         }
-        return ImportedListen(
+        guard colIdx >= map.minRequired, let validUTS = acc.uts, !acc.artist.isEmpty, !acc.title.isEmpty else {
+            return .malformed
+        }
+        return .listen(ImportedListen(
             playedAt: validUTS,
             artist: acc.artist,
             title: acc.title,
             album: acc.album,
             trackMbid: acc.mbid
-        )
+        ))
     }
 
     private struct RowAccumulator {
@@ -213,6 +231,9 @@ public enum LastFMExportParser {
                 let field = cursor.scanField(needed: true)
                 row.append(cursor.decodeRawField(field))
                 rowDone = field.rowEnded
+            }
+            if row.count == 1, row[0].isEmpty {
+                continue
             }
             if rows.isEmpty {
                 expectedCols = max(1, row.count)
