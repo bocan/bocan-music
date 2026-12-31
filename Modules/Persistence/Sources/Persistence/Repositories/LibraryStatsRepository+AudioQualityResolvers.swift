@@ -149,7 +149,9 @@ extension LibraryStatsRepository {
     ) throws -> [LibraryAudioQualityReport.SuspectedTranscodeTrack] {
         guard !candidates.isEmpty else { return [] }
         let limit = LibraryHygieneReport.maxExamples
-        let finalists = Self.suspectFinalists(candidates, limit: limit)
+        guard let finalists = Self.suspectFinalists(candidates, limit: limit) else {
+            return try Self.fetchSuspectedTranscodes(db, limit: limit)
+        }
         var rows: [(row: LibraryAudioQualityReport.SuspectedTranscodeTrack, confIsNil: Bool)] = []
         rows.reserveCapacity(finalists.count)
         try Self.forEachIDChunk(
@@ -200,7 +202,7 @@ extension LibraryStatsRepository {
         return rows.prefix(limit).map(\.row)
     }
 
-    private static func suspectFinalists(_ candidates: [SuspectCandidate], limit: Int) -> [SuspectCandidate] {
+    private static func suspectFinalists(_ candidates: [SuspectCandidate], limit: Int) -> [SuspectCandidate]? {
         guard candidates.count > limit else { return candidates }
         let sorted = candidates.sorted {
             switch ($0.confidence, $1.confidence) {
@@ -217,7 +219,38 @@ extension LibraryStatsRepository {
                 $0.id < $1.id
             }
         }
-        guard let cutoff = sorted[limit - 1].confidence else { return sorted }
+        guard let cutoff = sorted[limit - 1].confidence else { return nil }
         return sorted.filter { ($0.confidence ?? -Double.infinity) >= cutoff }
+    }
+
+    /// Bounded query for the case where many suspects have NULL confidence and
+    /// title order decides which rows make the list.
+    private static func fetchSuspectedTranscodes(
+        _ db: GRDB.Database,
+        limit: Int
+    ) throws -> [LibraryAudioQualityReport.SuspectedTranscodeTrack] {
+        var result: [LibraryAudioQualityReport.SuspectedTranscodeTrack] = []
+        try Self.forEachRow(
+            db,
+            sql: """
+            SELECT tracks.id, tracks.title, tracks.album_id, albums.title,
+                   tracks.provenance_confidence, tracks.provenance_shelf_hz
+            FROM tracks
+            LEFT JOIN albums ON albums.id = tracks.album_id
+            WHERE tracks.disabled = 0 AND tracks.provenance_suspected = 1
+            ORDER BY tracks.provenance_confidence DESC, tracks.title ASC
+            LIMIT \(limit)
+            """
+        ) { stmt in
+            result.append(LibraryAudioQualityReport.SuspectedTranscodeTrack(
+                id: sqlite3_column_int64(stmt, 0),
+                trackTitle: Self.columnString(stmt, 1),
+                albumID: Self.columnOptionalInt64(stmt, 2),
+                albumTitle: Self.columnOptionalString(stmt, 3),
+                confidence: sqlite3_column_type(stmt, 4) != SQLITE_NULL ? sqlite3_column_double(stmt, 4) : 0,
+                shelfFrequencyHz: Self.columnOptionalInt(stmt, 5)
+            ))
+        }
+        return result
     }
 }
