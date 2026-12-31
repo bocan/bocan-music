@@ -544,6 +544,16 @@ A poll with a wall-clock deadline (`while Date() < deadline`) is not enough when
 
 **Canonical file:** `Modules/UI/Tests/UITests/ViewModelTests/VisualizerViewModelTests.swift`, and `LibraryViewModelToastTests.swift` beside it for the turn-counted poll
 
+### The UI test host catches SIGPIPE, and every socket still needs `SO_NOSIGPIPE`
+
+**Problem:** `Test UI package` ends in seconds with `swiftpm-testing-helper ... exited with unexpected signal code 13`, no failing test, and a rerun passes. Or a Discord IPC test server writes after the client closed.
+
+**Rule:** keep the `UITestSupport` target linked into `UITests`; its constructor installs a `SA_RESTART` SIGPIPE handler so a stray write returns `EPIPE` instead of ending the process. Still set `SO_NOSIGPIPE` on every socket, before `listen` where accepted sockets inherit it, and check `setsockopt` before using the socket. For a debounce test, inject the service's sleep and open a gate from the test instead of waiting out a short real sleep.
+
+**Why:** SIGPIPE is process-wide, so one unguarded write from any parallel test kills all of Swift Testing. On macOS, setting `SO_NOSIGPIPE` on an accepted socket after the peer closed fails with `EINVAL`, and the next send raises SIGPIPE. `DiscordRPCService` takes a `debounceSleep` seam so the burst test controls when the pending flush runs rather than racing the runner's scheduler.
+
+**Canonical file:** `Modules/UI/Tests/UITestSupport/SIGPIPEHandler.c`, `Modules/UI/Tests/UITests/ViewModelTests/DiscordRPCTestSupport.swift`, `Modules/UI/Sources/UI/DiscordRPC/DiscordRPCService.swift`
+
 ### A UI test that touches AppKit is `@MainActor`
 
 **Problem:** the UI test run hangs with no output until CI's 90-minute job limit cancels it, now and then, in a step that normally takes a few minutes. A rerun passes. Locally `swift test` sits for as long as you let it.
