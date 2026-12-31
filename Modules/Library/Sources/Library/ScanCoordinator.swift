@@ -188,6 +188,7 @@ actor ScanCoordinator {
     private func consumeOutcome(_ outcome: PrepareOutcome, state: inout WalkState) async {
         switch outcome {
         case let .ready(track):
+            guard !Task.isCancelled else { return }
             state.pending.append(track)
             if state.pending.count >= Self.importBatchSize {
                 await self.flushPending(&state)
@@ -200,6 +201,10 @@ actor ScanCoordinator {
 
     private func flushPending(_ state: inout WalkState) async {
         guard !state.pending.isEmpty else { return }
+        guard !Task.isCancelled else {
+            state.pending.removeAll(keepingCapacity: true)
+            return
+        }
         let batch = state.pending
         state.pending.removeAll(keepingCapacity: true)
         await state.collected.append(contentsOf: self.importPreparedBatch(batch, importer: state.importer, emit: state.emit))
