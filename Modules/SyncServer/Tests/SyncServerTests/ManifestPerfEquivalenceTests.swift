@@ -2,6 +2,7 @@ import Crypto
 import Foundation
 import Metadata
 import Persistence
+import Podcasts
 import Testing
 @testable import SyncServer
 
@@ -264,6 +265,76 @@ struct ManifestPerfEquivalenceTests {
             preparedRoots: preparedRoots
         )
         #expect(embeddedTracks.map(\.lyricsHash) == [expectedEmbedded, expectedSidecar2, nil, expectedUser, nil])
+    }
+
+    @Test("manifest sidecar hashing uses paths resolved from percent-encoded track URLs")
+    func sidecarThroughTrackResolution() async throws {
+        let database = try await Database(location: .inMemory)
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("sync-lrc-resolve-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let audioURL = directory.appendingPathComponent("track one.flac")
+        let sidecarURL = directory.appendingPathComponent("track one.lrc")
+        let sidecarText = "[00:01.00]From resolved sidecar"
+        try Data("audio".utf8).write(to: audioURL)
+        try sidecarText.write(to: sidecarURL, atomically: true, encoding: .utf8)
+
+        _ = try await LibraryRootRepository(database: database).upsert(LibraryRoot(
+            path: directory.path,
+            bookmark: Data([0x01]),
+            addedAt: 0
+        ))
+        _ = try await TrackRepository(database: database).insert(Track(
+            fileURL: audioURL.absoluteString,
+            fileFormat: "flac",
+            contentHash: "audio-hash",
+            addedAt: 0,
+            updatedAt: 0
+        ))
+
+        let manifest = try await ManifestBuilder(database: database).build(
+            profile: .everything(includePodcasts: false),
+            serverId: "srv",
+            serverName: "Mac",
+            generation: 1,
+            generatedAt: Date(timeIntervalSince1970: 0)
+        )
+        let track = try #require(manifest.tracks.first)
+        #expect(track.relPath == "track one.flac")
+        #expect(track.lyricsHash == Self.referenceSHA256Hex(Data(LRCParser.parseDocument(sidecarText).toLRC().utf8)))
+    }
+
+    @Test("episode file names match DownloadStore for MIME and guid variants")
+    func episodeFileNamingEquivalence() {
+        let store = DownloadStore(root: URL(fileURLWithPath: "/tmp/sync-episode-names"))
+        let mimes: [String?] = [
+            nil,
+            "",
+            "audio/mpeg",
+            "AUDIO/MPEG",
+            "audio/mpeg; charset=binary",
+            " audio/mpeg ; charset=binary",
+            "audio/mp3",
+            "audio/mp4",
+            "audio/x-m4a",
+            "audio/aac",
+            "audio/ogg",
+            "audio/opus",
+            "audio/wav",
+            "audio/x-wav",
+            "audio/flac",
+            "application/octet-stream",
+        ]
+        let guids = ["", "https://example.test/show/12", "caf\u{00E9}-ep-\u{1F3A7}"]
+        for guid in guids {
+            for mime in mimes {
+                let expected = "\(ManifestBuilder.sha256HexPrefix32(guid)).\(ManifestBuilder.audioExtension(forMIME: mime))"
+                let actual = store.fileURL(podcastID: 7, guid: guid, mime: mime).lastPathComponent
+                #expect(actual == expected, "guid \(guid), mime \(String(describing: mime))")
+            }
+        }
     }
 
     // MARK: - ProfileMembership nested folder + bulk map
