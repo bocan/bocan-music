@@ -73,7 +73,7 @@ Changes touching only `**.md`, `docs/**` or `website/**` skip the build workflow
 
 The release PR that `release.yml` opens (branch `release/*`, diff limited to `CHANGELOG.md` and `Resources/Info.plist`) also skips the full suite in `pr.yml`. Its code is main's, and the release build runs `make test-coverage` on the tag before it signs anything. Before this rule, the release PR's suite (31 minutes on 2026-11-05) ran into the prepare job's 30-minute limit and cancelled 2.24.0.
 
-PR code changes run the Xcode app suite in one job and SPM package tests in a parallel matrix. The `changes` job reads the `Package.swift` dependency graph and selects only the changed modules and their reverse dependency closure; a change outside `Modules/` selects every module. Each module job can be rerun alone. The `Build & Test` job is the required aggregator and fails unless every selected job succeeded. Local `make tests` does not use this filter and still runs the full module matrix.
+PR code changes run the Xcode app suite in one job and SPM package tests in a parallel matrix. The `changes` job reads the `Package.swift` dependency graph and selects only the changed modules and their reverse dependency closure. Shared module build inputs outside `Modules/` (the Makefile, Brewfile, FFmpeg pins and build scripts, and `Package.resolved`) select every module; App, Xcode test, CI, script and documentation paths select no package tests. Each module job can be rerun alone. The `Build & Test` job is the required aggregator and fails unless every selected job succeeded. Local `make tests` does not use this filter and still runs the full module matrix.
 
 ## Guardrails
 

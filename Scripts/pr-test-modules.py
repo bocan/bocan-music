@@ -5,8 +5,9 @@ Reads changed repository-relative paths from stdin and prints a JSON array of
 {"module": ..., "make": ...} objects for the GitHub Actions test matrix.
 
 A changed module selects itself and every module whose Package.swift depends on
-it, transitively. A change outside Modules/ can affect any package, so it
-selects every module. Documentation-only paths do not select a module.
+it, transitively. Shared module build inputs outside Modules/ select every
+module. App, Xcode test, CI, script and documentation paths do not select a
+package module.
 """
 
 from __future__ import annotations
@@ -34,8 +35,47 @@ TARGETS = {
 }
 
 DOCS = re.compile(
-    r"(^.*\.md$|^docs/|^website/|^\.github/ISSUE_TEMPLATE/|^\.github/PULL_REQUEST_TEMPLATE/|^CHANGELOG\.md$)"
+    r"(^.*\.md$|^docs/|^website/|^CHANGELOG\.md$)"
 )
+
+# Inputs that can change what a module package builds or links. Any other
+# path outside Modules/ that is not in MODULE_NEUTRAL selects every module.
+MODULE_AFFECTING = re.compile(
+    r"^(Makefile|Brewfile(\.lock\.json)?|\.ffmpeg-source|\.chromaprint-source|"
+    r"Scripts/build-(ffmpeg-lgpl|fpcalc)\.sh|.*Package\.resolved)$"
+)
+
+MODULE_NEUTRAL_PREFIXES = (
+    ".github/",
+    ".claude/",
+    ".vscode/",
+    "App/",
+    "Resources/",
+    "Tests/",
+    "UITests/",
+    "assets/",
+    "docs/",
+    "website/",
+    "Scripts/",
+    "Bocan.xcodeproj/",
+)
+
+MODULE_NEUTRAL_FILES = {
+    ".editorconfig",
+    ".gitattributes",
+    ".gitignore",
+    ".periphery.yml",
+    ".swiftformat",
+    ".swiftformat-version",
+    ".swiftlint-version",
+    ".swiftlint.yml",
+    ".xcode-version",
+    "LICENSE",
+    "Secrets.xcconfig.template",
+    "project.yml",
+    "renovate.json",
+    "version.txt",
+}
 
 
 def select_modules(root: Path, changed: list[str]) -> list[dict[str, str]]:
@@ -68,6 +108,11 @@ def select_modules(root: Path, changed: list[str]) -> list[dict[str, str]]:
                     if dependent not in affected:
                         affected.add(dependent)
                         stack.append(dependent)
+        elif MODULE_AFFECTING.match(path):
+            affected = set(modules)
+            break
+        elif path in MODULE_NEUTRAL_FILES or path.startswith(MODULE_NEUTRAL_PREFIXES):
+            continue
         else:
             affected = set(modules)
             break

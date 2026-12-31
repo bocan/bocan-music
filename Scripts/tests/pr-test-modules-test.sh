@@ -75,9 +75,35 @@ run_case "AudioEngine selects its reverse dependency closure" \
     '[{"module": "AudioEngine", "make": "test-audio-engine"}, {"module": "Playback", "make": "test-playback"}, {"module": "Scrobble", "make": "test-scrobble"}, {"module": "SyncServer", "make": "test-sync-server"}, {"module": "UI", "make": "test-ui"}]' \
     "Modules/AudioEngine/Sources/AudioEngine/Thing.swift"
 
-run_case "change outside Modules selects every module" \
-    '[{"module": "Observability", "make": "test-observability"}, {"module": "Persistence", "make": "test-persistence"}, {"module": "Metadata", "make": "test-metadata"}, {"module": "Acoustics", "make": "test-acoustics"}, {"module": "AudioEngine", "make": "test-audio-engine"}, {"module": "Library", "make": "test-library"}, {"module": "Subsonic", "make": "test-subsonic"}, {"module": "Jellyfin", "make": "test-jellyfin"}, {"module": "Podcasts", "make": "test-podcasts"}, {"module": "Playback", "make": "test-playback"}, {"module": "Scrobble", "make": "test-scrobble"}, {"module": "SyncServer", "make": "test-sync-server"}, {"module": "UI", "make": "test-ui"}]' \
+all_modules='[{"module": "Observability", "make": "test-observability"}, {"module": "Persistence", "make": "test-persistence"}, {"module": "Metadata", "make": "test-metadata"}, {"module": "Acoustics", "make": "test-acoustics"}, {"module": "AudioEngine", "make": "test-audio-engine"}, {"module": "Library", "make": "test-library"}, {"module": "Subsonic", "make": "test-subsonic"}, {"module": "Jellyfin", "make": "test-jellyfin"}, {"module": "Podcasts", "make": "test-podcasts"}, {"module": "Playback", "make": "test-playback"}, {"module": "Scrobble", "make": "test-scrobble"}, {"module": "SyncServer", "make": "test-sync-server"}, {"module": "UI", "make": "test-ui"}]'
+
+run_case "module-shared Makefile change selects every module" \
+    "$all_modules" \
+    "Makefile"
+
+run_case "module-shared FFmpeg build script selects every module" \
+    "$all_modules" \
+    "Scripts/build-ffmpeg-lgpl.sh"
+
+run_case "module-shared Package.resolved change selects every module" \
+    "$all_modules" \
+    "Bocan.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+
+run_case "App change selects no package module" \
+    '[]' \
     "App/BocanApp.swift"
+
+run_case "Xcode test change selects no package module" \
+    '[]' \
+    "UITests/FoundationJourneys.swift"
+
+run_case "CI workflow change selects no package module" \
+    '[]' \
+    ".github/workflows/pr.yml"
+
+run_case "CI helper script change selects no package module" \
+    '[]' \
+    "Scripts/pr-test-modules.py"
 
 run_case "documentation only selects no package" \
     '[]' \
