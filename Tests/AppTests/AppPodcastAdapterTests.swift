@@ -10,16 +10,36 @@ import UI
 
 /// `Podcasts.HTTPClient` stub: serves one canned feed, 404 for everything else.
 private final class StubHTTP: HTTPClient, @unchecked Sendable {
-    var feedData = Data()
-    var feedURL: URL?
-    private(set) var requested: [URL] = []
+    private let lock = NSLock()
+    private let feedData: Data
+    private let feedURL: URL
+    private var requested: [URL] = []
+
+    init(feedURL: URL, feedData: Data) {
+        self.feedURL = feedURL
+        self.feedData = feedData
+    }
+
+    var requestedURLs: [URL] {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        return self.requested
+    }
 
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         let url = try #require(request.url)
-        self.requested.append(url)
-        let hit = url == self.feedURL
-        let response = try #require(HTTPURLResponse(url: url, statusCode: hit ? 200 : 404, httpVersion: nil, headerFields: nil))
-        return (hit ? self.feedData : Data(), response)
+        let (hit, body): (Bool, Data) = self.lock.withLock {
+            self.requested.append(url)
+            let isFeed = url == self.feedURL
+            return (isFeed, isFeed ? self.feedData : Data())
+        }
+        let response = try #require(HTTPURLResponse(
+            url: url,
+            statusCode: hit ? 200 : 404,
+            httpVersion: nil,
+            headerFields: nil
+        ))
+        return (body, response)
     }
 }
 
@@ -54,9 +74,7 @@ private struct Bed {
 
 private func makeBed() async throws -> Bed {
     let db = try await Database(location: .inMemory)
-    let http = StubHTTP()
-    http.feedURL = feedURL
-    http.feedData = Data(feedXML.utf8)
+    let http = StubHTTP(feedURL: feedURL, feedData: Data(feedXML.utf8))
     let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("app-adapter-\(UUID().uuidString)", isDirectory: true)
     let service = PodcastService(
         podcastRepo: PodcastRepository(database: db),
@@ -71,6 +89,30 @@ private func makeBed() async throws -> Bed {
     ) { Date(timeIntervalSince1970: 1_720_000_000) }
     let player = QueuePlayer(engine: AudioEngine(), database: db)
     return Bed(db: db, service: service, http: http, player: player)
+}
+
+// MARK: - AppPodcastHTTPStubTests
+
+@Suite("AppPodcast HTTP stub")
+struct AppPodcastHTTPStubTests {
+    @Test("concurrent requests are recorded safely")
+    func concurrentRequests() async throws {
+        let http = StubHTTP(feedURL: feedURL, feedData: Data(feedXML.utf8))
+        var urls: [URL] = []
+        for index in 0 ..< 32 {
+            let url = try #require(URL(string: "https://example.test/\(index)"))
+            urls.append(url)
+        }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for url in urls {
+                group.addTask {
+                    _ = try await http.data(for: URLRequest(url: url))
+                }
+            }
+            try await group.waitForAll()
+        }
+        #expect(http.requestedURLs.count == urls.count)
+    }
 }
 
 // MARK: - AppPodcastActions
