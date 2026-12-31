@@ -24,7 +24,7 @@ struct ManifestPerfEquivalenceTests {
         guard let url = URL(string: fileURL) else { return nil }
         let path = url.path
         for root in roots {
-            let prefix = root.path == "/" ? "/" : root.path + "/"
+            let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
             guard path.hasPrefix(prefix) else { continue }
             let relative = String(path.dropFirst(prefix.count)).precomposedStringWithCanonicalMapping
             if relative.isEmpty || relative.hasPrefix("/") || relative.contains("..") {
@@ -134,7 +134,7 @@ struct ManifestPerfEquivalenceTests {
     func relPathEquivalence() {
         let roots = [
             LibraryRoot(path: "/Music", bookmark: Data([0x01]), addedAt: 0),
-            LibraryRoot(path: "/External Drive/FLAC", bookmark: Data([0x02]), addedAt: 0),
+            LibraryRoot(path: "/External Drive/FLAC/", bookmark: Data([0x02]), addedAt: 0),
         ]
         let prepared = roots.map(ManifestBuilder.PreparedRoot.init)
         let urls = [

@@ -14,7 +14,7 @@ extension ManifestBuilder {
 
         init(_ root: LibraryRoot) {
             self.root = root
-            let prefix = root.path == "/" ? "/" : root.path + "/"
+            let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
             self.prefix = prefix
             self.prefixUTF8 = Array(prefix.utf8)
         }
