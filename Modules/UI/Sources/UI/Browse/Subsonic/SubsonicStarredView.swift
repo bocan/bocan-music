@@ -138,5 +138,6 @@ public struct SubsonicStarredView: View {
             }
         }
         .listStyle(.inset)
+        .scrollContentBackground(.hidden)
     }
 }

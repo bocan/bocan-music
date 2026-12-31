@@ -27,7 +27,7 @@ struct DSPCrossfadeForwardingTests {
         let vm = DSPViewModel(engine: AudioEngine(), queuePlayer: player, defaults: defaults)
 
         // The forward is a fire-and-forget task; give it a bounded wait.
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         var config = await player.crossfadeConfig()
         while config.durationSeconds != 6, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))

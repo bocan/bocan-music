@@ -17,6 +17,18 @@ extension CoverArtCache {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             return nil
         }
+        return self.pixelSize(of: source)
+    }
+
+    /// Reads image pixel dimensions from a file without decoding its pixels.
+    func imagePixelSize(url: URL) -> CGSize? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return nil
+        }
+        return self.pixelSize(of: source)
+    }
+
+    private func pixelSize(of source: CGImageSource) -> CGSize? {
         let opts: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, opts as CFDictionary) as? [CFString: Any],
               let widthNum = props[kCGImagePropertyPixelWidth] as? NSNumber,

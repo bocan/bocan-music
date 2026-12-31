@@ -68,8 +68,8 @@ public final class Cascade: Visualizer {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         // arm64 is little-endian, so byteOrder32Little == kCGBitmapByteOrder32Host.
         // This gives BGRA byte order: B at byte 0, G at byte 1, R at byte 2, A at byte 3.
-        let bitmapInfo = CGBitmapInfo(rawValue:
-            CGImageAlphaInfo.premultipliedFirst.rawValue |
+        let bitmapInfo = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue |
                 CGBitmapInfo.byteOrder32Little.rawValue
         )
         // Parameters are compile-time constants, so only memory pressure can

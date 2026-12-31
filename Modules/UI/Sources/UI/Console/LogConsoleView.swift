@@ -315,14 +315,7 @@ public struct LogConsoleView: View {
         return L10n.string("Categories: \(self.vm.selectedCategories.count)")
     }
 
-    private static let exportDateFormatter: DateFormatter = {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyyMMdd-HHmmss"
-        fmt.locale = Locale(identifier: "en_US_POSIX")
-        return fmt
-    }()
-
     private static func exportFilename() -> String {
-        self.exportDateFormatter.string(from: Date())
+        LogConsoleRow.formatExportTimestamp(Date())
     }
 }

@@ -1,11 +1,18 @@
-# PR CI: the full gate. Runs the whole test and coverage suite on every pull
-# request into main. Branch pushes get the light Branch workflow instead, and
-# pushes to main run nothing: with branch protection, every commit on main has
-# already passed this. See ADR-033.
+# PR CI: the required gate for every pull request into main. Branch pushes get
+# the light Branch workflow instead, and pushes to main run nothing: with branch
+# protection, every commit on main has already passed this. See ADR-033.
+#
+# On code changes, lint and the Xcode app suite run in one job. SPM package
+# tests run as a matrix of separate jobs, limited to the changed modules and
+# their reverse dependency closure. The final `Build & Test` job is the
+# required check: it fails unless every selected job passed. Rerunning a failed
+# run retries only the failed package job and the aggregator. Local
+# `make tests` still runs the complete module matrix.
 #
 # No paths-ignore here on purpose: a required check that never starts blocks
-# the PR forever. Instead the `changes` job decides whether code changed and
-# the build job is skipped (which counts as passed) for docs-only PRs.
+# the PR forever. Instead the `changes` job decides whether code changed;
+# app and package test jobs are skipped (which counts as passed) for docs-only
+# PRs.
 name: PR
 
 on:
@@ -44,6 +51,8 @@ jobs:
     outputs:
       code: ${{ steps.diff.outputs.code }}
       website: ${{ steps.diff.outputs.website }}
+      modules: ${{ steps.diff.outputs.modules }}
+      has_modules: ${{ steps.diff.outputs.has_modules }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -67,7 +76,9 @@ jobs:
             echo "code=false" >> "$GITHUB_OUTPUT"
             echo "Release PR (version stamp and changelog only): skipping the full suite; the release build tests the tag."
           # Anything outside these paths is code (or build config) and needs the suite.
-          elif grep -qvE '^(.*\.md|docs/.*|website/.*|\.github/ISSUE_TEMPLATE/.*|\.github/PULL_REQUEST_TEMPLATE/.*|CHANGELOG\.md)$' <<<"$changed"; then
+          # Workflow/action YAML and the CI helper script's tests are covered
+          # by the Script tests job, so they do not build the app.
+          elif grep -qvE '^(.*\.md|docs/.*|website/.*|\.github/.*|Scripts/tests/.*|Scripts/pr-test-modules\.py|CHANGELOG\.md)$' <<<"$changed"; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "Code changed: running the full suite."
           else
@@ -80,6 +91,24 @@ jobs:
           else
             echo "website=false" >> "$GITHUB_OUTPUT"
           fi
+
+          # Modules that need their SPM package tests: every changed module and
+          # every module whose Package.swift depends on it (transitively).
+          # Shared module build inputs select all; App, Xcode test, CI, script
+          # and docs paths select none. Scripts/pr-test-modules.py reads the
+          # dependency graph from the package manifests so the list cannot
+          # drift from the module DAG.
+          modules="$(printf '%s\n' "$changed" | python3 Scripts/pr-test-modules.py)"
+          echo "Package tests: $modules"
+          has_modules="true"
+          if [[ "$modules" == "[]" ]]; then
+            # GitHub rejects an empty matrix include; the job is skipped by
+            # `has_modules`, but the strategy still needs a value to parse.
+            has_modules="false"
+            modules='[{"module":"none","make":"true"}]'
+          fi
+          echo "has_modules=$has_modules" >> "$GITHUB_OUTPUT"
+          echo "modules=$modules" >> "$GITHUB_OUTPUT"
 
   website:
     name: Website build & links
@@ -127,152 +156,29 @@ jobs:
             bash "$t"
           done
 
-  build-and-test:
-    name: Build & Test
+  app-and-lint:
+    name: Lint, app build & coverage
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: xcode-27
     timeout-minutes: 90
-
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Select Xcode 27
-        run: sudo xcode-select -s /Applications/Xcode_27.2.app
-
-      - name: Cache SPM packages
-        uses: actions/cache@v6
+      - name: Set up macOS build environment
+        uses: ./.github/actions/setup-macos
         with:
-          path: |
-            ~/Library/Developer/Xcode/DerivedData/**/SourcePackages
-            ~/.swiftpm
-          key: ${{ runner.os }}-spm-${{ hashFiles('**/Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-spm-
-
-      - name: Install Brewfile dependencies
-        run: |
-          # FFmpeg and Chromaprint are not in the Brewfile: Homebrew's are GPL
-          # builds. The project builds both from source below (ADR-096), so
-          # CI tests the same FFmpeg that the release ships.
-          brew update --quiet
-          brew bundle
-
-      # The key holds everything the two builds are made from. No restore-keys:
-      # a build from another pin or another configure line must not be reused.
-      - name: Cache the LGPL FFmpeg and Chromaprint builds
-        uses: actions/cache@v6
-        with:
-          path: |
-            build/ffmpeg-lgpl
-            build/chromaprint
-          key: ${{ runner.os }}-${{ runner.arch }}-ffmpeg-lgpl-${{ hashFiles('.ffmpeg-source', '.chromaprint-source', 'Scripts/build-ffmpeg-lgpl.sh', 'Scripts/build-fpcalc.sh') }}
-
-      - name: Build FFmpeg from source under the LGPL
-        run: make ffmpeg-lgpl
-
-      - name: Pin SwiftLint to .swiftlint-version
-        run: |
-          version="$(cat .swiftlint-version)"
-          echo "Pinning SwiftLint to ${version}"
-          mkdir -p "$RUNNER_TEMP/swiftlint"
-          curl -fsSL "https://github.com/realm/SwiftLint/releases/download/${version}/portable_swiftlint.zip" \
-            -o "$RUNNER_TEMP/swiftlint.zip"
-          unzip -o "$RUNNER_TEMP/swiftlint.zip" swiftlint -d "$RUNNER_TEMP/swiftlint"
-          # Prepend so this shadows the Homebrew-installed swiftlint for every later step.
-          echo "$RUNNER_TEMP/swiftlint" >> "$GITHUB_PATH"
-
-      - name: Pin SwiftFormat to .swiftformat-version
-        run: |
-          version="$(cat .swiftformat-version)"
-          echo "Pinning SwiftFormat to ${version}"
-          mkdir -p "$RUNNER_TEMP/swiftformat"
-          curl -fsSL "https://github.com/nicklockwood/SwiftFormat/releases/download/${version}/swiftformat.zip" \
-            -o "$RUNNER_TEMP/swiftformat.zip"
-          unzip -o "$RUNNER_TEMP/swiftformat.zip" swiftformat -d "$RUNNER_TEMP/swiftformat"
-          # Prepend so this shadows the Homebrew-installed swiftformat for every later step.
-          echo "$RUNNER_TEMP/swiftformat" >> "$GITHUB_PATH"
-
-      # TagLib only. FFmpeg is not found through pkg-config: the package
-      # manifests name the LGPL build by path (ADR-096).
-      - name: Set pkg-config path for TagLib
-        run: |
-          echo "PKG_CONFIG_PATH=/opt/homebrew/opt/taglib/lib/pkgconfig" >> $GITHUB_ENV
-
-      - name: Stub Secrets.xcconfig (xcodegen requires it)
-        env:
-          ACOUSTID_API_KEY: ${{ secrets.ACOUSTID_API_KEY }}
-          BOCAN_LASTFM_API_KEY: ${{ secrets.BOCAN_LASTFM_API_KEY }}
-          BOCAN_LASTFM_SHARED_SECRET: ${{ secrets.BOCAN_LASTFM_SHARED_SECRET }}
-        run: |
-          if [[ ! -f Secrets.xcconfig ]]; then
-            cp Secrets.xcconfig.template Secrets.xcconfig
-          fi
-          # Inject CI-provided values when present (otherwise template defaults stay).
-          if [[ -n "${ACOUSTID_API_KEY:-}" ]]; then
-            /usr/bin/sed -i '' "s|^ACOUSTID_API_KEY.*|ACOUSTID_API_KEY = ${ACOUSTID_API_KEY}|" Secrets.xcconfig
-          fi
-          if [[ -n "${BOCAN_LASTFM_API_KEY:-}" ]]; then
-            /usr/bin/sed -i '' "s|^BOCAN_LASTFM_API_KEY.*|BOCAN_LASTFM_API_KEY = ${BOCAN_LASTFM_API_KEY}|" Secrets.xcconfig
-          fi
-          if [[ -n "${BOCAN_LASTFM_SHARED_SECRET:-}" ]]; then
-            /usr/bin/sed -i '' "s|^BOCAN_LASTFM_SHARED_SECRET.*|BOCAN_LASTFM_SHARED_SECRET = ${BOCAN_LASTFM_SHARED_SECRET}|" Secrets.xcconfig
-          fi
-
-      - name: Doctor (print tool versions)
-        run: make doctor
-
-      - name: Build fpcalc from source and bundle it into Resources/
-        run: make bundle-fpcalc
-
-      - name: Generate Xcode project
-        run: make generate
+          write_secrets: "true"
+          acoustid_api_key: ${{ secrets.ACOUSTID_API_KEY }}
+          lastfm_api_key: ${{ secrets.BOCAN_LASTFM_API_KEY }}
+          lastfm_shared_secret: ${{ secrets.BOCAN_LASTFM_SHARED_SECRET }}
 
       - name: Lint (SwiftLint + SwiftFormat)
         run: make lint && make format-check
 
       - name: Build & Test with coverage
         run: make test-coverage
-
-      - name: Test AudioEngine package
-        run: make test-audio-engine
-
-      - name: Test Persistence package
-        run: make test-persistence
-
-      - name: Test Metadata package
-        run: make test-metadata
-
-      - name: Test Library package
-        run: make test-library
-
-      # The Xcode bundle above holds only the Observability, UI view-model and
-      # App tests, so each of these suites runs here or not at all. Until
-      # 2026-10 they did not: six modules were tested only on a developer's Mac.
-      - name: Test Acoustics package
-        run: make test-acoustics
-
-      - name: Test Subsonic package
-        run: make test-subsonic
-
-      - name: Test Jellyfin package
-        run: make test-jellyfin
-
-      - name: Test Podcasts package
-        run: make test-podcasts
-
-      - name: Test Playback package
-        run: make test-playback
-
-      - name: Test Scrobble package
-        run: make test-scrobble
-
-      - name: Test SyncServer package
-        run: make test-sync-server
-
-      - name: Test UI package
-        run: make test-ui
 
       - name: Upload test results
         uses: actions/upload-artifact@v7
@@ -281,3 +187,56 @@ jobs:
           name: TestResults-${{ github.run_id }}
           path: build/TestResults.xcresult
           retention-days: 7
+
+  module-tests:
+    name: Test ${{ matrix.module }} package
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.has_modules == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.modules) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up macOS build environment
+        uses: ./.github/actions/setup-macos
+
+      - name: Test ${{ matrix.module }} package
+        run: make ${{ matrix.make }}
+
+  build-and-test:
+    name: Build & Test
+    needs: [changes, app-and-lint, module-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check job results
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          HAS_MODULES: ${{ needs.changes.outputs.has_modules }}
+          APP: ${{ needs.app-and-lint.result }}
+          MODULES: ${{ needs.module-tests.result }}
+        run: |
+          echo "changes=$CHANGES code=$CODE has_modules=$HAS_MODULES app=$APP modules=$MODULES"
+          if [[ "$CHANGES" != "success" ]]; then
+            echo "::error::The change detection job failed."
+            exit 1
+          fi
+          if [[ "$CODE" != "true" ]]; then
+            echo "No code changes; skipping the app and package tests."
+            exit 0
+          fi
+          if [[ "$APP" != "success" ]]; then
+            echo "::error::The app build and coverage job did not succeed."
+            exit 1
+          fi
+          if [[ "$HAS_MODULES" == "true" && "$MODULES" != "success" ]]; then
+            echo "::error::One or more package test jobs did not succeed."
+            exit 1
+          fi

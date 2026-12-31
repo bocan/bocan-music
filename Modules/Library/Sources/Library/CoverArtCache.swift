@@ -1,43 +1,7 @@
-import CoreGraphics
 import Foundation
-import ImageIO
 import Metadata
 import Observability
 import Persistence
-import UniformTypeIdentifiers
-
-// MARK: - CoverArtFiles
-
-/// Where a cover's full-size image lives on disk.
-///
-/// Working art is capped at 4096 px on its longest side. A larger cover keeps
-/// its full-size bytes in `originals/`, beside the two-character working
-/// folders, under the same file name (ADR-010 "Show original", #583).
-public enum CoverArtFiles {
-    /// The full-size image for the working art at `workingPath`: the kept
-    /// original when there is one, otherwise the working file itself (which
-    /// is then the full image, or the best copy left after an original was
-    /// evicted), or `nil` when neither exists on disk.
-    public static func fullSizeURL(forWorkingPath workingPath: String) -> URL? {
-        let working = URL(fileURLWithPath: workingPath)
-        let original = self.originalURL(forWorking: working)
-        let fm = FileManager.default
-        if fm.fileExists(atPath: original.path) {
-            return original
-        }
-        return fm.fileExists(atPath: working.path) ? working : nil
-    }
-
-    /// `<cacheRoot>/originals/<hash>.<ext>` for working art at
-    /// `<cacheRoot>/<hash[0..<2]>/<hash>.<ext>`. The single place that knows
-    /// the layout, shared by the writer (`CoverArtCache.persist`) and readers.
-    static func originalURL(forWorking working: URL) -> URL {
-        working.deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("originals", isDirectory: true)
-            .appendingPathComponent(working.lastPathComponent)
-    }
-}
 
 // MARK: - CoverArtCache
 
@@ -191,10 +155,7 @@ actor CoverArtCache {
         // Periodically enforce the disk budget. Throttled by accumulated new
         // bytes so the directory enumeration runs ~once per slab of growth
         // rather than on every persisted file.
-        if self.bytesSinceSweep >= self.sweepThresholdBytes {
-            self.bytesSinceSweep = 0
-            await self.sweep()
-        }
+        await self.sweepIfNeeded()
         return first
     }
 
@@ -218,12 +179,17 @@ actor CoverArtCache {
                 first = (hash: prepared.hash, path: prepared.path)
             }
         }
-        if self.bytesSinceSweep >= self.sweepThresholdBytes {
-            self.bytesSinceSweep = 0
-            await self.sweep()
-        }
         guard let first else { return nil }
         return (first: first, pending: pending)
+    }
+
+    /// Runs a sweep when enough new bytes accrued since the last one. Set-ups
+    /// that stage rows for a caller transaction must call this after the
+    /// transaction commits, so pending rows are visible to `hashesInUse()`.
+    func sweepIfNeeded() async {
+        guard self.bytesSinceSweep >= self.sweepThresholdBytes else { return }
+        self.bytesSinceSweep = 0
+        await self.sweep()
     }
 
     /// Records prepared art as committed in the DB after the caller's write
@@ -274,25 +240,13 @@ actor CoverArtCache {
         // Second fast path: file already exists on disk from a prior session.
         // Check DB before paying for ImageIO decoding.
         if fm.fileExists(atPath: filePath) {
-            if let existing = try await self.repo.fetch(hash: hash), existing.source != nil {
-                let now = clock.now
-                self.knownEntries[hash] = KnownEntry(path: existing.path, hasSource: true, lastTouched: now)
-                return PreparedArt(hash: hash, path: existing.path, record: nil, isNew: false, source: source)
-            }
-            // File is on disk, DB row missing or lacks source: read dimensions
-            // cheaply without re-encoding or rewriting the file.
-            let pixelSize = self.imagePixelSize(data: art.data)
-            let byteSize = (try? fm.attributesOfItem(atPath: filePath)[.size] as? Int) ?? art.data.count
-            let record = CoverArt(
+            return try await self.reuseExistingFile(
                 hash: hash,
-                path: filePath,
-                width: pixelSize.map { Int($0.width) },
-                height: pixelSize.map { Int($0.height) },
-                format: art.fileExtension == "jpg" ? "jpeg" : art.fileExtension,
-                byteSize: byteSize,
-                source: source
+                filePath: filePath,
+                art: art,
+                source: source,
+                clock: clock
             )
-            return PreparedArt(hash: hash, path: filePath, record: record, isNew: false, source: source)
         }
 
         // Resize-if-needed: very large art is kept verbatim under
@@ -310,6 +264,42 @@ actor CoverArtCache {
             source: source
         )
         return PreparedArt(hash: hash, path: filePath, record: record, isNew: true, source: source)
+    }
+
+    private func reuseExistingFile(
+        hash: String,
+        filePath: String,
+        art: ExtractedCoverArt,
+        source: String,
+        clock: ContinuousClock
+    ) async throws -> PreparedArt {
+        let fm = FileManager.default
+        let now = clock.now
+        if let existing = try await self.repo.fetch(hash: hash), existing.source != nil {
+            if self.knownEntries[hash] == nil {
+                try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: filePath)
+            }
+            self.knownEntries[hash] = KnownEntry(path: existing.path, hasSource: true, lastTouched: now)
+            return PreparedArt(hash: hash, path: existing.path, record: nil, isNew: false, source: source)
+        }
+        // Read dimensions from the working file (which may be downsampled),
+        // not the incoming original bytes.
+        let pixelSize = self.imagePixelSize(url: URL(fileURLWithPath: filePath))
+            ?? self.imagePixelSize(data: art.data)
+        let byteSize = (try? fm.attributesOfItem(atPath: filePath)[.size] as? Int) ?? art.data.count
+        if self.knownEntries[hash] == nil {
+            try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: filePath)
+        }
+        let record = CoverArt(
+            hash: hash,
+            path: filePath,
+            width: pixelSize.map { Int($0.width) },
+            height: pixelSize.map { Int($0.height) },
+            format: art.fileExtension == "jpg" ? "jpeg" : art.fileExtension,
+            byteSize: byteSize,
+            source: source
+        )
+        return PreparedArt(hash: hash, path: filePath, record: record, isNew: false, source: source)
     }
 
     /// Writes the working copy of `art` to `fileURL` when no file is there,

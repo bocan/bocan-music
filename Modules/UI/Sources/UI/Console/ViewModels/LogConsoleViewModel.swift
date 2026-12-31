@@ -287,15 +287,7 @@ public final class LogConsoleViewModel {
 
     /// Render one `LogEntry` as a single flat line.
     private static func formatLine(_ entry: LogEntry) -> String {
-        let ts = self.timestampFormatter.string(from: entry.timestamp)
+        let ts = LogConsoleRow.format(entry.timestamp)
         return "\(ts)  \(entry.level.label)  \(entry.category.rawValue)  \(entry.message)"
     }
-
-    /// `DateFormatter` is reusable and thread-safe for format operations.
-    private static let timestampFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss.SSS"
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        return formatter
-    }()
 }

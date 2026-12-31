@@ -1,4 +1,6 @@
+import Darwin
 import Foundation
+import Synchronization
 
 /// Formatters for track metadata display.
 public enum Formatters {
@@ -14,10 +16,34 @@ public enum Formatters {
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         let s = total % 60
+
         if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, s)
+            let hDigits = Self.digitCount(hours)
+            return String(unsafeUninitializedCapacity: hDigits + 6) { dst in
+                var pos = Self.writeInt(hours, digits: hDigits, into: dst, at: 0)
+                dst[pos] = 0x3A
+                pos += 1 // :
+                dst[pos] = UInt8(0x30 + minutes / 10)
+                dst[pos + 1] = UInt8(0x30 + minutes % 10)
+                pos += 2
+                dst[pos] = 0x3A
+                pos += 1 // :
+                dst[pos] = UInt8(0x30 + s / 10)
+                dst[pos + 1] = UInt8(0x30 + s % 10)
+                pos += 2
+                return pos
+            }
         } else {
-            return String(format: "%d:%02d", minutes, s)
+            let mDigits = Self.digitCount(minutes)
+            return String(unsafeUninitializedCapacity: mDigits + 3) { dst in
+                var pos = Self.writeInt(minutes, digits: mDigits, into: dst, at: 0)
+                dst[pos] = 0x3A
+                pos += 1 // :
+                dst[pos] = UInt8(0x30 + s / 10)
+                dst[pos + 1] = UInt8(0x30 + s % 10)
+                pos += 2
+                return pos
+            }
         }
     }
 
@@ -64,25 +90,144 @@ public enum Formatters {
 
     // MARK: - Rating
 
-    /// Converts a 0–100 integer rating to a 0–5 star count.
+    /// Converts a 0-100 integer rating to a 0-5 star count.
     public static func stars(from rating: Int) -> Int {
         Int((Double(rating) / 100.0 * 5).rounded())
     }
 
     /// Formats an epoch timestamp as a short date string.
     public static func shortDate(epochSeconds: Int64) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(epochSeconds))
-        return Self.shortDateFormatter.string(from: date)
+        _ = self._invalidationTokens
+        let qh = epochSeconds >= 0 ? epochSeconds / 900 : (epochSeconds - 899) / 900
+        if let cached = Self.shortDateQHCache.withLock({ $0.entries[qh] }) {
+            return cached
+        }
+        let dayKey = Self.localDayKey(for: epochSeconds, qh: qh)
+        let formatted: String
+        if let dayCached = Self.shortDateCache.withLock({ $0.entries[dayKey] }) {
+            formatted = dayCached
+        } else {
+            formatted = Self.shortDateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(epochSeconds)))
+            Self.shortDateCache.withLock { state in
+                if state.entries.count >= 1024 {
+                    state.entries.removeAll(keepingCapacity: true)
+                }
+                state.entries[dayKey] = formatted
+            }
+        }
+        Self.shortDateQHCache.withLock { state in
+            if state.entries.count >= 2048 {
+                state.entries.removeAll(keepingCapacity: true)
+            }
+            state.entries[qh] = formatted
+        }
+        return formatted
     }
 
     /// Formats an epoch timestamp as a short date with the time of day, for a
     /// list where the same day appears many times (the play history).
     public static func shortDateTime(epochSeconds: Int64) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(epochSeconds))
-        return Self.shortDateTimeFormatter.string(from: date)
+        _ = self._invalidationTokens
+        let minuteKey = epochSeconds >= 0 ? epochSeconds / 60 : (epochSeconds - 59) / 60
+        if let cached = Self.shortDateTimeCache.withLock({ $0.entries[minuteKey] }) {
+            return cached
+        }
+        let formatted = Self.shortDateTimeFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(epochSeconds)))
+        Self.shortDateTimeCache.withLock { state in
+            if state.entries.count >= 1024 {
+                state.entries.removeAll(keepingCapacity: true)
+            }
+            state.entries[minuteKey] = formatted
+        }
+        return formatted
     }
 
     // MARK: - Private
+
+    @inline(__always)
+    private static func localDayKey(for epochSeconds: Int64, qh: Int64) -> Int64 {
+        let gmtoff = Self.gmtoffCache.withLock { state -> Int64 in
+            if state.quarterHour != qh {
+                var t = time_t(epochSeconds)
+                var tmVal = tm()
+                localtime_r(&t, &tmVal)
+                state.gmtoff = Int64(tmVal.tm_gmtoff)
+                state.quarterHour = qh
+            }
+            return state.gmtoff
+        }
+        let local = epochSeconds + gmtoff
+        return local >= 0 ? local / 86400 : (local - 86399) / 86400
+    }
+
+    private struct GMTOffsetState: Sendable {
+        var quarterHour = Int64.min
+        var gmtoff: Int64 = 0
+    }
+
+    private static let gmtoffCache = Mutex(GMTOffsetState())
+    private static let shortDateQHCache = Mutex(DateCacheState())
+
+    /// Invalidates cached formatted strings when locale or timezone changes.
+    private static let _invalidationTokens: Void = {
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil) { _ in
+            Self.shortDateQHCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
+            Self.shortDateCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
+            Self.shortDateTimeCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
+        }
+        nc.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: nil) { _ in
+            Self.gmtoffCache.withLock { $0.quarterHour = Int64.min }
+            Self.shortDateQHCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
+            Self.shortDateCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
+            Self.shortDateTimeCache.withLock { $0.entries.removeAll(keepingCapacity: true) }
+        }
+    }()
+
+    @inline(__always)
+    private static func digitCount(_ value: Int) -> Int {
+        if value < 10 {
+            return 1
+        }
+        if value < 100 {
+            return 2
+        }
+        if value < 1000 {
+            return 3
+        }
+        var remaining = value
+        var count = 0
+        while remaining > 0 {
+            remaining /= 10
+            count += 1
+        }
+        return max(1, count)
+    }
+
+    @inline(__always)
+    private static func writeInt(
+        _ value: Int,
+        digits: Int,
+        into dst: UnsafeMutableBufferPointer<UInt8>,
+        at start: Int
+    ) -> Int {
+        var remaining = value
+        var i = start + digits - 1
+        while i >= start {
+            dst[i] = UInt8(0x30 + (remaining % 10))
+            remaining /= 10
+            i -= 1
+        }
+        return start + digits
+    }
+
+    private struct DateCacheState: Sendable {
+        var localeID = ""
+        var entries: [Int64: String] = [:]
+    }
+
+    private static let shortDateCache = Mutex(DateCacheState())
+    private static let shortDateTimeCache = Mutex(DateCacheState())
 
     /// These formatters are created once and accessed from the main actor only.
     /// `nonisolated(unsafe)` suppresses the strict-concurrency warning for the
@@ -96,6 +241,8 @@ public enum Formatters {
 
     private static let shortDateFormatter: DateFormatter = {
         let f = DateFormatter()
+        f.locale = .autoupdatingCurrent
+        f.timeZone = .autoupdatingCurrent
         f.dateStyle = .medium
         f.timeStyle = .none
         return f
@@ -103,6 +250,8 @@ public enum Formatters {
 
     private static let shortDateTimeFormatter: DateFormatter = {
         let f = DateFormatter()
+        f.locale = .autoupdatingCurrent
+        f.timeZone = .autoupdatingCurrent
         f.dateStyle = .medium
         f.timeStyle = .short
         return f

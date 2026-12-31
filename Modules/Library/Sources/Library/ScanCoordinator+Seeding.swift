@@ -19,15 +19,17 @@ extension ScanCoordinator {
     private struct SeedCache {
         let rootPaths: [String]
         let rootPathSet: Set<String>
+        let rootAliasSet: Set<String>
         let rootParentDirs: Set<String>
         var parentCache: [String: ParentMatch] = [:]
         var lastParentBytes: [UInt8] = []
         var lastParentMatch: ParentMatch = .outside
 
-        init(rootPaths: [String]) {
+        init(rootPaths: [String], rootAliases: [String]) {
             self.rootPaths = rootPaths
             self.rootPathSet = Set(rootPaths)
-            self.rootParentDirs = Set(rootPaths.compactMap { root in
+            self.rootAliasSet = Set(rootAliases)
+            self.rootParentDirs = Set((rootPaths + rootAliases).compactMap { root in
                 guard let slash = root.lastIndex(of: "/"), slash != root.startIndex else { return nil }
                 return String(root[..<slash])
             })
@@ -57,7 +59,7 @@ extension ScanCoordinator {
             case let .checkFile(canonicalParent):
                 let fileName = Self.sliceUTF8(urlStr, start: range.end + 1)
                 let trackPath = canonicalParent == "/" ? "/\(fileName)" : "\(canonicalParent)/\(fileName)"
-                return self.rootPathSet.contains(trackPath)
+                return self.rootPathSet.contains(trackPath) || self.rootAliasSet.contains(trackPath)
             }
         }
 
@@ -181,7 +183,8 @@ extension ScanCoordinator {
         }
 
         let rootPaths = roots.compactMap { Self.canonicalPath($0.url.path) }
-        var cache = SeedCache(rootPaths: rootPaths)
+        let rootAliases = roots.map(\.url.path)
+        var cache = SeedCache(rootPaths: rootPaths, rootAliases: rootAliases)
         var knownFiles: [ChangeDetector.KnownFile] = []
         knownFiles.reserveCapacity(seedRows.count)
 

@@ -34,6 +34,9 @@ let package = Package(
         // no Swift code runs on the real-time thread (docs/GOTCHAS.md).
         .target(
             name: "AudioEngineKernels",
+            cSettings: [
+                .unsafeFlags(["-O3", "-fno-math-errno"], .when(configuration: .release)),
+            ],
             linkerSettings: [
                 .linkedFramework("AudioToolbox"),
             ]

@@ -33,9 +33,8 @@ public struct ArtistDetailView: View {
             if let artist {
                 self.artistHeader(artist)
                     .padding(20)
-                    .background(Color.bgSecondary)
+                    .liquidGlassHeaderBackground()
                     .contextMenu { ArtistContextMenu(id: self.artistID, name: artist.name, library: self.library) }
-                Divider()
             }
 
             // Albums section — scrollable, capped so Songs table gets most of the space
@@ -140,7 +139,7 @@ public struct ArtistDetailView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.bgSecondary)
+            .liquidGlassHeaderBackground()
     }
 
     @ViewBuilder
@@ -488,6 +487,7 @@ public struct ArtistsView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
     }
 
     private func openArtist(_ artist: Artist) {

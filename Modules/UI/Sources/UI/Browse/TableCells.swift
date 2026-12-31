@@ -28,8 +28,8 @@ enum TableCells {
         cell.addSubview(field)
         cell.textField = field
         NSLayoutConstraint.activate([
-            field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
-            field.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+            field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+            field.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
             field.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])
         return cell
@@ -56,6 +56,7 @@ final class CoverArtTableCell: NSTableCellView {
     typealias Load = @MainActor @Sendable () async -> NSImage?
 
     private let imageContainer = NSView()
+    private let placeholderImageView = NSImageView()
     private let artImageView = NSImageView()
     private var loadTask: Task<Void, Never>?
 
@@ -71,9 +72,21 @@ final class CoverArtTableCell: NSTableCellView {
         // The container fills the cell and clips the image.
         self.imageContainer.translatesAutoresizingMaskIntoConstraints = false
         self.imageContainer.wantsLayer = true
-        self.imageContainer.layer?.cornerRadius = 3
+        self.imageContainer.layer?.cornerRadius = 5
+        self.imageContainer.layer?.cornerCurve = .continuous
         self.imageContainer.layer?.masksToBounds = true
+        self.imageContainer.layer?.borderWidth = 0.5
         addSubview(self.imageContainer)
+
+        self.placeholderImageView.translatesAutoresizingMaskIntoConstraints = false
+        self.placeholderImageView.image = NSImage(
+            systemSymbolName: "music.note",
+            accessibilityDescription: nil
+        )
+        self.placeholderImageView.contentTintColor = .tertiaryLabelColor
+        self.placeholderImageView.imageScaling = .scaleProportionallyDown
+        self.placeholderImageView.symbolConfiguration = NSImage.SymbolConfiguration(scale: .small)
+        self.imageContainer.addSubview(self.placeholderImageView)
 
         self.artImageView.translatesAutoresizingMaskIntoConstraints = false
         self.artImageView.imageScaling = .scaleProportionallyUpOrDown
@@ -82,15 +95,36 @@ final class CoverArtTableCell: NSTableCellView {
         self.imageContainer.addSubview(self.artImageView)
 
         NSLayoutConstraint.activate([
-            self.imageContainer.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            self.imageContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            self.imageContainer.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            self.imageContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
             self.imageContainer.widthAnchor.constraint(equalTo: self.imageContainer.heightAnchor),
             self.imageContainer.centerXAnchor.constraint(equalTo: centerXAnchor),
+            self.placeholderImageView.centerXAnchor.constraint(equalTo: self.imageContainer.centerXAnchor),
+            self.placeholderImageView.centerYAnchor.constraint(equalTo: self.imageContainer.centerYAnchor),
+            self.placeholderImageView.widthAnchor.constraint(equalTo: self.imageContainer.widthAnchor, multiplier: 0.55),
+            self.placeholderImageView.heightAnchor.constraint(equalTo: self.imageContainer.heightAnchor, multiplier: 0.55),
             self.artImageView.leadingAnchor.constraint(equalTo: self.imageContainer.leadingAnchor),
             self.artImageView.trailingAnchor.constraint(equalTo: self.imageContainer.trailingAnchor),
             self.artImageView.topAnchor.constraint(equalTo: self.imageContainer.topAnchor),
             self.artImageView.bottomAnchor.constraint(equalTo: self.imageContainer.bottomAnchor),
         ])
+        self.updateContainerColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        self.updateContainerColors()
+    }
+
+    private func updateContainerColors() {
+        self.effectiveAppearance.performAsCurrentDrawingAppearance {
+            self.imageContainer.layer?.backgroundColor = NSColor.quaternaryLabelColor
+                .withAlphaComponent(0.28)
+                .cgColor
+            self.imageContainer.layer?.borderColor = NSColor.labelColor
+                .withAlphaComponent(0.12)
+                .cgColor
+        }
     }
 
     @available(*, unavailable)
@@ -108,12 +142,14 @@ final class CoverArtTableCell: NSTableCellView {
     func configure(title: String, hasArt: Bool, load: Load?) {
         self.loadTask?.cancel()
         self.artImageView.image = nil
+        self.placeholderImageView.isHidden = false
         setAccessibilityLabel(hasArt ? L10n.string("\(title) artwork") : L10n.string("No artwork"))
         guard let load else { return }
         self.loadTask = Task { @MainActor [weak self] in
             let image = await load()
             guard !Task.isCancelled else { return }
             self?.artImageView.image = image
+            self?.placeholderImageView.isHidden = image != nil
         }
     }
 }

@@ -100,18 +100,26 @@ extension TrackImporter {
         return artist
     }
 
-    /// Zero-allocation check matching `LRCParser`'s `\[(\d{1,3}):(\d{2})\.(\d{2,3})\]`
-    /// timestamp pattern directly over UTF-8 bytes.
+    /// Zero-allocation check matching `LRCParser`'s timestamp pattern directly
+    /// over ASCII UTF-8 bytes; non-ASCII text falls back to `LRCParser` so the
+    /// two paths cannot disagree on Unicode digits.
     static func hasLRCTimestamp(_ text: String) -> Bool {
         text.utf8.withContiguousStorageIfAvailable { buf -> Bool in
             let count = buf.count
             guard let base = buf.baseAddress else { return false }
             var i = 0
+            var hasNonASCII = false
             while i < count {
-                if base[i] == 0x5B, Self.matchLRCTimestamp(base, count: count, at: i) {
+                if base[i] >= 0x80 {
+                    hasNonASCII = true
+                } else if base[i] == 0x5B, Self.matchLRCTimestamp(base, count: count, at: i) {
                     return true
                 }
                 i += 1
+            }
+            guard hasNonASCII else { return false }
+            if case .synced = LRCParser.parseDocument(text) {
+                return true
             }
             return false
         } ?? {

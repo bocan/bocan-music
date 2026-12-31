@@ -107,8 +107,7 @@ public struct JellyfinAlbumDetailView: View {
         VStack(spacing: 0) {
             self.header(album)
                 .padding(20)
-                .background(Color.bgSecondary)
-            Divider()
+                .liquidGlassHeaderBackground()
             if self.vm.songs.isEmpty {
                 ContentUnavailableView(
                     L10n.string("No Songs"),
