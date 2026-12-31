@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import SQLite3
 
 // MARK: - LibraryListeningTimeReport
 
@@ -9,9 +10,9 @@ import GRDB
 /// with `imported_listens` (matched or not), so an imported decade counts.
 ///
 /// Timestamps are stored as UTC epoch seconds; the hour/weekday/month
-/// buckets here are computed in the machine's current time zone (SQLite's
-/// `localtime`, DST-correct per play). Plays scrobbled from another time
-/// zone shift by the offset; the UI owns saying so.
+/// buckets here are computed in the machine's current time zone (matching
+/// SQLite's `localtime`, DST-correct per play). Plays scrobbled from another
+/// time zone shift by the offset; the UI owns saying so.
 public struct LibraryListeningTimeReport: Equatable, Sendable {
     /// Plays in one hour-of-day on one weekday. `weekday` uses SQLite's
     /// `%w` numbering: 0 is Sunday through 6 is Saturday.
@@ -73,128 +74,242 @@ public extension LibraryStatsRepository {
     /// or a one-off album binge masquerades as a season.
     static let seasonalMinimumYears = 2
 
-    /// Runs every time-analytics query in one read transaction.
+    /// Runs every time-analytics query in one read transaction with a single
+    /// pass over `play_history` and a single pass over `imported_listens`,
+    /// replacing SQLite `strftime` calls with a day-cached `localtime_r`
+    /// bucketer.
     func fetchListeningTime() async throws -> LibraryListeningTimeReport {
         try await self.database.read { db in
-            let cells = try Self.heatmapCells(db)
-            return try LibraryListeningTimeReport(
-                totalPlays: cells.reduce(0) { $0 + $1.count },
-                heatmap: cells,
-                discoveryByMonth: Self.discoveryByMonth(db),
-                seasonalArtists: Self.seasonalArtists(db)
-            )
+            try Self.computeListeningTime(db)
         }
     }
 }
 
 private extension LibraryStatsRepository {
-    /// Every play timestamp from both sources; a trusted literal fragment.
-    static let allPlays = """
-        SELECT played_at FROM play_history
-        UNION ALL
-        SELECT played_at FROM imported_listens
-    """
+    /// Per-artist accumulator across both play sources.
+    struct ArtistStats {
+        var firstPlayedAt = Int64.max
+        var totalPlays = 0
+        /// 12 months indexed by month - 1
+        var monthCounts: [Int] = Array(repeating: 0, count: 12)
+        /// Bitmask for years 1970...2033 per month (zero-allocation distinct year counting)
+        var monthYearMasks: [UInt64] = Array(repeating: 0, count: 12)
+        var extraYears: [Int: Set<Int>]?
+        // SQLite MAX(display) per month (BINARY UTF-8 collation)
+        var displays: [String] = Array(repeating: "", count: 12)
+        var hasDisplay: UInt16 = 0
 
-    /// Artist identity per play across both sources: the normalised key
-    /// merges "wade bowen" between a library credit and a scrobble string,
-    /// while `display` keeps a presentable casing.
-    static let artistPlays = """
-        SELECT lower(trim(artists.name)) AS artist,
-               artists.name AS display,
-               play_history.played_at AS played_at
-        FROM play_history
-        JOIN tracks ON tracks.id = play_history.track_id
-        JOIN artists ON artists.id = tracks.artist_id
-        UNION ALL
-        SELECT lower(trim(artist)), artist, played_at FROM imported_listens
-    """
+        @inline(__always)
+        private mutating func recordYearMonth(playedAt: Int64, year: Int, month: Int) -> Int {
+            if playedAt < self.firstPlayedAt {
+                self.firstPlayedAt = playedAt
+            }
+            self.totalPlays &+= 1
+            let mIdx = month - 1
+            self.monthCounts[mIdx] &+= 1
+            if year >= 1970, year < 2034 {
+                self.monthYearMasks[mIdx] |= UInt64(1) << (year - 1970)
+            } else {
+                if self.extraYears == nil {
+                    self.extraYears = [:]
+                }
+                self.extraYears?[mIdx, default: []].insert(year)
+            }
+            return mIdx
+        }
 
-    static func heatmapCells(_ db: GRDB.Database) throws -> [LibraryListeningTimeReport.HourWeekdayCount] {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT CAST(strftime('%w', played_at, 'unixepoch', 'localtime') AS INTEGER) AS weekday,
-                   CAST(strftime('%H', played_at, 'unixepoch', 'localtime') AS INTEGER) AS hour,
-                   COUNT(*) AS cnt
-            FROM (\(self.allPlays))
-            GROUP BY weekday, hour
-            ORDER BY weekday, hour
-        """)
-        return rows.compactMap { row in
-            guard let weekday: Int = row["weekday"], let hour: Int = row["hour"] else { return nil }
-            return LibraryListeningTimeReport.HourWeekdayCount(
-                weekday: weekday,
-                hour: hour,
-                count: row["cnt"] ?? 0
-            )
+        @inline(__always)
+        mutating func record(playedAt: Int64, year: Int, month: Int, display: String) {
+            let mIdx = self.recordYearMonth(playedAt: playedAt, year: year, month: month)
+            let dBit: UInt16 = 1 << mIdx
+            if self.hasDisplay & dBit == 0 {
+                self.hasDisplay |= dBit
+                self.displays[mIdx] = display
+            } else if LibraryStatsRepository.binaryPrecedes(self.displays[mIdx], display) {
+                self.displays[mIdx] = display
+            }
+        }
+
+        @inline(__always)
+        mutating func recordImportedBytes(playedAt: Int64, year: Int, month: Int, rawDisplay: UnsafeBufferPointer<UInt8>) {
+            let mIdx = self.recordYearMonth(playedAt: playedAt, year: year, month: month)
+            let dBit: UInt16 = 1 << mIdx
+            if self.hasDisplay & dBit == 0 {
+                self.hasDisplay |= dBit
+                self.displays[mIdx] = rawDisplay.isEmpty ? "" : (String(bytes: rawDisplay, encoding: .utf8) ?? "")
+            } else {
+                let isGreater = self.displays[mIdx].utf8.withContiguousStorageIfAvailable { existing in
+                    LibraryStatsRepository.binaryBytesPrecedes(existing, rawDisplay)
+                }
+                if isGreater == true {
+                    self.displays[mIdx] = String(bytes: rawDisplay, encoding: .utf8) ?? ""
+                } else if isGreater == nil {
+                    let str = rawDisplay.isEmpty ? "" : (String(bytes: rawDisplay, encoding: .utf8) ?? "")
+                    if LibraryStatsRepository.binaryPrecedes(self.displays[mIdx], str) {
+                        self.displays[mIdx] = str
+                    }
+                }
+            }
+        }
+
+        @inline(__always)
+        func monthCount(_ mIdx: Int) -> Int {
+            self.monthCounts[mIdx]
+        }
+
+        @inline(__always)
+        func distinctYearCount(_ mIdx: Int) -> Int {
+            self.monthYearMasks[mIdx].nonzeroBitCount + (self.extraYears?[mIdx]?.count ?? 0)
         }
     }
 
-    static func discoveryByMonth(_ db: GRDB.Database) throws -> [LibraryListeningTimeReport.MonthlyDiscovery] {
-        let rows = try Row.fetchAll(db, sql: """
-            WITH first_seen AS (
-                SELECT artist, MIN(played_at) AS first_at
-                FROM (\(self.artistPlays))
-                GROUP BY artist
-            )
-            SELECT CAST(strftime('%Y', first_at, 'unixepoch', 'localtime') AS INTEGER) AS year,
-                   CAST(strftime('%m', first_at, 'unixepoch', 'localtime') AS INTEGER) AS month,
-                   COUNT(*) AS cnt
-            FROM first_seen
-            GROUP BY year, month
-            ORDER BY year, month
-        """)
-        return rows.compactMap { row in
-            guard let year: Int = row["year"], let month: Int = row["month"] else { return nil }
-            return LibraryListeningTimeReport.MonthlyDiscovery(
-                year: year,
-                month: month,
-                newArtists: row["cnt"] ?? 0
-            )
-        }
+    private struct ArtistLookup {
+        let denseLimit: Int
+        var statsIdxDense: [Int]
+        var statsIdxOverflow: [Int64: Int] = [:]
+        var displayDense: [String]
+        var displayOverflow: [Int64: String] = [:]
+        var interner: ASCIILowerInterner
+        var stats: [ArtistStats] = []
     }
 
-    static func seasonalArtists(_ db: GRDB.Database) throws -> [LibraryListeningTimeReport.SeasonalArtist] {
-        let rows = try Row.fetchAll(
-            db,
-            sql: """
-            WITH plays AS (\(self.artistPlays)),
-            monthly AS (
-                SELECT artist,
-                       MAX(display) AS display,
-                       CAST(strftime('%m', played_at, 'unixepoch', 'localtime') AS INTEGER) AS month,
-                       COUNT(*) AS cnt,
-                       COUNT(DISTINCT strftime('%Y', played_at, 'unixepoch', 'localtime')) AS years
-                FROM plays
-                GROUP BY artist, month
-            ),
-            totals AS (
-                SELECT artist, SUM(cnt) AS total FROM monthly GROUP BY artist
-            )
-            SELECT monthly.display AS display,
-                   monthly.month AS month,
-                   monthly.cnt AS cnt,
-                   totals.total AS total
-            FROM monthly
-            JOIN totals ON totals.artist = monthly.artist
-            WHERE totals.total >= ?
-              AND monthly.years >= ?
-              AND CAST(monthly.cnt AS REAL) / totals.total >= ?
-            ORDER BY CAST(monthly.cnt AS REAL) / totals.total DESC, totals.total DESC
-            LIMIT \(LibraryHygieneReport.maxExamples)
-            """,
-            arguments: [
-                Self.seasonalMinimumPlays,
-                Self.seasonalMinimumYears,
-                Self.seasonalMinimumShare,
-            ]
+    private static func loadArtistLookup(_ db: GRDB.Database) throws -> ArtistLookup {
+        let maxArtistHint = try Self.maxRowID(db, table: "artists")
+        let denseLimit = min(max(maxArtistHint + 1, 64), 500_001)
+        var lookup = ArtistLookup(
+            denseLimit: denseLimit,
+            statsIdxDense: Array(repeating: -1, count: denseLimit),
+            displayDense: Array(repeating: "", count: denseLimit),
+            interner: ASCIILowerInterner(initialBuckets: max(64, maxArtistHint * 2))
         )
-        return rows.compactMap { row in
-            guard let month: Int = row["month"] else { return nil }
-            return LibraryListeningTimeReport.SeasonalArtist(
-                name: row["display"] ?? "",
-                peakMonth: month,
-                peakMonthPlays: row["cnt"] ?? 0,
-                totalPlays: row["total"] ?? 0
-            )
+        lookup.stats.reserveCapacity(maxArtistHint + 64)
+        try Self.forEachRow(db, sql: "SELECT id, name FROM artists") { stmt in
+            let id = sqlite3_column_int64(stmt, 0)
+            let raw = UnsafeBufferPointer(start: sqlite3_column_text(stmt, 1), count: Int(sqlite3_column_bytes(stmt, 1)))
+            let statsIdx = lookup.interner.intern(Self.sqliteTrimmedSlice(raw))
+            if statsIdx >= lookup.stats.count {
+                lookup.stats.append(ArtistStats())
+            }
+            let display = raw.isEmpty ? "" : (String(bytes: raw, encoding: .utf8) ?? "")
+            if id >= 0, id < Int64(denseLimit) {
+                lookup.statsIdxDense[Int(id)] = statsIdx
+                lookup.displayDense[Int(id)] = display
+            } else {
+                lookup.statsIdxOverflow[id] = statsIdx
+                lookup.displayOverflow[id] = display
+            }
+        }
+        return lookup
+    }
+
+    private static func loadTrackArtists(_ db: GRDB.Database) throws -> (dense: [Int64], overflow: [Int64: Int64]) {
+        let maxTrackHint = try Self.maxRowID(db, table: "tracks")
+        let denseLimit = min(max(maxTrackHint + 1, 64), 500_001)
+        var dense = Array(repeating: Int64(-1), count: denseLimit)
+        var overflow: [Int64: Int64] = [:]
+        try Self.forEachRow(db, sql: "SELECT id, artist_id FROM tracks") { stmt in
+            guard sqlite3_column_type(stmt, 1) != SQLITE_NULL else { return }
+            let tid = sqlite3_column_int64(stmt, 0)
+            let aid = sqlite3_column_int64(stmt, 1)
+            if tid >= 0, tid < Int64(denseLimit), aid >= 0 {
+                dense[Int(tid)] = aid
+            } else {
+                overflow[tid] = aid
+            }
+        }
+        return (dense, overflow)
+    }
+
+    static func computeListeningTime(_ db: GRDB.Database) throws -> LibraryListeningTimeReport {
+        var lookup = try Self.loadArtistLookup(db)
+        let trackArtists = try Self.loadTrackArtists(db)
+        var bucketer = LocalTimeBucketer()
+        var heatmapGrid = Array(repeating: 0, count: 7 * 24)
+        var totalPlays = 0
+
+        try Self.forEachRow(db, sql: "SELECT track_id, played_at FROM play_history") { stmt in
+            let trackID = sqlite3_column_int64(stmt, 0)
+            let playedAt = sqlite3_column_int64(stmt, 1)
+            guard let comps = bucketer.decompose(playedAt) else { return }
+            heatmapGrid[comps.weekday * 24 + comps.hour] &+= 1
+            totalPlays &+= 1
+            let artistID = (trackID >= 0 && trackID < Int64(trackArtists.dense.count))
+                ? trackArtists.dense[Int(trackID)]
+                : (trackArtists.overflow[trackID] ?? -1)
+            guard artistID >= 0 else { return }
+            let sIdx = artistID < Int64(lookup.denseLimit)
+                ? lookup.statsIdxDense[Int(artistID)]
+                : (lookup.statsIdxOverflow[artistID] ?? -1)
+            guard sIdx >= 0 else { return }
+            let display = artistID < Int64(lookup.denseLimit)
+                ? lookup.displayDense[Int(artistID)]
+                : (lookup.displayOverflow[artistID] ?? "")
+            lookup.stats[sIdx].record(playedAt: playedAt, year: comps.year, month: comps.month, display: display)
+        }
+
+        try Self.forEachRow(db, sql: "SELECT played_at, artist FROM imported_listens") { stmt in
+            let playedAt = sqlite3_column_int64(stmt, 0)
+            guard let comps = bucketer.decompose(playedAt) else { return }
+            heatmapGrid[comps.weekday * 24 + comps.hour] &+= 1
+            totalPlays &+= 1
+            let raw = UnsafeBufferPointer(start: sqlite3_column_text(stmt, 1), count: Int(sqlite3_column_bytes(stmt, 1)))
+            let sIdx = lookup.interner.intern(Self.sqliteTrimmedSlice(raw))
+            if sIdx >= lookup.stats.count {
+                lookup.stats.append(ArtistStats())
+            }
+            lookup.stats[sIdx].recordImportedBytes(playedAt: playedAt, year: comps.year, month: comps.month, rawDisplay: raw)
+        }
+
+        return Self.finalizeListeningTime(
+            totalPlays: totalPlays,
+            heatmapGrid: heatmapGrid,
+            stats: lookup.stats,
+            bucketer: &bucketer
+        )
+    }
+
+    private static func finalizeListeningTime(
+        totalPlays: Int,
+        heatmapGrid: [Int],
+        stats: [ArtistStats],
+        bucketer: inout LocalTimeBucketer
+    ) -> LibraryListeningTimeReport {
+        var heatmap: [LibraryListeningTimeReport.HourWeekdayCount] = []
+        heatmap.reserveCapacity(168)
+        for weekday in 0 ..< 7 {
+            for hour in 0 ..< 24 where heatmapGrid[weekday * 24 + hour] > 0 {
+                heatmap.append(.init(weekday: weekday, hour: hour, count: heatmapGrid[weekday * 24 + hour]))
+            }
+        }
+        var discoveryCounts: [Int: Int] = [:]
+        var seasonal: [LibraryListeningTimeReport.SeasonalArtist] = []
+        for st in stats where st.totalPlays > 0 {
+            guard let first = bucketer.decompose(st.firstPlayedAt) else { continue }
+            discoveryCounts[first.year * 12 + (first.month - 1), default: 0] &+= 1
+            Self.appendSeasonal(st, into: &seasonal)
+        }
+        let discoveryByMonth = discoveryCounts.sorted { $0.key < $1.key }.map { key, cnt in
+            let year = key >= 0 ? key / 12 : (key - 11) / 12
+            return LibraryListeningTimeReport.MonthlyDiscovery(year: year, month: key - year * 12 + 1, newArtists: cnt)
+        }
+        seasonal.sort { $0.share != $1.share ? $0.share > $1.share : $0.totalPlays > $1.totalPlays }
+        return LibraryListeningTimeReport(
+            totalPlays: totalPlays,
+            heatmap: heatmap,
+            discoveryByMonth: discoveryByMonth,
+            seasonalArtists: Array(seasonal.prefix(LibraryHygieneReport.maxExamples))
+        )
+    }
+
+    private static func appendSeasonal(_ st: ArtistStats, into seasonal: inout [LibraryListeningTimeReport.SeasonalArtist]) {
+        guard st.totalPlays >= self.seasonalMinimumPlays else { return }
+        let totalDouble = Double(st.totalPlays)
+        for mIdx in 0 ..< 12 {
+            let cnt = st.monthCount(mIdx)
+            if cnt > 0, Double(cnt) / totalDouble >= Self.seasonalMinimumShare,
+               st.distinctYearCount(mIdx) >= Self.seasonalMinimumYears {
+                seasonal.append(.init(name: st.displays[mIdx], peakMonth: mIdx + 1, peakMonthPlays: cnt, totalPlays: st.totalPlays))
+            }
         }
     }
 }
