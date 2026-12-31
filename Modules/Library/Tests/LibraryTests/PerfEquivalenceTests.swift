@@ -185,7 +185,8 @@ struct PerfEquivalenceTests {
         let maps: [[String: [String]]] = [
             [:],
             ["Z": ["z"], "A": ["a", "b"]],
-            ["COMMENT": ["quote \"here\", slash \\, nl\n, tab\t, ctrl\u{0007}, utf8 café 日本語"]],
+            ["COMMENT": ["quote \"here\", slash \\, path /a/b, nl\n, tab\t, ctrl\u{0007}, utf8 café 日本語"]],
+            ["ARTIST": ["a/b"]],
         ]
         let ref = JSONEncoder()
         ref.outputFormatting = [.sortedKeys]

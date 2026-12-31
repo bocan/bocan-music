@@ -51,6 +51,10 @@ enum ExtendedTagsJSON {
                 out.append(0x5C)
                 out.append(0x22) // \"
 
+            case 0x2F:
+                out.append(0x5C)
+                out.append(0x2F) // \/
+
             case 0x5C:
                 out.append(0x5C)
                 out.append(0x5C) // \\
