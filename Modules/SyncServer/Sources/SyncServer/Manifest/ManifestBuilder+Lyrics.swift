@@ -414,7 +414,11 @@ extension ManifestBuilder {
     /// Zero-allocation UTC ISO-8601 formatter (`YYYY-MM-DDTHH:MM:SSZ`).
     static func iso8601String(_ date: Date) -> String {
         let rawSeconds = date.timeIntervalSince1970
-        guard rawSeconds.isFinite, rawSeconds >= -12_219_292_800 else {
+        // Keep the floor conversion inside Int64 and inside the 1582 Gregorian
+        // cutover to 9999 CE range the manual calendar arithmetic supports.
+        guard rawSeconds.isFinite,
+              rawSeconds >= -12_219_292_800,
+              rawSeconds < 253_402_300_800 else {
             return Self.fallbackISO8601(date)
         }
         let totalSeconds = Int64(floor(rawSeconds))

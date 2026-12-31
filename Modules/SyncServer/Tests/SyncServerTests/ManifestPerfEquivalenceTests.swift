@@ -78,6 +78,9 @@ struct ManifestPerfEquivalenceTests {
             Date(timeIntervalSince1970: 253_402_300_799),
             // Recent timestamps with fractional seconds
             Date(timeIntervalSince1970: 1_735_468_502.75),
+            // Finite values beyond the manual formatter's range must not trap.
+            Date(timeIntervalSince1970: 1e20),
+            Date(timeIntervalSince1970: Double.greatestFiniteMagnitude),
         ]
         for date in dates {
             #expect(ManifestBuilder.iso8601String(date) == Self.referenceISO8601(date), "mismatch for \(date.timeIntervalSince1970)")
