@@ -259,6 +259,23 @@ public struct PlaylistRepository: Sendable {
         }
     }
 
+    /// Returns ordered track IDs for every playlist in a single query.
+    public func fetchAllTrackIDsByPlaylist() async throws -> [Int64: [Int64]] {
+        try await self.database.read { db in
+            let rows = try Row.fetchCursor(
+                db,
+                sql: "SELECT playlist_id, track_id FROM playlist_tracks ORDER BY playlist_id, position"
+            )
+            var result: [Int64: [Int64]] = [:]
+            while let row = try rows.next() {
+                let playlistID: Int64 = row[0]
+                let trackID: Int64 = row[1]
+                result[playlistID, default: []].append(trackID)
+            }
+            return result
+        }
+    }
+
     /// Returns `(trackID, position)` pairs for `playlistID` in order.
     public func fetchMembership(playlistID: Int64) async throws -> [(trackID: Int64, position: Int)] {
         try await self.database.read { db in
