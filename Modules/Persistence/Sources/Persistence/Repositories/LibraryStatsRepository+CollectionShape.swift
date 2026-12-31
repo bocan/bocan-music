@@ -399,6 +399,9 @@ private extension LibraryStatsRepository {
         guard !candidates.isEmpty else { return (0, []) }
         let threshold = candidates.count <= 5 ? 1 : candidates.map(\.count).sorted(by: >)[4]
         let finalists = candidates.filter { $0.count >= threshold }
+        if finalists.count > 64 {
+            return try (deepCount, Self.fetchDeepestArtistRows(db))
+        }
         let artistNames = try Self.fetchArtistNames(db, ids: finalists.map(\.id))
         let resolved = finalists
             .compactMap { item -> LibraryCollectionShapeReport.DeepArtist? in
