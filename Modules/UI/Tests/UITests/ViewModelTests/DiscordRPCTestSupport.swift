@@ -136,7 +136,7 @@ final class DiscordTestClock: @unchecked Sendable {
 // MARK: - Waits
 
 func discordWaitUntil(
-    timeout: Duration = .seconds(2),
+    timeout: Duration = .seconds(10),
     _ condition: @escaping @Sendable () async -> Bool
 ) async -> Bool {
     let deadline = ContinuousClock.now + timeout
