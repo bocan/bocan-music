@@ -93,12 +93,12 @@ private extension LibraryStatsRepository {
     struct ShowCompletionAgg {
         var played = 0
         var stalled = 0
-        var abandonSum = 0.0
+        var abandonSum = SQLiteSum()
         var abandonCount = 0
     }
 
     struct YearAgg {
-        var sum = 0.0
+        var sum = SQLiteSum()
         var count = 0
     }
 
@@ -151,7 +151,7 @@ private extension LibraryStatsRepository {
                   let year = bucketer.year(of: epoch) else { return }
             var years = creepByShowYear[pid] ?? [:]
             var agg = years[year] ?? YearAgg()
-            agg.sum += dur
+            agg.sum.add(dur)
             agg.count &+= 1
             years[year] = agg
             creepByShowYear[pid] = years
@@ -213,7 +213,7 @@ private extension LibraryStatsRepository {
             if sqlite3_column_type(stmt, 3) != SQLITE_NULL {
                 let pos = sqlite3_column_double(stmt, 3)
                 if pos > 0 {
-                    comp.abandonSum += pos
+                    comp.abandonSum.add(pos)
                     comp.abandonCount &+= 1
                 }
             }
@@ -242,7 +242,7 @@ private extension LibraryStatsRepository {
                 title: titlesByID[pid] ?? "",
                 playedCount: agg.played,
                 inProgressCount: agg.stalled,
-                meanAbandonSeconds: agg.abandonCount > 0 ? agg.abandonSum / Double(agg.abandonCount) : nil
+                meanAbandonSeconds: agg.abandonCount > 0 ? agg.abandonSum.value / Double(agg.abandonCount) : nil
             )
         }
         completions.sort {
@@ -264,9 +264,9 @@ private extension LibraryStatsRepository {
                 id: pid,
                 title: titlesByID[pid] ?? "",
                 firstYear: first.key,
-                firstYearMeanSeconds: first.value.sum / Double(first.value.count),
+                firstYearMeanSeconds: first.value.sum.value / Double(first.value.count),
                 latestYear: latest.key,
-                latestYearMeanSeconds: latest.value.sum / Double(latest.value.count)
+                latestYearMeanSeconds: latest.value.sum.value / Double(latest.value.count)
             ))
         }
         creeps.sort { $0.creep > $1.creep }

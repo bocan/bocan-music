@@ -2,6 +2,27 @@ import Foundation
 
 // MARK: - LibraryStatsRepository zero-allocation helpers
 
+/// Kahan-Babuska-Neumaier summation matching SQLite's floating `SUM`/`AVG`
+/// accumulator more closely than naive Swift `+=`.
+struct SQLiteSum {
+    private var sum = 0.0
+    private var correction = 0.0
+
+    mutating func add(_ value: Double) {
+        let next = self.sum + value
+        if abs(self.sum) >= abs(value) {
+            self.correction += (self.sum - next) + value
+        } else {
+            self.correction += (value - next) + self.sum
+        }
+        self.sum = next
+    }
+
+    var value: Double {
+        self.sum + self.correction
+    }
+}
+
 /// Zero-allocation byte interner keyed by ASCII-lowercased UTF-8 bytes
 /// (matching SQLite's `LOWER()`). Returns dense integer IDs `0..<count`.
 struct ASCIILowerInterner {

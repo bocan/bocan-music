@@ -72,7 +72,7 @@ public struct LibraryStatsRepository: Sendable {
             var seenArtists = CompactIDSet(capacityHint: maxArtistHint)
             var seenAlbumArtists = CompactIDSet(capacityHint: maxArtistHint)
             var songs = 0
-            var duration = 0.0
+            var duration = SQLiteSum()
 
             try Self.forEachRow(
                 db,
@@ -91,7 +91,7 @@ public struct LibraryStatsRepository: Sendable {
                     _ = seenArtists.insert(sqlite3_column_int64(stmt, 1))
                 }
                 if sqlite3_column_type(stmt, 2) != SQLITE_NULL {
-                    duration += sqlite3_column_double(stmt, 2)
+                    duration.add(sqlite3_column_double(stmt, 2))
                 }
             }
 
@@ -100,7 +100,7 @@ public struct LibraryStatsRepository: Sendable {
                 albumCount: seenAlbums.count,
                 artistCount: seenArtists.count,
                 albumArtistCount: seenAlbumArtists.count,
-                totalDuration: duration
+                totalDuration: duration.value
             )
         }
     }
