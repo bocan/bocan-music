@@ -22,21 +22,35 @@ struct DiscordRPCServiceTests {
     private func makeService(
         transport: DiscordRecordingTransport,
         clock: DiscordTestClock,
-        debounceDuration: Duration = .zero
+        debounceDuration: Duration = .zero,
+        sleeper: DiscordControlledSleeper? = nil
     ) -> DiscordRPCService {
-        DiscordRPCService(
+        let sleep: @Sendable (Duration) async throws -> Void = if let sleeper {
+            { try await sleeper.sleep($0) }
+        } else {
+            { try await Task.sleep(for: $0) }
+        }
+        return DiscordRPCService(
             transport: transport,
             pid: 42,
             burstWindow: 1.0,
-            debounceDuration: debounceDuration
-        ) { clock.now }
+            debounceDuration: debounceDuration,
+            now: { clock.now },
+            debounceSleep: sleep
+        )
     }
 
     @Test("leading edge flushes and burst updates coalesce to the latest snapshot")
-    func debounceCoalescesBursts() async throws {
+    func debounceCoalescesBursts() async {
         let transport = DiscordRecordingTransport()
         let clock = DiscordTestClock()
-        let service = self.makeService(transport: transport, clock: clock, debounceDuration: .milliseconds(50))
+        let sleeper = DiscordControlledSleeper()
+        let service = self.makeService(
+            transport: transport,
+            clock: clock,
+            debounceDuration: .milliseconds(50),
+            sleeper: sleeper
+        )
         await service.configure(
             enabled: true,
             clientID: "123456789012345678",
@@ -51,14 +65,13 @@ struct DiscordRPCServiceTests {
 
         await service.update(snapshot: self.snapshot("Track B"))
         await service.update(snapshot: self.snapshot("Track C"))
+        #expect(transport.frames.count == 1, "nothing flushes while the debounce sleep is held")
+        sleeper.open()
         let delivered = await discordWaitUntil {
             transport.frames.count == 2
                 && transport.sentPayloads().last?.contains("Track C") == true
         }
         #expect(delivered)
-        try await Task.sleep(for: .milliseconds(120))
-        #expect(transport.frames.count == 2)
-        #expect(transport.sentPayloads().last?.contains("Track C") == true)
         #expect(transport.sentPayloads().contains { $0.contains("Track B") } == false)
 
         clock.advance(by: 11)
