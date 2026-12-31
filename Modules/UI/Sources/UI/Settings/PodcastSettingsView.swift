@@ -88,10 +88,12 @@ public struct PodcastSettingsView: View {
                 HStack {
                     Text(localized: "Podcast Index API")
                     Spacer()
-                    Text(self.podcastIndexConfigured
-                        ? L10n.string("Configured")
-                        : L10n.string("Not configured"))
-                        .foregroundStyle(self.podcastIndexConfigured ? Color.accentColor : Color.secondary)
+                    Text(
+                        self.podcastIndexConfigured
+                            ? L10n.string("Configured")
+                            : L10n.string("Not configured")
+                    )
+                    .foregroundStyle(self.podcastIndexConfigured ? Color.accentColor : Color.secondary)
                 }
             }
         }

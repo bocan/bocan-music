@@ -34,7 +34,7 @@ let package = Package(
         .package(path: "../Jellyfin"),
         .package(
             url: "https://github.com/MathieuDubart/swiftsonic.git",
-            from: "0.9.1"
+            from: "0.10.0"
         ),
         .package(
             url: "https://github.com/pointfreeco/swift-snapshot-testing",
@@ -79,9 +79,18 @@ let package = Package(
                 .linkedFramework("WebKit"),
             ]
         ),
+        // Test-host process defaults. The constructor catches SIGPIPE before any
+        // test runs so a stray write to a closed pipe or socket surfaces as
+        // EPIPE in that test instead of killing the whole Swift Testing process.
+        .target(
+            name: "UITestSupport",
+            path: "Tests/UITestSupport",
+            publicHeadersPath: "include"
+        ),
         .testTarget(
             name: "UITests",
             dependencies: [
+                "UITestSupport",
                 "UI",
                 .product(name: "AudioEngine", package: "AudioEngine"),
                 .product(name: "Persistence", package: "Persistence"),

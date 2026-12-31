@@ -22,7 +22,7 @@ actor ScanCoordinator {
     let lyricsRepo: LyricsRepository
     let coverArtCache: CoverArtCache
     private let libraryRootRepo: LibraryRootRepository
-    private let changeDetector: ChangeDetector
+    let changeDetector: ChangeDetector
     let tagReader: TagReader
     private let settingsRepo: SettingsRepository
     private let relinker: TrackRelinker
@@ -102,70 +102,11 @@ actor ScanCoordinator {
         )))
     }
 
-    // MARK: - Scan phases
-
-    /// Seeds the change detector with the enabled tracks under `roots`.
-    ///
-    /// - Returns: `false` when the library could not be read; the error and
-    ///   the finished events are already emitted and the scan must stop.
-    private func seedChangeDetector(
-        roots: [(url: URL, rootID: Int64)],
-        start: ContinuousClock.Instant,
-        emit: @Sendable (ScanProgress) -> Void
-    ) async -> Bool {
-        // Seed the change detector from the current DB state — but only with
-        // tracks that belong to the roots we are about to scan.  Seeding with
-        // the entire library would mark every out-of-scope track as "removed"
-        // when a partial scan (e.g. a single newly-added file) completes.
-        // Disabled tracks are intentionally excluded from the seed so they are
-        // treated as new and re-imported (clearing their disabled flag).
-        // Both quick and full scans seed so that deleted files are pruned in
-        // either mode.
-        // A failed read must not read as an empty library: the seed is what
-        // makes deleted files prunable and keeps known files from looking new,
-        // so the scan stops here rather than re-importing everything and
-        // pruning nothing (#481).
-        let allTracks: [Track]
-        do {
-            allTracks = try await self.trackRepo.fetchAllIncludingDisabled()
-        } catch {
-            self.log.error("scan.seed_failed", ["error": String(reflecting: error)])
-            emit(.error(url: nil, error: error))
-            emit(.finished(ScanProgress.Summary(
-                inserted: 0,
-                updated: 0,
-                removed: 0,
-                skipped: 0,
-                errors: 1,
-                duration: ContinuousClock.now - start
-            )))
-            return false
-        }
-        // Normalize roots to filesystem paths with symlinks resolved (e.g.
-        // `/var` → `/private/var`).  Without this, a root URL of
-        // `file:///var/folders/...` never prefix-matches a stored track URL
-        // of `file:///private/var/folders/...` and the seed becomes empty,
-        // disabling removal detection.  We use `realpath(3)` because
-        // `URL.resolvingSymlinksInPath()` only normalizes when the target
-        // file actually exists, which is unreliable for tracks whose files
-        // have been removed since import.
-        let rootPaths: [String] = roots.compactMap { Self.canonicalPath($0.url.path) }
-        let scopedEnabledTracks = allTracks.filter { track in
-            guard !track.disabled else { return false }
-            guard let trackURL = URL(string: track.fileURL) else { return false }
-            let trackPath = Self.canonicalPath(trackURL.path) ?? trackURL.path
-            // Equality is the single-file root: a directory does not contain itself (#646).
-            return rootPaths.contains { $0 == trackPath || LibraryRoot.directory($0, contains: trackPath) }
-        }
-        await self.changeDetector.seed(scopedEnabledTracks.map {
-            ChangeDetector.KnownFile(
-                url: $0.fileURL,
-                mtime: $0.fileMtime,
-                size: $0.fileSize,
-                hasTagMap: $0.extendedTags != nil
-            )
-        })
-        return true
+    struct PreparedTrack: Sendable {
+        let file: ScannedFile
+        let tags: TrackTags
+        let existingTrack: Track?
+        let bookmark: Data?
     }
 
     /// Reads the opt-in iCloud download setting; a failed read counts as off.
@@ -185,72 +126,188 @@ actor ScanCoordinator {
         return iCloudDownload
     }
 
-    /// Walks every root and imports each file found, at most
-    /// `settings.concurrency` at a time.
+    /// Batch size for folding parsed files into a single SQLite write transaction.
+    private static let importBatchSize = 128
+
+    /// Walks every root and imports each file found, parsing tags up to
+    /// `settings.concurrency` at a time and flushing ready-to-import files in
+    /// batches via `TrackImporter.importBatch`.
     private func walkAndImport(
         roots: [(url: URL, rootID: Int64)],
         mode: ScanMode,
         settings: WalkSettings,
         emit: @escaping @Sendable (ScanProgress) -> Void
     ) async -> [ImportResult] {
-        let supported = settings.supported
-        let concurrency = settings.concurrency
-        let iCloudDownload = settings.iCloudDownload
-        // Feed the FileWalker stream directly into a bounded TaskGroup so
-        // importing overlaps the walk and peak memory stays O(concurrency)
-        // rather than O(library size). Previously every discovered (URL,
-        // rootID) pair was buffered into an array before a single import
-        // started (~10k pairs at once on a large library). See #267.
-        return await withTaskGroup(
-            of: (url: URL, result: ImportResult).self,
-            returning: [ImportResult].self
-        ) { group in
-            var inFlight = 0
-            var collected: [ImportResult] = []
-            var walked = 0
-
+        let importer = TrackImporter(
+            artistRepo: self.artistRepo,
+            albumRepo: self.albumRepo,
+            trackRepo: self.trackRepo,
+            lyricsRepo: self.lyricsRepo,
+            coverArtCache: self.coverArtCache
+        )
+        return await withTaskGroup(of: PrepareOutcome.self, returning: [ImportResult].self) { group in
+            var state = WalkState(importer: importer, emit: emit)
             rootLoop: for root in roots {
                 for await fileURL in FileWalker.walk(
                     root.url,
-                    supportedExtensions: supported,
-                    iCloudDownload: iCloudDownload
+                    supportedExtensions: settings.supported,
+                    iCloudDownload: settings.iCloudDownload
                 ) {
                     if Task.isCancelled {
                         break rootLoop
                     }
-                    walked += 1
-                    emit(.walking(currentPath: fileURL.path, walked: walked))
-
-                    // Throttle to the concurrency window: once `concurrency`
-                    // imports are in flight, wait for one to finish before
-                    // dispatching the next discovered file.
-                    if inFlight >= concurrency {
-                        if let r = await group.next() {
-                            collected.append(r.result)
-                            inFlight -= 1
-                        }
+                    state.walked += 1
+                    emit(.walking(currentPath: fileURL.path, walked: state.walked))
+                    if state.inFlight >= settings.concurrency, let outcome = await group.next() {
+                        state.inFlight -= 1
+                        await self.consumeOutcome(outcome, state: &state)
                     }
-
-                    inFlight += 1
-                    let url = fileURL
-                    let scanMode = mode
-                    // ADR-004 audit M4: scan import work runs at `.utility` so it
-                    // doesn't steal CPU priority from playback (engine + queue
-                    // operate at higher default priorities).
+                    state.inFlight += 1
                     group.addTask(priority: .utility) {
-                        let result = await self.importOne(url: url, mode: scanMode, emit: emit)
-                        return (url, result)
+                        switch await self.prepareOne(url: fileURL, mode: mode, emit: emit) {
+                        case let .ready(track):
+                            .ready(track)
+
+                        case let .finished(result):
+                            .finished(result)
+                        }
                     }
                 }
                 if Task.isCancelled {
                     break
                 }
             }
-            // Drain remaining
-            for await r in group {
-                collected.append(r.result)
+            for await outcome in group {
+                await self.consumeOutcome(outcome, state: &state)
             }
-            return collected
+            await self.flushPending(&state)
+            return state.collected
+        }
+    }
+
+    private func consumeOutcome(_ outcome: PrepareOutcome, state: inout WalkState) async {
+        switch outcome {
+        case let .ready(track):
+            guard !Task.isCancelled else { return }
+            state.pending.append(track)
+            if state.pending.count >= Self.importBatchSize {
+                await self.flushPending(&state)
+            }
+
+        case let .finished(result):
+            state.collected.append(result)
+        }
+    }
+
+    private func flushPending(_ state: inout WalkState) async {
+        guard !state.pending.isEmpty else { return }
+        guard !Task.isCancelled else {
+            state.pending.removeAll(keepingCapacity: true)
+            return
+        }
+        let batch = state.pending
+        state.pending.removeAll(keepingCapacity: true)
+        await state.collected.append(contentsOf: self.importPreparedBatch(batch, importer: state.importer, emit: state.emit))
+    }
+
+    private enum PrepareFileResult: Sendable {
+        case ready(PreparedTrack)
+        case finished(ImportResult)
+    }
+
+    private func prepareOne(
+        url: URL,
+        mode: ScanMode,
+        emit: @Sendable (ScanProgress) -> Void
+    ) async -> PrepareFileResult {
+        guard !Task.isCancelled else { return .finished(.skipped) }
+
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let size = Int64(values?.fileSize ?? 0)
+        let mtime = Int64(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)
+        let file = ScannedFile(url: url, size: size, mtime: mtime)
+
+        let status = await self.changeDetector.check(url: url, mtime: mtime, size: size)
+        if mode == .quick, status == .unchanged || status == .unchangedWithoutTagMap {
+            if status == .unchangedWithoutTagMap {
+                await self.backfillTagMap(url: url)
+            }
+            emit(.processed(url: url, outcome: .skippedUnchanged))
+            return .finished(.skipped)
+        }
+
+        let tags: TrackTags
+        do {
+            tags = try self.tagReader.read(from: url)
+        } catch {
+            self.log.error("scan.tag_read_failed", ["url": url.path, "error": "\(error)"])
+            emit(.error(url: url, error: error))
+            return .finished(.error)
+        }
+
+        var existingTrack: Track?
+        do {
+            existingTrack = try await self.trackRepo.fetchOne(fileURL: url.absoluteString)
+        } catch {
+            self.log.error("scan.existing_lookup_failed", ["url": url.path, "error": String(reflecting: error)])
+            emit(.error(url: url, error: error))
+            return .finished(.error)
+        }
+        if existingTrack == nil {
+            existingTrack = await self.relinker.relink(url: url, size: size, mtime: mtime)
+        }
+        if let ex = existingTrack, let exID = ex.id, ex.userEdited, ex.albumID != nil,
+           let conflict = await self.resolveUserEditConflict(ex, exID: exID, tags: tags, file: file, emit: emit) {
+            return .finished(conflict)
+        }
+
+        let bookmark = self.bookmark(for: url, existingTrack: existingTrack)
+        return .ready(PreparedTrack(file: file, tags: tags, existingTrack: existingTrack, bookmark: bookmark))
+    }
+
+    private func importPreparedBatch(
+        _ batch: [PreparedTrack],
+        importer: TrackImporter,
+        emit: @Sendable (ScanProgress) -> Void
+    ) async -> [ImportResult] {
+        let requests = batch.map { item in
+            TrackImporter.ImportRequest(
+                url: item.file.url,
+                bookmark: item.bookmark,
+                tags: item.tags,
+                fileMtime: item.file.mtime,
+                fileSize: item.file.size,
+                existing: .known(item.existingTrack)
+            )
+        }
+        do {
+            let ids = try await importer.importBatch(requests)
+            var results: [ImportResult] = []
+            results.reserveCapacity(batch.count)
+            for (item, id) in zip(batch, ids) {
+                if item.existingTrack == nil {
+                    emit(.processed(url: item.file.url, outcome: .inserted(trackID: id)))
+                    results.append(.inserted(id))
+                } else {
+                    emit(.processed(url: item.file.url, outcome: .updated(trackID: id)))
+                    results.append(.updated(id))
+                }
+            }
+            return results
+        } catch {
+            // Fall back to per-file imports so one bad track cannot sink the batch.
+            var results: [ImportResult] = []
+            results.reserveCapacity(batch.count)
+            for item in batch {
+                let res = await self.importAndReport(
+                    file: item.file,
+                    tags: item.tags,
+                    existingTrack: item.existingTrack,
+                    emit: emit
+                )
+                results.append(res)
+            }
+            return results
         }
     }
 
@@ -434,48 +491,5 @@ actor ScanCoordinator {
             return .conflict(trackID)
         }
         return nil
-    }
-
-    /// Minting a security-scoped bookmark is an expensive per-file syscall.
-    /// A known track (same file_url) already carries a valid bookmark for
-    /// the same file, so reuse it and only mint a fresh one for genuinely
-    /// new files (or a track that somehow lost its bookmark). A moved file
-    /// arrives under a new path with no existing row, so it still gets a
-    /// fresh bookmark. Stale-bookmark refresh stays on the edit path
-    /// (MetadataEditService). See #278.
-    ///
-    /// Internal for `importAndReport` in `ScanCoordinator+Import.swift`.
-    func bookmark(for url: URL, existingTrack: Track?) -> Data? {
-        var bookmark = existingTrack?.fileBookmark
-        if bookmark == nil {
-            do {
-                bookmark = try url.bookmarkData(
-                    options: .withSecurityScope,
-                    includingResourceValuesForKeys: nil,
-                    relativeTo: nil
-                )
-            } catch {
-                // The row is imported without sandbox access, so playing it
-                // later fails on permissions with no trace of this (#492).
-                self.log.warning("scan.bookmark.mintFailed", [
-                    "url": url.lastPathComponent,
-                    "error": String(reflecting: error),
-                ])
-            }
-        }
-        return bookmark
-    }
-
-    /// Resolves any filesystem symlinks in `path` via `realpath(3)` and returns
-    /// the canonical absolute form (e.g. `/var/...` → `/private/var/...` on
-    /// macOS).  Returns `nil` if the path cannot be resolved (e.g. the file
-    /// has been removed and no parent component exists).
-    ///
-    /// We use this rather than `URL.resolvingSymlinksInPath()` because the
-    /// latter only normalizes when the target itself exists, which is an
-    /// unreliable assumption when comparing roots against tracks whose files
-    /// may have just been removed.
-    private static func canonicalPath(_ path: String) -> String? {
-        RootCoverage.canonicalPath(path)
     }
 }

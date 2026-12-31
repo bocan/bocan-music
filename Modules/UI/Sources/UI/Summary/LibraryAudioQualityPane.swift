@@ -119,10 +119,12 @@ struct LibraryAudioQualityPane: View {
             HStack(spacing: 6) {
                 // Failures must be visible right here: the completion toast
                 // lands in the main window, which this pane usually covers.
-                Image(systemName: progress.failed > 0
-                    ? "exclamationmark.triangle.fill"
-                    : "checkmark.circle.fill")
-                    .foregroundStyle(progress.failed > 0 ? Color.orange : Color.green)
+                Image(
+                    systemName: progress.failed > 0
+                        ? "exclamationmark.triangle.fill"
+                        : "checkmark.circle.fill"
+                )
+                .foregroundStyle(progress.failed > 0 ? Color.orange : Color.green)
                 Text(Self.completionRowText(progress))
             }
             Button(L10n.string("Dismiss")) {

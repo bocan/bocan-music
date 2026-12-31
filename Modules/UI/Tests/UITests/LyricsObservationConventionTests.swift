@@ -92,15 +92,35 @@ struct LyricsObservationConventionTests {
         let gate = try self.source("App/LaunchLoadingView.swift", from: self.repoRoot)
         #expect(!gate.contains(".environmentObject(graph.lyricsViewModel)"))
     }
+
+    @Test("trailing panes read and write visibility via View AppStorage instead of ObservableObject cache")
+    func panesUseViewAppStorageForVisibility() throws {
+        let lyrics = try self.source("Sources/UI/Lyrics/LyricsPane.swift", from: self.moduleRoot)
+        #expect(lyrics.contains("@AppStorage(\"lyrics.paneVisible\")"))
+        #expect(!lyrics.contains("self.vm.paneVisible"))
+
+        let visualizer = try self.source("Sources/UI/Visualizers/VisualizerPane.swift", from: self.moduleRoot)
+        #expect(visualizer.contains("@AppStorage(\"visualizer.paneVisible\")"))
+        #expect(!visualizer.contains("self.vm.paneVisible"))
+
+        let root = try self.source("Sources/UI/AppRoot/RootView.swift", from: self.moduleRoot)
+        #expect(root.contains("@AppStorage(\"visualizer.paneVisible\")"))
+        #expect(root.contains("visualizerPaneVisible: self.$visualizerPaneVisible"))
+
+        let trailing = try self.source("Sources/UI/Browse/QueuePane.swift", from: self.moduleRoot)
+        #expect(trailing.contains("@Binding var visualizerPaneVisible: Bool"))
+        #expect(trailing.contains("if self.visualizerPaneVisible"))
+        #expect(!trailing.contains("self.visualizerVM.paneVisible"))
+    }
 }
 
 // MARK: - LyricsPaneVisibleMirrorTests
 
-/// The root's toolbar toggle writes `lyrics.paneVisible` through its own
-/// `@AppStorage`, not through the model. The pane still decides its own
-/// visibility from `LyricsViewModel.paneVisible`, so a write through the
-/// defaults key must reach the model and publish, and a write from the model
-/// (auto-show, the editor opening) must land in the key the root reads.
+/// The root's toolbar toggle and `LyricsPane` read and write `lyrics.paneVisible`
+/// through their own view-level `@AppStorage`. The model still writes the same
+/// key for auto-show and the editor. A write through the defaults key must
+/// reach the model and publish, and a write from the model (auto-show, the
+/// editor opening) must land in the key the root and the pane read.
 @Suite("Lyrics pane visibility mirror (#456)")
 @MainActor
 struct LyricsPaneVisibleMirrorTests {

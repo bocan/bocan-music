@@ -12,7 +12,8 @@ struct SubsonicServerStoreReadOnlyTests {
     private func makeStore() async throws -> (SubsonicServerStore, SubsonicServerRepository) {
         let db = try await Persistence.Database(location: .inMemory)
         let repo = SubsonicServerRepository(database: db)
-        return (SubsonicServerStore(repository: repo), repo)
+        let service = "io.cloudcauldron.bocan.subsonic.test.\(UUID().uuidString)"
+        return (SubsonicServerStore(repository: repo, keychainService: service), repo)
     }
 
     private func makeDTO(name: String = "Home") -> SubsonicServerDTO {

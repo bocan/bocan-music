@@ -104,6 +104,7 @@ public final class TracksViewModel {
     private let artistRepository: ArtistRepository
     private let albumRepository: AlbumRepository
     private var allRows: [TrackRow] = []
+    private var hasLoadedNameLookups = false
     private let log = AppLogger.make(.ui)
 
     // MARK: - Init
@@ -138,8 +139,10 @@ public final class TracksViewModel {
         self.isLoading = true
         self.log.debug("tracks.load.start", [:])
         do {
-            let fetched = try await self.repository.fetchAll()
-            await self.refreshNameLookups()
+            async let fetchedTask = self.repository.fetchAll()
+            async let lookupsTask: Void = self.refreshNameLookups()
+            let fetched = try await fetchedTask
+            await lookupsTask
             self.rebuildAllRows(from: fetched)
             self.applyFilter()
             self.log.debug("tracks.load.end", ["count": fetched.count])
@@ -154,15 +157,10 @@ public final class TracksViewModel {
         self.isLoading = true
         do {
             let fetched = try await self.repository.fetchAll(albumID: albumID)
-            await self.refreshNameLookups()
+            await self.ensureNameLookups(for: fetched)
             self.rebuildAllRows(from: fetched)
             // Preserve the disc/track ordering returned by the database.
-            if self.filterText.isEmpty {
-                self.rows = self.allRows
-            } else {
-                let lowered = self.filterText.lowercased()
-                self.rows = self.allRows.filter { $0.title.lowercased().contains(lowered) }
-            }
+            self.rows = TrackRowFastSort.filterRows(self.allRows, matching: self.filterText)
         } catch {
             self.log.error("tracks.load(albumID).failed", ["error": String(reflecting: error)])
         }
@@ -174,7 +172,7 @@ public final class TracksViewModel {
         self.isLoading = true
         do {
             let fetched = try await self.repository.fetchAll(artistID: artistID)
-            await self.refreshNameLookups()
+            await self.ensureNameLookups(for: fetched)
             self.rebuildAllRows(from: fetched)
             self.applyFilter()
         } catch {
@@ -188,7 +186,7 @@ public final class TracksViewModel {
         self.isLoading = true
         do {
             let fetched = try await self.repository.fetchAll(genre: genre)
-            await self.refreshNameLookups()
+            await self.ensureNameLookups(for: fetched)
             self.rebuildAllRows(from: fetched)
             self.applyFilter()
         } catch {
@@ -202,7 +200,7 @@ public final class TracksViewModel {
         self.isLoading = true
         do {
             let fetched = try await self.repository.fetchAll(composer: composer)
-            await self.refreshNameLookups()
+            await self.ensureNameLookups(for: fetched)
             self.rebuildAllRows(from: fetched)
             self.applyFilter()
         } catch {
@@ -269,12 +267,7 @@ public final class TracksViewModel {
     public func setTracks(_ items: [Track], preserveOrder: Bool = false) {
         self.rebuildAllRows(from: items)
         if preserveOrder {
-            if self.filterText.isEmpty {
-                self.rows = self.allRows
-            } else {
-                let lowered = self.filterText.lowercased()
-                self.rows = self.allRows.filter { $0.title.lowercased().contains(lowered) }
-            }
+            self.rows = TrackRowFastSort.filterRows(self.allRows, matching: self.filterText)
         } else {
             self.applyFilter()
         }
@@ -284,8 +277,10 @@ public final class TracksViewModel {
     public func search(query: String) async {
         self.isLoading = true
         do {
-            let results = try await self.repository.search(query: query)
-            await self.refreshNameLookups()
+            async let resultsTask = self.repository.search(query: query)
+            async let lookupsTask: Void = self.refreshNameLookups()
+            let results = try await resultsTask
+            await lookupsTask
             self.setTracks(results)
         } catch {
             self.log.error("tracks.search.failed", ["error": String(reflecting: error)])
@@ -337,12 +332,7 @@ public final class TracksViewModel {
     /// filter still applied, and empty `sortOrder` clears the header arrow.
     public func restoreManualOrder() {
         self.sortOrder = []
-        if self.filterText.isEmpty {
-            self.rows = self.allRows
-        } else {
-            let lowered = self.filterText.lowercased()
-            self.rows = self.allRows.filter { $0.title.lowercased().contains(lowered) }
-        }
+        self.rows = TrackRowFastSort.filterRows(self.allRows, matching: self.filterText)
     }
 
     /// Called by `TracksView` whenever the Table's `@State sortOrder` changes.
@@ -352,54 +342,90 @@ public final class TracksViewModel {
     public func applySort(_ order: [KeyPathComparator<TrackRow>]) {
         guard order != self.sortOrder else { return }
         self.sortOrder = order
-        self.rows.sort(using: order)
+        var sorted = self.rows
+        TrackRowFastSort.sortRows(&sorted, using: order)
+        self.rows = sorted
     }
 
     // MARK: - Private
 
-    /// Every artist, recovered to an empty list on a read failure. That blanks
-    /// the table's artist column rather than the table itself, which is the
-    /// right recovery, but a library that reads as having no artists at all
-    /// must not look like an empty one (#491).
-    private func allArtists() async -> [Artist] {
+    /// Lightweight `artistID -> name` map, recovered to empty on failure so the
+    /// artist column blanks rather than the whole table (#491).
+    private func fetchArtistNames() async -> (map: [Int64: String], succeeded: Bool) {
         do {
-            return try await self.artistRepository.fetchAll()
+            return try await (self.albumRepository.fetchArtistNameMap(), true)
         } catch {
             self.log.warning("tracks.artistNames.failed", ["error": String(reflecting: error)])
-            return []
+            return ([:], false)
         }
     }
 
-    /// Every album, recovered the same way as ``allArtists()`` and for the same
-    /// reason, against the table's album column.
-    private func allAlbums() async -> [Album] {
+    private struct AlbumLookups {
+        let titles: [Int64: String]
+        let artPaths: [Int64: String]
+        let succeeded: Bool
+    }
+
+    /// Lightweight album title and cover-art maps without hydrating `Album` rows.
+    private func fetchAlbumLookups() async -> AlbumLookups {
         do {
-            return try await self.albumRepository.fetchAll()
+            let result = try await self.albumRepository.fetchTitleAndCoverArtMap()
+            return AlbumLookups(titles: result.titles, artPaths: result.artPaths, succeeded: true)
         } catch {
             self.log.warning("tracks.albumNames.failed", ["error": String(reflecting: error)])
-            return []
+            return AlbumLookups(titles: [:], artPaths: [:], succeeded: false)
         }
     }
 
     private func refreshNameLookups() async {
-        let artists = await self.allArtists()
-        let albums = await self.allAlbums()
-        self.artistNames = Dictionary(
-            uniqueKeysWithValues: artists.compactMap { artist in
-                artist.id.map { id in (id, artist.name) }
+        async let artistsTask = self.fetchArtistNames()
+        async let albumsTask = self.fetchAlbumLookups()
+        let artists = await artistsTask
+        let albums = await albumsTask
+        self.artistNames = artists.map
+        self.albumNames = albums.titles
+        self.albumArtPaths = albums.artPaths
+        self.hasLoadedNameLookups = artists.succeeded && albums.succeeded
+    }
+
+    /// Skips the full-table artist/album reloads on scoped queries when cached
+    /// lookups exist, but refreshes every artist and album referenced by the
+    /// fetched tracks so renamed rows and changed cover art stay current.
+    private func ensureNameLookups(for tracks: [Track]) async {
+        guard self.hasLoadedNameLookups else {
+            await self.refreshNameLookups()
+            return
+        }
+        var artistIDs = Set<Int64>()
+        var albumIDs = Set<Int64>()
+        for track in tracks {
+            if let id = track.artistID {
+                artistIDs.insert(id)
             }
-        )
-        self.albumNames = Dictionary(
-            uniqueKeysWithValues: albums.compactMap { album in
-                album.id.map { id in (id, album.title) }
+            if let id = track.albumID {
+                albumIDs.insert(id)
             }
-        )
-        self.albumArtPaths = Dictionary(
-            uniqueKeysWithValues: albums.compactMap { album -> (Int64, String)? in
-                guard let id = album.id, let path = album.coverArtPath else { return nil }
-                return (id, path)
+        }
+        for id in artistIDs {
+            do {
+                let artist = try await self.artistRepository.fetch(id: id)
+                self.artistNames[id] = artist.name
+            } catch {
+                self.artistNames.removeValue(forKey: id)
+                self.log.warning("tracks.artistNames.failed", ["id": id, "error": String(reflecting: error)])
             }
-        )
+        }
+        for id in albumIDs {
+            do {
+                let album = try await self.albumRepository.fetch(id: id)
+                self.albumNames[id] = album.title
+                self.albumArtPaths[id] = album.coverArtPath
+            } catch {
+                self.albumNames.removeValue(forKey: id)
+                self.albumArtPaths.removeValue(forKey: id)
+                self.log.warning("tracks.albumNames.failed", ["id": id, "error": String(reflecting: error)])
+            }
+        }
     }
 
     /// Rebuilds the unfiltered `allRows` backing array from `source`
@@ -419,82 +445,8 @@ public final class TracksViewModel {
     }
 
     private func applyFilter() {
-        var result = self.allRows
-        if !self.filterText.isEmpty {
-            let lowered = self.filterText.lowercased()
-            result = result.filter { $0.title.lowercased().contains(lowered) }
-        }
-        result.sort(using: self.sortOrder)
+        var result = TrackRowFastSort.filterRows(self.allRows, matching: self.filterText)
+        TrackRowFastSort.sortRows(&result, using: self.sortOrder)
         self.rows = result
-    }
-
-    // MARK: - Sort column mapping
-
-    /// Builds the `KeyPathComparator` that matches a persisted
-    /// `(column, order)` pair.  Strings use `.localizedStandard` so
-    /// "Allman Brothers" sorts before "älfheim" the way users expect.
-    private static func comparator(
-        for column: TrackSortColumn,
-        order: SortOrder
-    ) -> KeyPathComparator<TrackRow> {
-        switch column {
-        case .title:
-            KeyPathComparator(\TrackRow.title, comparator: .localizedStandard, order: order)
-
-        case .artist:
-            KeyPathComparator(\TrackRow.artistName, comparator: .localizedStandard, order: order)
-
-        case .album:
-            KeyPathComparator(\TrackRow.albumName, comparator: .localizedStandard, order: order)
-
-        case .genre:
-            KeyPathComparator(\TrackRow.genre, comparator: .localizedStandard, order: order)
-
-        case .year:
-            KeyPathComparator(\TrackRow.year, order: order)
-
-        case .duration:
-            KeyPathComparator(\TrackRow.duration, order: order)
-
-        case .playCount:
-            KeyPathComparator(\TrackRow.playCount, order: order)
-
-        case .rating:
-            KeyPathComparator(\TrackRow.rating, order: order)
-
-        case .addedAt:
-            KeyPathComparator(\TrackRow.addedAt, order: order)
-
-        case .trackNumber:
-            KeyPathComparator(\TrackRow.trackNumber, order: order)
-
-        case .trackTotal:
-            KeyPathComparator(\TrackRow.trackTotal, order: order)
-
-        case .databaseID:
-            KeyPathComparator(\TrackRow.databaseID, order: order)
-        }
-    }
-
-    private static let keyPathToColumn: [AnyKeyPath: TrackSortColumn] = [
-        \TrackRow.title: .title,
-        \TrackRow.artistName: .artist,
-        \TrackRow.albumName: .album,
-        \TrackRow.genre: .genre,
-        \TrackRow.year: .year,
-        \TrackRow.duration: .duration,
-        \TrackRow.playCount: .playCount,
-        \TrackRow.rating: .rating,
-        \TrackRow.addedAt: .addedAt,
-        \TrackRow.trackNumber: .trackNumber,
-        \TrackRow.trackTotal: .trackTotal,
-        \TrackRow.databaseID: .databaseID,
-    ]
-
-    /// Reverse of `comparator(for:order:)` — recovers the persisted
-    /// column identifier from a live comparator so `LibraryViewModel`
-    /// can serialise `UIStateV1` without a parallel source of truth.
-    private static func column(for comparator: KeyPathComparator<TrackRow>) -> TrackSortColumn? {
-        self.keyPathToColumn[comparator.keyPath]
     }
 }

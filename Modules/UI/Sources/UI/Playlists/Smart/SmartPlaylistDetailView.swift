@@ -177,7 +177,7 @@ public struct SmartPlaylistDetailView: View {
             }
         }
         .padding(20)
-        .background(Color.bgPrimary)
+        .liquidGlassHeaderBackground()
         .accessibilityIdentifier(A11y.SmartPlaylistDetail.header)
     }
 

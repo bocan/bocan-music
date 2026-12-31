@@ -62,16 +62,18 @@ process:
 | File | Trigger | Does | Status |
 |---|---|---|---|
 | `branch.yml` | push to any branch except `main` | gitleaks on `origin/main..HEAD` (Linux, parallel); lint + format-check + `make build` (macOS) | done, slice 1 (#427) |
-| `pr.yml` | pull request to `main` | `changes` job diffs the PR; docs-only PRs skip the rest. Otherwise the full suite: `make test-coverage` + SPM package tests | done, slice 2 |
+| `pr.yml` | pull request to `main` | `changes` job diffs the PR; docs-only PRs skip the rest. Otherwise lint + Xcode `make test-coverage` in one job, affected SPM package tests in a parallel matrix, and a required `Build & Test` aggregator | done, slice 2; path-aware split added 2026-12-31 |
 | `pr-metadata.yml` | pull request opened/edited/synchronize/labeled | Conventional Commit title check; `feat`/`fix`/`perf` must add a line under `## [Unreleased]` in `CHANGELOG.md` unless labelled `skip-changelog` | done, slice 2 |
 | Snyk (GitHub app, no file) | pull request | dependency manifest scan | existing, keep |
 | `release.yml` | manual only (`workflow_dispatch`, optional `tag` to rebuild) | `prepare` (Linux): `Scripts/release.sh` decides the version and rewrites `CHANGELOG.md` + `Info.plist`, lands them as a `chore(release): X.Y.Z` PR through the normal checks, tags the merge. `build` (macOS): tests, sign, notarize, DMG, build-provenance attestation of the DMG, GitHub release with prose-only notes, `appcast-entry.xml` asset, cask dispatch | done, slice 3 |
 | `website.yml` | push to `main` touching `website/**` or `CHANGELOG.md`, after a Release run | `Scripts/build-appcast.sh` assembles the Sparkle feeds from `website/appcast/seed*.xml` plus every later release's asset; Eleventy build; Pages deploy | reworked, slice 3 |
 | `dependency-drift.yml` | weekly cron | pin drift report as an issue | existing, keep |
 
-Changes touching only `**.md`, `docs/**` or `website/**` skip the build workflows (`branch.yml` via `paths-ignore`; `pr.yml` via its `changes` job, because a required check that never starts would block the PR).
+Changes touching only `**.md`, `docs/**` or `website/**` skip the build workflows (`branch.yml` via `paths-ignore`; `pr.yml` via its `changes` job, because a required check that never starts would block the PR). In `pr.yml`, CI workflow, action, and script-test paths also skip the macOS jobs; the `Script tests` job covers them.
 
 The release PR that `release.yml` opens (branch `release/*`, diff limited to `CHANGELOG.md` and `Resources/Info.plist`) also skips the full suite in `pr.yml`. Its code is main's, and the release build runs `make test-coverage` on the tag before it signs anything. Before this rule, the release PR's suite (31 minutes on 2026-11-05) ran into the prepare job's 30-minute limit and cancelled 2.24.0.
+
+PR code changes run the Xcode app suite in one job and SPM package tests in a parallel matrix. The `changes` job reads the `Package.swift` dependency graph and selects only the changed modules and their reverse dependency closure. Shared module build inputs outside `Modules/` (the Makefile, Brewfile, FFmpeg pins and build scripts, and `Package.resolved`) select every module; App, Xcode test, CI, script and documentation paths select no package tests. Each module job can be rerun alone. The `Build & Test` job is the required aggregator and fails unless every selected job succeeded. Local `make tests` does not use this filter and still runs the full module matrix.
 
 ## Guardrails
 

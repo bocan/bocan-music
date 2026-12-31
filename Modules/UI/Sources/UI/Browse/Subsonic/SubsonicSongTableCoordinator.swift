@@ -50,6 +50,10 @@ final class SubsonicSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
         guard tableView.selectedRowIndexes != IndexSet(integer: index) else { return }
         tableView.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
         tableView.scrollRowToVisible(index)
+        TableAppearance.refreshNowPlayingRows(in: tableView) { row in
+            guard let id = self.dataSource?.itemIdentifier(forRow: row) else { return false }
+            return id == rowID
+        }
     }
 
     /// Drag payload for a row, used to drag a streamed song into the queue (#332).
@@ -86,9 +90,44 @@ final class SubsonicSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
 
         let cellID = NSUserInterfaceItemIdentifier("sTextCell.\(colID)")
         let cell = TableCells.text(cellID, in: tableView)
-        cell.textField?.stringValue = self.displayValue(colID: colID, row: row)
-        cell.setAccessibilityLabel(L10n.string("\(column.title): \(cell.textField?.stringValue ?? "")"))
+        let displayed = self.displayValue(colID: colID, row: row)
+        cell.textField?.stringValue = displayed
+        let isNowPlaying = row.id == self.parent.nowPlayingRowID
+        TableAppearance.styleTextCell(
+            cell.textField,
+            baseFont: NSFont.preferredFont(forTextStyle: .body),
+            role: Self.textRole(for: colID),
+            alignment: Self.textAlignment(for: colID),
+            isNowPlaying: isNowPlaying
+        )
+        cell.setAccessibilityLabel(L10n.string("\(column.title): \(displayed)"))
         return cell
+    }
+
+    private static func textRole(for colID: String) -> TableAppearance.TextColumnRole {
+        switch colID {
+        case "scol.title":
+            .primary
+
+        case "scol.rating":
+            .rating
+
+        case "scol.year", "scol.duration", "scol.trackNum", "scol.bitrate":
+            .numeric
+
+        default:
+            .secondary
+        }
+    }
+
+    private static func textAlignment(for colID: String) -> NSTextAlignment {
+        switch colID {
+        case "scol.year", "scol.duration", "scol.trackNum", "scol.bitrate":
+            .right
+
+        default:
+            .left
+        }
     }
 
     private func artCell(for row: SubsonicSongTableRow, in tableView: NSTableView) -> NSView {
@@ -158,16 +197,7 @@ final class SubsonicSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
     // MARK: NSTableViewDelegate
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        switch UserDefaults.standard.string(forKey: "appearance.rowDensity") {
-        case "compact":
-            22
-
-        case "spacious":
-            36
-
-        default:
-            28
-        }
+        TableAppearance.rowHeight(for: UserDefaults.standard.string(forKey: "appearance.rowDensity"))
     }
 
     // MARK: Sort

@@ -109,6 +109,7 @@ public struct SubsonicArtistsView: View {
                 }
             }
             .listStyle(.inset)
+            .scrollContentBackground(.hidden)
         }
     }
 
@@ -154,6 +155,7 @@ public struct SubsonicArtistsView: View {
                     }
                 }
                 .listStyle(.inset)
+                .scrollContentBackground(.hidden)
             }
         }
     }

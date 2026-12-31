@@ -153,5 +153,6 @@ public struct GenresView: View {
                 .accessibilityLabel(genre)
                 .accessibilityAddTraits(.isButton)
         }
+        .scrollContentBackground(.hidden)
     }
 }

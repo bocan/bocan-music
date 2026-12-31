@@ -55,10 +55,7 @@ public struct NowPlayingStrip: View {
         .animation(.easeInOut(duration: 0.25), value: self.vm.nowPlayingTrackID)
         .frame(height: Theme.nowPlayingStripHeight)
         .padding(.horizontal, 16)
-        .adaptiveMaterial()
-        .overlay(alignment: .top) {
-            Divider()
-        }
+        .liquidGlassCard(cornerRadius: 18)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(A11y.NowPlaying.strip)
         .sheet(isPresented: self.$showRecentScrobbles) {
@@ -96,9 +93,11 @@ public struct NowPlayingStrip: View {
         }
         .buttonStyle(.plain)
         .disabled(self.vm.isPodcast ? self.vm.podcastID == nil : self.vm.nowPlayingAlbumID == nil)
-        .help(self.vm.isPodcast
-            ? (self.vm.podcastID != nil ? L10n.string("Go to podcast show") : L10n.string("No album"))
-            : (self.vm.nowPlayingAlbumID != nil ? L10n.string("Go to album: \(self.vm.album)") : L10n.string("No album")))
+        .help(
+            self.vm.isPodcast
+                ? (self.vm.podcastID != nil ? L10n.string("Go to podcast show") : L10n.string("No album"))
+                : (self.vm.nowPlayingAlbumID != nil ? L10n.string("Go to album: \(self.vm.album)") : L10n.string("No album"))
+        )
         .keyboardShortcut(KeyBindings.goToCurrentAlbum)
         .accessibilityLabel(
             self.vm.isPodcast
@@ -163,13 +162,17 @@ public struct NowPlayingStrip: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(self.vm.isPodcast ? self.vm.podcastID == nil : self.vm.nowPlayingArtistID == nil)
-                .help(self.vm.isPodcast
-                    ? (self.vm.podcastID != nil ? L10n.string("Go to podcast show") : self.vm.artist)
-                    : (self.vm.nowPlayingArtistID != nil ? L10n.string("Go to artist: \(self.vm.artist)") : self.vm.artist))
+                .help(
+                    self.vm.isPodcast
+                        ? (self.vm.podcastID != nil ? L10n.string("Go to podcast show") : self.vm.artist)
+                        : (self.vm.nowPlayingArtistID != nil ? L10n.string("Go to artist: \(self.vm.artist)") : self.vm.artist)
+                )
                 .keyboardShortcut(KeyBindings.goToCurrentArtist)
-                .accessibilityLabel(self.vm.isPodcast
-                    ? L10n.string("Go to podcast show")
-                    : L10n.string("Go to artist \(self.vm.artist)"))
+                .accessibilityLabel(
+                    self.vm.isPodcast
+                        ? L10n.string("Go to podcast show")
+                        : L10n.string("Go to artist \(self.vm.artist)")
+                )
                 .accessibilityIdentifier(A11y.NowPlaying.subtitleButton)
             }
 

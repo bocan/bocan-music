@@ -105,6 +105,7 @@ public struct SubsonicPodcastsView: View {
                     }
                 }
                 .listStyle(.inset)
+                .scrollContentBackground(.hidden)
             }
         }
         .navigationTitle(L10n.string("Podcasts"))

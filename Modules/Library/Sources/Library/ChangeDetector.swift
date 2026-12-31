@@ -57,11 +57,18 @@ public actor ChangeDetector {
     public func seed(_ entries: [KnownFile]) {
         // NFC-normalise stored URL strings — APFS may report decomposed UTF-8
         // for the same on-disk file, so without this two scans of a path with
-        // accented characters could disagree.
-        self.known = Dictionary(uniqueKeysWithValues: entries.map {
-            ($0.url.precomposedStringWithCanonicalMapping, $0)
-        })
+        // accented characters could disagree. Pure ASCII is already NFC.
+        var dict: [String: KnownFile] = [:]
+        dict.reserveCapacity(entries.count)
+        for entry in entries {
+            let key = entry.url.utf8.allSatisfy { $0 < 0x80 }
+                ? entry.url
+                : entry.url.precomposedStringWithCanonicalMapping
+            dict[key] = entry
+        }
+        self.known = dict
         self.visited = []
+        self.visited.reserveCapacity(entries.count)
     }
 
     /// Checks `url` against the seed and marks it visited.
@@ -69,7 +76,10 @@ public actor ChangeDetector {
     /// - Returns: `.new`, `.modified`, `.unchanged`, or
     ///   `.unchangedWithoutTagMap` for an unchanged file whose row has no tag map.
     public func check(url: URL, mtime: Int64, size: Int64) -> ChangeStatus {
-        let key = url.absoluteString.precomposedStringWithCanonicalMapping
+        let raw = url.absoluteString
+        let key = raw.utf8.allSatisfy { $0 < 0x80 }
+            ? raw
+            : raw.precomposedStringWithCanonicalMapping
         self.visited.insert(key)
         guard let record = known[key] else { return .new }
         if record.mtime != mtime || record.size != size {

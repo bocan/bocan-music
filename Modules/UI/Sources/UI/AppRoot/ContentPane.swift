@@ -39,7 +39,7 @@ public struct ContentPane: View {
                         inserted: self.vm.scanInserted,
                         currentPath: self.vm.scanCurrentPath
                     )
-                    .background(Color(nsColor: .windowBackgroundColor))
+                    .adaptiveMaterial()
                     .transition(.opacity)
                 }
             }

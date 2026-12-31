@@ -36,8 +36,13 @@ public struct MenuBarExtraScene: View {
                     GradientPlaceholder(seed: 3)
                 }
             }
-            .frame(width: 120, height: 120)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .frame(width: 160, height: 160)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.separatorAdaptive, lineWidth: 0.5)
+            }
+            .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
             .accessibilityHidden(true)
 
             // Track info
@@ -66,18 +71,29 @@ public struct MenuBarExtraScene: View {
                         controlSize: .small,
                         help: L10n.string("Drag to move through the track.")
                     )
-                )
+                ) { slider, position in
+                    VStack(spacing: 3) {
+                        slider
+                        HStack {
+                            Text(Formatters.duration(position))
+                            Spacer()
+                            Text(Formatters.duration(self.vm.duration))
+                        }
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    }
+                }
             }
 
             // Transport
-            HStack(spacing: 24) {
+            HStack(spacing: 16) {
                 Button {
                     Task { await self.vm.previous() }
                 } label: {
                     Image(systemName: "backward.fill")
-                        .scaledSystemFont(size: 16, weight: .semibold)
+                        .scaledSystemFont(size: 14, weight: .semibold)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GlassPaneIconButtonStyle())
                 .help(L10n.string("Within first 3 seconds: previous track · After 3 seconds: restart current track"))
                 .accessibilityLabel(L10n.string("Previous or restart"))
 
@@ -85,7 +101,10 @@ public struct MenuBarExtraScene: View {
                     Task { await self.vm.playPause() }
                 } label: {
                     Image(systemName: self.vm.isPlaying ? "pause.fill" : "play.fill")
-                        .scaledSystemFont(size: 22, weight: .bold)
+                        .scaledSystemFont(size: 18, weight: .bold)
+                        .frame(width: 38, height: 38)
+                        .background(Circle().fill(Color.primary.opacity(0.10)))
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .help(self.vm.isPlaying ? L10n.string("Pause") : L10n.string("Play"))
@@ -95,26 +114,31 @@ public struct MenuBarExtraScene: View {
                     Task { await self.vm.next() }
                 } label: {
                     Image(systemName: "forward.fill")
-                        .scaledSystemFont(size: 16, weight: .semibold)
+                        .scaledSystemFont(size: 14, weight: .semibold)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GlassPaneIconButtonStyle())
                 .help(L10n.string("Next track."))
                 .accessibilityLabel(L10n.string("Next"))
             }
 
-            Divider()
+            GlassPaneHairline()
 
-            Button(L10n.string("Show Bòcan")) {
+            Button {
                 self.openWindow(id: "main")
                 NSApp.activate(ignoringOtherApps: true)
+            } label: {
+                Text(localized: "Show Bòcan")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.08)))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .font(.footnote)
             .help(L10n.string("Brings the main window to the front."))
         }
         .padding(16)
-        .frame(width: 200)
+        .frame(width: 240)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.string("Bòcan mini controls"))
     }
