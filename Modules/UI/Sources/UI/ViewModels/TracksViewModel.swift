@@ -388,40 +388,42 @@ public final class TracksViewModel {
         self.hasLoadedNameLookups = artists.succeeded && albums.succeeded
     }
 
-    /// Skips full-table artist/album reloads on scoped queries when cached lookups
-    /// are already populated, fetching only any missing IDs referenced by `tracks`.
+    /// Skips the full-table artist/album reloads on scoped queries when cached
+    /// lookups exist, but refreshes every artist and album referenced by the
+    /// fetched tracks so renamed rows and changed cover art stay current.
     private func ensureNameLookups(for tracks: [Track]) async {
         guard self.hasLoadedNameLookups else {
             await self.refreshNameLookups()
             return
         }
-        var missingArtistIDs = Set<Int64>()
-        var missingAlbumIDs = Set<Int64>()
+        var artistIDs = Set<Int64>()
+        var albumIDs = Set<Int64>()
         for track in tracks {
-            if let id = track.artistID, self.artistNames[id] == nil {
-                missingArtistIDs.insert(id)
+            if let id = track.artistID {
+                artistIDs.insert(id)
             }
-            if let id = track.albumID, self.albumNames[id] == nil {
-                missingAlbumIDs.insert(id)
+            if let id = track.albumID {
+                albumIDs.insert(id)
             }
         }
-        for id in missingArtistIDs {
+        for id in artistIDs {
             do {
                 let artist = try await self.artistRepository.fetch(id: id)
                 self.artistNames[id] = artist.name
             } catch {
-                self.log.warning("tracks.artistNames.failed", ["error": String(reflecting: error)])
+                self.artistNames.removeValue(forKey: id)
+                self.log.warning("tracks.artistNames.failed", ["id": id, "error": String(reflecting: error)])
             }
         }
-        for id in missingAlbumIDs {
+        for id in albumIDs {
             do {
                 let album = try await self.albumRepository.fetch(id: id)
                 self.albumNames[id] = album.title
-                if let path = album.coverArtPath {
-                    self.albumArtPaths[id] = path
-                }
+                self.albumArtPaths[id] = album.coverArtPath
             } catch {
-                self.log.warning("tracks.albumNames.failed", ["error": String(reflecting: error)])
+                self.albumNames.removeValue(forKey: id)
+                self.albumArtPaths.removeValue(forKey: id)
+                self.log.warning("tracks.albumNames.failed", ["id": id, "error": String(reflecting: error)])
             }
         }
     }
