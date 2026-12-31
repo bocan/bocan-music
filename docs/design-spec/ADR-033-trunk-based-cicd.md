@@ -69,7 +69,7 @@ process:
 | `website.yml` | push to `main` touching `website/**` or `CHANGELOG.md`, after a Release run | `Scripts/build-appcast.sh` assembles the Sparkle feeds from `website/appcast/seed*.xml` plus every later release's asset; Eleventy build; Pages deploy | reworked, slice 3 |
 | `dependency-drift.yml` | weekly cron | pin drift report as an issue | existing, keep |
 
-Changes touching only `**.md`, `docs/**` or `website/**` skip the build workflows (`branch.yml` via `paths-ignore`; `pr.yml` via its `changes` job, because a required check that never starts would block the PR).
+Changes touching only `**.md`, `docs/**` or `website/**` skip the build workflows (`branch.yml` via `paths-ignore`; `pr.yml` via its `changes` job, because a required check that never starts would block the PR). In `pr.yml`, CI workflow, action, and script-test paths also skip the macOS jobs; the `Script tests` job covers them.
 
 The release PR that `release.yml` opens (branch `release/*`, diff limited to `CHANGELOG.md` and `Resources/Info.plist`) also skips the full suite in `pr.yml`. Its code is main's, and the release build runs `make test-coverage` on the tag before it signs anything. Before this rule, the release PR's suite (31 minutes on 2026-11-05) ran into the prepare job's 30-minute limit and cancelled 2.24.0.
 

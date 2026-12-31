@@ -52,6 +52,7 @@ jobs:
       code: ${{ steps.diff.outputs.code }}
       website: ${{ steps.diff.outputs.website }}
       modules: ${{ steps.diff.outputs.modules }}
+      has_modules: ${{ steps.diff.outputs.has_modules }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -71,18 +72,16 @@ jobs:
           # changelog notes. Its code is main's, which every merged PR already
           # tested, and release.yml tests the tag again before it ships, so the
           # 30-minute suite here only delays the release.
-          code="false"
           if [[ "$HEAD_REF" == release/* ]] && ! grep -qvE '^(CHANGELOG\.md|Resources/Info\.plist)$' <<<"$changed"; then
-            code="false"
             echo "code=false" >> "$GITHUB_OUTPUT"
             echo "Release PR (version stamp and changelog only): skipping the full suite; the release build tests the tag."
           # Anything outside these paths is code (or build config) and needs the suite.
-          elif grep -qvE '^(.*\.md|docs/.*|website/.*|\.github/ISSUE_TEMPLATE/.*|\.github/PULL_REQUEST_TEMPLATE/.*|CHANGELOG\.md)$' <<<"$changed"; then
-            code="true"
+          # Workflow/action YAML and the CI helper script's tests are covered
+          # by the Script tests job, so they do not build the app.
+          elif grep -qvE '^(.*\.md|docs/.*|website/.*|\.github/.*|Scripts/tests/.*|Scripts/pr-test-modules\.py|CHANGELOG\.md)$' <<<"$changed"; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "Code changed: running the full suite."
           else
-            code="false"
             echo "code=false" >> "$GITHUB_OUTPUT"
             echo "Docs-only change: skipping the full suite."
           fi
@@ -94,21 +93,21 @@ jobs:
           fi
 
           # Modules that need their SPM package tests: every changed module and
-          # every module whose Package.swift depends on it (transitively). A
-          # change outside Modules/ can affect any package, so it selects all.
-          # Scripts/pr-test-modules.py reads the dependency graph from the
-          # package manifests so the list cannot drift from the module DAG.
+          # every module whose Package.swift depends on it (transitively).
+          # Shared module build inputs select all; App, Xcode test, CI, script
+          # and docs paths select none. Scripts/pr-test-modules.py reads the
+          # dependency graph from the package manifests so the list cannot
+          # drift from the module DAG.
           modules="$(printf '%s\n' "$changed" | python3 Scripts/pr-test-modules.py)"
-          if [[ "$code" == "true" && "$modules" == "[]" ]]; then
-            echo "::error::Code changed but no package tests were selected."
-            exit 1
-          fi
+          echo "Package tests: $modules"
+          has_modules="true"
           if [[ "$modules" == "[]" ]]; then
-            # GitHub rejects an empty matrix include; the job is skipped by its
-            # `code` condition, but the strategy still needs a value to parse.
+            # GitHub rejects an empty matrix include; the job is skipped by
+            # `has_modules`, but the strategy still needs a value to parse.
+            has_modules="false"
             modules='[{"module":"none","make":"true"}]'
           fi
-          echo "Package tests: $modules"
+          echo "has_modules=$has_modules" >> "$GITHUB_OUTPUT"
           echo "modules=$modules" >> "$GITHUB_OUTPUT"
 
   website:
@@ -192,7 +191,7 @@ jobs:
   module-tests:
     name: Test ${{ matrix.module }} package
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.has_modules == 'true'
     runs-on: xcode-27
     timeout-minutes: 45
     strategy:
@@ -220,10 +219,11 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
+          HAS_MODULES: ${{ needs.changes.outputs.has_modules }}
           APP: ${{ needs.app-and-lint.result }}
           MODULES: ${{ needs.module-tests.result }}
         run: |
-          echo "changes=$CHANGES code=$CODE app=$APP modules=$MODULES"
+          echo "changes=$CHANGES code=$CODE has_modules=$HAS_MODULES app=$APP modules=$MODULES"
           if [[ "$CHANGES" != "success" ]]; then
             echo "::error::The change detection job failed."
             exit 1
@@ -236,7 +236,7 @@ jobs:
             echo "::error::The app build and coverage job did not succeed."
             exit 1
           fi
-          if [[ "$MODULES" != "success" ]]; then
+          if [[ "$HAS_MODULES" == "true" && "$MODULES" != "success" ]]; then
             echo "::error::One or more package test jobs did not succeed."
             exit 1
           fi
