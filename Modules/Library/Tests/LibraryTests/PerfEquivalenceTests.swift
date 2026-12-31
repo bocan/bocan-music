@@ -100,6 +100,41 @@ struct PerfEquivalenceTests {
         }
     }
 
+    @Test("Batch resolver applies the same NFC rule as single-entry lookup for stored metadata")
+    func resolverNFDConsistency() async throws {
+        let db = try await makeDB()
+        let artistRepo = ArtistRepository(database: db)
+        let trackRepo = TrackRepository(database: db)
+        let nfdArtist = try await artistRepo.findOrCreate(name: "Cafe\u{0301} Tacvba")
+        let nfdID = try await trackRepo.insert(self.makeTrack(
+            url: "file:///music/nfd.flac",
+            title: "Cafe\u{0301}",
+            artistID: nfdArtist.id
+        ))
+        let nfcArtist = try await artistRepo.findOrCreate(name: "Caf\u{00E9} Tacvba")
+        let nfcID = try await trackRepo.insert(self.makeTrack(
+            url: "file:///music/nfc.flac",
+            title: "Caf\u{00E9}",
+            artistID: nfcArtist.id
+        ))
+        let nfdEntry = PlaylistPayload.Entry(
+            path: "",
+            absoluteURL: nil,
+            durationHint: 200,
+            titleHint: "Caf\u{00E9}",
+            artistHint: "Caf\u{00E9} Tacvba"
+        )
+        let otherEntry = PlaylistPayload.Entry(path: "/missing.flac", absoluteURL: URL(fileURLWithPath: "/missing.flac"))
+        let resolver = TrackResolver(trackRepo: trackRepo)
+        #expect(await resolver.resolveEntry(nfdEntry, tolerance: 2.0) == nfcID)
+        let batch = await resolver.resolve(
+            PlaylistPayload(name: "NFD consistency", entries: [nfdEntry, otherEntry]),
+            tolerance: 2.0
+        )
+        #expect(batch.matches.first { $0.entryIndex == 0 }?.trackID == nfcID)
+        #expect(batch.matches.first { $0.entryIndex == 0 }?.trackID != nfdID)
+    }
+
     private static func resolverEntries() -> [PlaylistPayload.Entry] {
         [
             .init(path: "/music/My Song.flac", absoluteURL: URL(string: "file:///music/My%20Song.flac")),

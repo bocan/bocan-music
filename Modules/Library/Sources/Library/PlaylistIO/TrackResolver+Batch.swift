@@ -176,25 +176,24 @@ struct ResolverBatchQuery: Sendable {
         let fileURL: String = row[1]
         let disabled = (row[5] as Int64) != 0
         if !self.wantedURLs.isEmpty {
-            let norm = Self.nfc(fileURL)
-            if self.wantedURLs.contains(norm), acc.byURL[norm] == nil {
-                acc.byURL[norm] = id
+            if self.wantedURLs.contains(fileURL), acc.byURL[fileURL] == nil {
+                acc.byURL[fileURL] = id
             }
         }
         guard !disabled else { return }
         if !self.wantedFilenames.isEmpty, let slash = fileURL.lastIndex(of: "/") {
             let tail = String(fileURL[fileURL.index(after: slash)...])
             if !tail.isEmpty {
-                let key = Self.asciiLower(Self.nfc(tail))
+                let key = Self.asciiLower(tail)
                 if self.wantedFilenames.contains(key), acc.byFilename[key] == nil {
                     acc.byFilename[key] = id
                 }
             }
         }
         if !self.wantedTitles.isEmpty, let title: String = row[2], !title.isEmpty {
-            let key = Self.asciiLower(Self.nfc(title))
+            let key = Self.asciiLower(title)
             if self.wantedTitles.contains(key) {
-                let artistKey = (row[3] as String?).map { Self.asciiLower(Self.nfc($0)) }
+                let artistKey = (row[3] as String?).map { Self.asciiLower($0) }
                 acc.byTitle[key, default: []].append(ResolverMetaCandidate(id: id, artistKey: artistKey, duration: row[4]))
             }
         }
@@ -234,10 +233,10 @@ struct ResolverBatchQuery: Sendable {
         guard !disabled, !self.wantedTitles.isEmpty, let titlePtr = sqlite3_column_text(stmt, 2) else { return }
         let titleLen = Int(sqlite3_column_bytes(stmt, 2))
         guard titleLen > 0 else { return }
-        let titleKey = Self.asciiLowerNFCUTF8(titlePtr, len: titleLen, scratch: &acc.scratch)
+        let titleKey = Self.asciiLowerUTF8(titlePtr, len: titleLen, scratch: &acc.scratch)
         guard self.wantedTitles.contains(titleKey) else { return }
         let artistKey = sqlite3_column_text(stmt, 3).map {
-            Self.asciiLowerNFCUTF8($0, len: Int(sqlite3_column_bytes(stmt, 3)), scratch: &acc.scratch)
+            Self.asciiLowerUTF8($0, len: Int(sqlite3_column_bytes(stmt, 3)), scratch: &acc.scratch)
         }
         acc.byTitle[titleKey, default: []].append(ResolverMetaCandidate(
             id: id,
@@ -254,7 +253,7 @@ struct ResolverBatchQuery: Sendable {
         into acc: inout ResolverScanAccumulator
     ) {
         if !self.wantedURLs.isEmpty {
-            let urlStr = Self.nfcUTF8(urlPtr, len: urlLen)
+            let urlStr = String(bytes: UnsafeBufferPointer(start: urlPtr, count: urlLen), encoding: .utf8) ?? ""
             if self.wantedURLs.contains(urlStr), acc.byURL[urlStr] == nil {
                 acc.byURL[urlStr] = id
             }
@@ -265,7 +264,7 @@ struct ResolverBatchQuery: Sendable {
             slash -= 1
         }
         if slash >= 0, slash + 1 < urlLen {
-            let key = Self.asciiLowerNFCUTF8(urlPtr + slash + 1, len: urlLen - slash - 1, scratch: &acc.scratch)
+            let key = Self.asciiLowerUTF8(urlPtr + slash + 1, len: urlLen - slash - 1, scratch: &acc.scratch)
             if self.wantedFilenames.contains(key), acc.byFilename[key] == nil {
                 acc.byFilename[key] = id
             }
@@ -276,45 +275,26 @@ struct ResolverBatchQuery: Sendable {
         str.utf8.allSatisfy { $0 < 0x80 } ? str : str.precomposedStringWithCanonicalMapping
     }
 
-    private static func nfcUTF8(_ ptr: UnsafePointer<UInt8>, len: Int) -> String {
-        let str = String(bytes: UnsafeBufferPointer(start: ptr, count: len), encoding: .utf8) ?? ""
-        for idx in 0 ..< len where ptr[idx] >= 0x80 {
-            return str.precomposedStringWithCanonicalMapping
-        }
-        return str
-    }
-
     private static func asciiLower(_ str: String) -> String {
         guard str.utf8.contains(where: { $0 >= 0x41 && $0 <= 0x5A }) else { return str }
         let bytes = str.utf8.map { byte in (byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte }
         return String(bytes: bytes, encoding: .utf8) ?? str
     }
 
-    private static func asciiLowerNFCUTF8(_ ptr: UnsafePointer<UInt8>, len: Int, scratch: inout [UInt8]) -> String {
+    private static func asciiLowerUTF8(_ ptr: UnsafePointer<UInt8>, len: Int, scratch: inout [UInt8]) -> String {
         var hasUpper = false
-        var hasNonASCII = false
+        for idx in 0 ..< len where ptr[idx] >= 0x41 && ptr[idx] <= 0x5A {
+            hasUpper = true
+            break
+        }
+        guard hasUpper else {
+            return String(bytes: UnsafeBufferPointer(start: ptr, count: len), encoding: .utf8) ?? ""
+        }
+        scratch.removeAll(keepingCapacity: true)
         for idx in 0 ..< len {
             let byte = ptr[idx]
-            if byte >= 0x80 {
-                hasNonASCII = true
-                break
-            }
-            if byte >= 0x41, byte <= 0x5A {
-                hasUpper = true
-            }
+            scratch.append((byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte)
         }
-        if !hasNonASCII {
-            guard hasUpper else {
-                return String(bytes: UnsafeBufferPointer(start: ptr, count: len), encoding: .utf8) ?? ""
-            }
-            scratch.removeAll(keepingCapacity: true)
-            for idx in 0 ..< len {
-                let byte = ptr[idx]
-                scratch.append((byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte)
-            }
-            return String(bytes: scratch, encoding: .utf8) ?? ""
-        }
-        let str = String(bytes: UnsafeBufferPointer(start: ptr, count: len), encoding: .utf8) ?? ""
-        return Self.asciiLower(str.precomposedStringWithCanonicalMapping)
+        return String(bytes: scratch, encoding: .utf8) ?? ""
     }
 }
