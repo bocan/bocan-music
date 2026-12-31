@@ -112,7 +112,7 @@ struct LocalTimeBucketer {
     }
 
     @inline(__always)
-    mutating func decompose(_ epoch: Int64) -> Components {
+    mutating func decompose(_ epoch: Int64) -> Components? {
         guard epoch >= 0, epoch <= 4_102_444_800 else {
             return self.decomposeSlow(epoch)
         }
@@ -182,16 +182,18 @@ struct LocalTimeBucketer {
     }
 
     @inline(__always)
-    mutating func year(of epoch: Int64) -> Int {
-        self.decompose(epoch).year
+    mutating func year(of epoch: Int64) -> Int? {
+        self.decompose(epoch)?.year
     }
 
-    private func decomposeSlow(_ epoch: Int64) -> Components {
+    private func decomposeSlow(_ epoch: Int64) -> Components? {
         var timestamp = time_t(epoch)
         var out = tm()
-        localtime_r(&timestamp, &out)
+        guard localtime_r(&timestamp, &out) != nil else { return nil }
+        let year = Int(out.tm_year) + 1900
+        guard year >= 0, year <= 9999 else { return nil }
         return Components(
-            year: Int(out.tm_year) + 1900,
+            year: year,
             month: Int(out.tm_mon) + 1,
             weekday: Int(out.tm_wday),
             hour: Int(out.tm_hour)

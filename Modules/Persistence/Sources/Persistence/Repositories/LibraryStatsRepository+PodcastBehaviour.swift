@@ -146,8 +146,9 @@ private extension LibraryStatsRepository {
             pubByEpisode[EpisodeKey(podcastID: pid, guid: Self.columnString(stmt, 1))] = pub
             guard sqlite3_column_type(stmt, 2) != SQLITE_NULL else { return }
             let dur = sqlite3_column_double(stmt, 2)
-            guard dur > 0, let epoch = Self.yearBucketingEpoch(pub) else { return }
-            let year = bucketer.year(of: epoch)
+            guard dur > 0,
+                  let epoch = Self.yearBucketingEpoch(pub),
+                  let year = bucketer.year(of: epoch) else { return }
             var years = creepByShowYear[pid] ?? [:]
             var agg = years[year] ?? YearAgg()
             agg.sum += dur

@@ -230,7 +230,7 @@ private extension LibraryStatsRepository {
         try Self.forEachRow(db, sql: "SELECT track_id, played_at FROM play_history") { stmt in
             let trackID = sqlite3_column_int64(stmt, 0)
             let playedAt = sqlite3_column_int64(stmt, 1)
-            let comps = bucketer.decompose(playedAt)
+            guard let comps = bucketer.decompose(playedAt) else { return }
             heatmapGrid[comps.weekday * 24 + comps.hour] &+= 1
             totalPlays &+= 1
             let artistID = (trackID >= 0 && trackID < Int64(trackArtists.dense.count))
@@ -249,7 +249,7 @@ private extension LibraryStatsRepository {
 
         try Self.forEachRow(db, sql: "SELECT played_at, artist FROM imported_listens") { stmt in
             let playedAt = sqlite3_column_int64(stmt, 0)
-            let comps = bucketer.decompose(playedAt)
+            guard let comps = bucketer.decompose(playedAt) else { return }
             heatmapGrid[comps.weekday * 24 + comps.hour] &+= 1
             totalPlays &+= 1
             let raw = UnsafeBufferPointer(start: sqlite3_column_text(stmt, 1), count: Int(sqlite3_column_bytes(stmt, 1)))
@@ -284,7 +284,7 @@ private extension LibraryStatsRepository {
         var discoveryCounts: [Int: Int] = [:]
         var seasonal: [LibraryListeningTimeReport.SeasonalArtist] = []
         for st in stats where st.totalPlays > 0 {
-            let first = bucketer.decompose(st.firstPlayedAt)
+            guard let first = bucketer.decompose(st.firstPlayedAt) else { continue }
             discoveryCounts[first.year * 12 + (first.month - 1), default: 0] &+= 1
             Self.appendSeasonal(st, into: &seasonal)
         }
