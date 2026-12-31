@@ -314,7 +314,9 @@ public final class DuplicateReviewViewModel: ObservableObject, Identifiable {
         if let len = handled.flatMap(\.self) {
             return (UInt32(startOffset), len)
         }
-        let normalized = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        let normalized = raw.trimmingCharacters(in: .whitespaces)
+            .lowercased()
+            .precomposedStringWithCanonicalMapping
         arena.append(contentsOf: normalized.utf8)
         return (UInt32(startOffset), UInt32(arena.count - startOffset))
     }
