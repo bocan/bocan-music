@@ -53,6 +53,7 @@ struct DiscordRPCServiceTests {
         await service.update(snapshot: self.snapshot("Track C"))
         let delivered = await discordWaitUntil {
             transport.frames.count == 2
+                && transport.sentPayloads().last?.contains("Track C") == true
         }
         #expect(delivered)
         try await Task.sleep(for: .milliseconds(120))
