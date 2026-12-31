@@ -152,6 +152,7 @@ public struct Artwork: View {
                 RoundedRectangle(cornerRadius: self.size > 60 ? Theme.cornerRadiusMedium : Theme.cornerRadiusSmall)
             )
             .task(id: self.artPath) {
+                guard !Task.isCancelled else { return }
                 guard let path = artPath else {
                     self.isLoaded = false
                     self.loadedImage = nil
