@@ -81,6 +81,104 @@ struct TableCellsTests {
         #expect(cell.shownImage == nil)
     }
 
+    @Test("A cached cover appears at once, hides the placeholder, and starts no load")
+    func cachedCoverAppearsSynchronously() async throws {
+        let cell = CoverArtTableCell(identifier: NSUserInterfaceItemIdentifier("test.art"))
+        let cached = NSImage(size: NSSize(width: 4, height: 4))
+        let other = NSImage(size: NSSize(width: 8, height: 8))
+        cell.configure(title: "No art", hasArt: false, load: nil)
+        #expect(try self.placeholderView(in: cell).isHidden == false)
+
+        cell.configure(
+            title: "Cached",
+            hasArt: true,
+            artKey: "cover-a",
+            cachedImage: cached
+        ) { other }
+
+        #expect(cell.shownImage === cached)
+        #expect(try self.placeholderView(in: cell).isHidden == true)
+        await self.yield { false }
+        #expect(cell.shownImage === cached)
+    }
+
+    @Test("Reloading the same art key keeps the rendered cover and hides the placeholder")
+    func sameArtKeyKeepsCover() async throws {
+        let cell = CoverArtTableCell(identifier: NSUserInterfaceItemIdentifier("test.art"))
+        let cover = NSImage(size: NSSize(width: 2, height: 2))
+        let replacement = NSImage(size: NSSize(width: 4, height: 4))
+        cell.configure(title: "One", hasArt: true, artKey: "cover-a") { cover }
+        await self.yield { cell.shownImage != nil }
+        #expect(cell.shownImage === cover)
+        #expect(try self.placeholderView(in: cell).isHidden == true)
+
+        cell.configure(title: "Two", hasArt: true, artKey: "cover-a") { replacement }
+        #expect(cell.shownImage === cover)
+        #expect(try self.placeholderView(in: cell).isHidden == true)
+        await self.yield { false }
+        #expect(cell.shownImage === cover)
+    }
+
+    @Test("A changed art key clears the old cover and shows the new one")
+    func changedArtKeyClearsAndReloads() async throws {
+        let cell = CoverArtTableCell(identifier: NSUserInterfaceItemIdentifier("test.art"))
+        let oldCover = NSImage(size: NSSize(width: 2, height: 2))
+        let newCover = NSImage(size: NSSize(width: 4, height: 4))
+        cell.configure(title: "Old", hasArt: true, artKey: "cover-a") { oldCover }
+        await self.yield { cell.shownImage != nil }
+
+        cell.configure(title: "New", hasArt: true, artKey: "cover-b") { newCover }
+        #expect(cell.shownImage == nil)
+        #expect(try self.placeholderView(in: cell).isHidden == false)
+        await self.yield { cell.shownImage != nil }
+        #expect(cell.shownImage === newCover)
+        #expect(try self.placeholderView(in: cell).isHidden == true)
+    }
+
+    @Test("A failed load leaves the placeholder visible and the same key can retry")
+    func failedLoadLeavesPlaceholderVisible() async throws {
+        let cell = CoverArtTableCell(identifier: NSUserInterfaceItemIdentifier("test.art"))
+        let cover = NSImage(size: NSSize(width: 2, height: 2))
+        cell.configure(title: "Missing", hasArt: true, artKey: "cover-a") { nil }
+        #expect(try self.placeholderView(in: cell).isHidden == false)
+        await self.yield { false }
+        #expect(cell.shownImage == nil)
+        #expect(try self.placeholderView(in: cell).isHidden == false)
+
+        cell.configure(title: "Found", hasArt: true, artKey: "cover-a") { cover }
+        await self.yield { cell.shownImage != nil }
+        #expect(cell.shownImage === cover)
+        #expect(try self.placeholderView(in: cell).isHidden == true)
+    }
+
+    @Test("A late completion with an old art key cannot replace the new cover")
+    func lateCompletionWithOldArtKeyIsIgnored() async {
+        let cell = CoverArtTableCell(identifier: NSUserInterfaceItemIdentifier("test.art"))
+        let oldCover = NSImage(size: NSSize(width: 2, height: 2))
+        let newCover = NSImage(size: NSSize(width: 4, height: 4))
+        let (gate, open) = AsyncStream<Void>.makeStream()
+
+        cell.configure(title: "Old", hasArt: true, artKey: "cover-a") {
+            for await _ in gate {
+                break
+            }
+            return oldCover
+        }
+        cell.configure(title: "New", hasArt: true, artKey: "cover-b") { newCover }
+        await self.yield { cell.shownImage != nil }
+        #expect(cell.shownImage === newCover)
+
+        open.yield()
+        open.finish()
+        await self.yield { false }
+        #expect(cell.shownImage === newCover)
+    }
+
+    private func placeholderView(in cell: CoverArtTableCell) throws -> NSImageView {
+        let views = cell.subviews.first?.subviews.compactMap { $0 as? NSImageView } ?? []
+        return try #require(views.count == 2 ? views[0] : nil)
+    }
+
     /// Lets main-actor tasks run, without a clock: up to 200 yields, or until
     /// `done` holds.
     private func yield(until done: () -> Bool) async {
