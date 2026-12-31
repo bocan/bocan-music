@@ -161,6 +161,50 @@ struct PerfEquivalenceTests {
         }
     }
 
+    @Test("CoverArtCache stores working-file dimensions when the row is rebuilt")
+    func coverArtExistingDownsampledDimensions() async throws {
+        let db = try await makeDB()
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cover-art-dimensions-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: 4100,
+            height: 100,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 4100, height: 100))
+        let image = try #require(ctx.makeImage())
+        let data = NSMutableData()
+        let destination = try #require(
+            CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
+        )
+        CGImageDestinationAddImage(destination, image, nil)
+        #expect(CGImageDestinationFinalize(destination))
+        let art = ExtractedCoverArt(data: data as Data, mimeType: "image/png", pictureType: 3)
+
+        let cache = CoverArtCache(cacheRoot: root, repo: CoverArtRepository(database: db))
+        let first = try #require(try await cache.persist([art], source: "embedded"))
+        #expect(FileManager.default.fileExists(atPath: first.path))
+
+        try await db.write { conn in
+            try conn.execute(sql: "DELETE FROM cover_art WHERE hash = ?", arguments: [art.sha256])
+        }
+
+        let freshCache = CoverArtCache(cacheRoot: root, repo: CoverArtRepository(database: db))
+        let prepared = try #require(try await freshCache.prepare([art], source: "embedded"))
+        let record = try #require(prepared.pending.first?.record)
+        #expect(record.width == 4096)
+        #expect(record.width != 4100)
+    }
+
     @Test("CoverArtCache rebuilds file when deleted externally after caching")
     func coverArtRebuildsIfDeleted() async throws {
         let db = try await makeDB()

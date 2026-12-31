@@ -170,6 +170,7 @@ actor TrackImporter {
         if !pendingArtList.isEmpty {
             await self.coverArtCache.recordPersisted(pendingArtList)
         }
+        await self.coverArtCache.sweepIfNeeded()
         return ids
     }
 
