@@ -157,7 +157,7 @@ final class CoverArtTableCell: NSTableCellView {
         self.loadTask?.cancel()
         self.loadTask = nil
         setAccessibilityLabel(hasArt ? L10n.string("\(title) artwork") : L10n.string("No artwork"))
-        if let cachedImage {
+        if hasArt, let cachedImage {
             self.currentArtKey = artKey
             self.artImageView.image = cachedImage
             self.placeholderImageView.isHidden = true

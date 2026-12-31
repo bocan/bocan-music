@@ -102,6 +102,21 @@ struct TableCellsTests {
         #expect(cell.shownImage === cached)
     }
 
+    @Test("A cached image does not show for a row without art")
+    func cachedImageIgnoredWithoutArt() throws {
+        let cell = CoverArtTableCell(identifier: NSUserInterfaceItemIdentifier("test.art"))
+        let cached = NSImage(size: NSSize(width: 4, height: 4))
+        cell.configure(
+            title: "No art",
+            hasArt: false,
+            artKey: "cover-a",
+            cachedImage: cached,
+            load: nil
+        )
+        #expect(cell.shownImage == nil)
+        #expect(try self.placeholderView(in: cell).isHidden == false)
+    }
+
     @Test("Reloading the same art key keeps the rendered cover and hides the placeholder")
     func sameArtKeyKeepsCover() async throws {
         let cell = CoverArtTableCell(identifier: NSUserInterfaceItemIdentifier("test.art"))
