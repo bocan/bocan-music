@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - You can now hide individual sections of the sidebar, such as Local Library, Sources, Recents, Queue, or Playlists. Right-click any section header to hide it or bring hidden sections back, or toggle each section under Settings, Appearance.
 - Scanning your music library, opening the Library Summary, importing playlists, matching Last.fm listening history, and running regular-expression smart playlist rules are all significantly faster.
+- Phone Sync builds your library list and compresses it much faster when syncing large collections.
 - You can now open the Up Next queue in the right-hand side pane from a new button in the toolbar, in the same spot as Lyrics and the Visualizer. You can also turn on Show Up Next in side pane under Settings, Appearance to move Up Next out of the sidebar.
 
 - Refreshed the app interface for macOS Liquid Glass, including translucent song and browse lists, clearer table typography and four-digit years, a floating playback bar, floating Lyrics and Visualizer panels, updated Mini Player and menu bar controls, and translucent headers and banners.
