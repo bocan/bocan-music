@@ -229,8 +229,7 @@ public struct SubsonicArtistDetailView: View {
         VStack(spacing: 0) {
             self.header(artist)
                 .padding(20)
-                .background(Color.bgSecondary)
-            Divider()
+                .liquidGlassHeaderBackground()
 
             if !self.vm.albums.isEmpty {
                 self.sectionLabel(L10n.string("Albums"), count: self.vm.albums.count)
@@ -318,7 +317,7 @@ public struct SubsonicArtistDetailView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.bgSecondary)
+            .liquidGlassHeaderBackground()
     }
 
     private func albumCell(_ album: AlbumID3) -> some View {

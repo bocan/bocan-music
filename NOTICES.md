@@ -349,7 +349,7 @@ SOFTWARE.
 
 ---
 
-## Sparkle 2.10.1
+## Sparkle 2.11.2
 
 <https://sparkle-project.org>
 

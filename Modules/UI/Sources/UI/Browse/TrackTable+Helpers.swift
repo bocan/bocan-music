@@ -48,6 +48,7 @@ extension TrackTable {
             let col = NSTableColumn(identifier: spec.id)
             col.title = spec.title
             col.headerCell.title = spec.title
+            col.headerCell.alignment = spec.alignment
             col.headerCell.setAccessibilityLabel(spec.title)
             col.minWidth = spec.minWidth
             col.width = spec.idealWidth
@@ -308,7 +309,7 @@ extension TrackTable {
             return row.albumName
 
         case .year:
-            return row.yearText
+            return self.displayYear(yearText: row.yearText, year: row.year)
 
         case .genre:
             return row.genre
@@ -386,5 +387,47 @@ extension TrackTable {
     static func formatSampleRate(_ hz: Int) -> String {
         guard hz > 0 else { return "" }
         return SampleRateLabel.text(for: hz)
+    }
+
+    /// Formats a release year for narrow table cells, collapsing ISO-style date
+    /// prefixes like `2024-06-14` or `1980-08` to their four-digit year.
+    static func displayYear(yearText: String, year: Int) -> String {
+        let trimmed = yearText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count >= 5 {
+            let prefix = trimmed.prefix(4)
+            let separator = trimmed[trimmed.index(trimmed.startIndex, offsetBy: 4)]
+            if prefix.allSatisfy({ $0.isASCII && $0.isNumber }),
+               separator == "-" || separator == "/" || separator.isWhitespace {
+                return String(prefix)
+            }
+        }
+        if !trimmed.isEmpty {
+            return trimmed
+        }
+        return year > 0 ? String(year) : ""
+    }
+
+    /// Maps a column identifier to its visual hierarchy role.
+    static func textRole(for colID: NSUserInterfaceItemIdentifier) -> TableAppearance.TextColumnRole {
+        switch colID {
+        case .title:
+            .primary
+
+        case .rating:
+            .rating
+
+        case .databaseID, .year, .duration, .trackNumber, .trackTotal, .discNumber,
+             .discTotal, .playCount, .bitrate, .sampleRate, .bpm, .bitDepth,
+             .skipCount, .fileSize, .addedAt, .lastPlayedAt, .fileMtime:
+            .numeric
+
+        default:
+            .secondary
+        }
+    }
+
+    /// Returns the horizontal text alignment configured for `colID`.
+    static func textAlignment(for colID: NSUserInterfaceItemIdentifier) -> NSTextAlignment {
+        self.columnSpecs.first { $0.id == colID }?.alignment ?? .left
     }
 }

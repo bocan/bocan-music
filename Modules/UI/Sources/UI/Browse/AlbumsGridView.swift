@@ -337,8 +337,8 @@ public struct AlbumsGridView: View {
                 for: Int.self,
                 of: {
                     let usable = $0.size.width - 2 * Theme.albumGridSpacing
-                    return max(1, Int((usable + Theme.albumGridSpacing) /
-                            (Theme.albumGridMinWidth + Theme.albumGridSpacing)))
+                    let unit = Theme.albumGridMinWidth + Theme.albumGridSpacing
+                    return max(1, Int((usable + Theme.albumGridSpacing) / unit))
                 },
                 action: { self.gridColumnCount = $0 }
             )

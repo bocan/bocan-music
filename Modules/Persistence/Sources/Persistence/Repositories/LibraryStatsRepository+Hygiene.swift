@@ -231,12 +231,22 @@ private extension LibraryStatsRepository {
     }
 
     private static func ingestHygieneTrackRow(_ stmt: OpaquePointer, into state: inout HygieneState) {
-        let disabled = sqlite3_column_type(stmt, 1) != SQLITE_NULL ? sqlite3_column_int64(stmt, 1) : 0
-        if disabled == 1 {
+        let disabledValue: Double
+        switch sqlite3_column_type(stmt, 1) {
+        case SQLITE_INTEGER:
+            disabledValue = Double(sqlite3_column_int64(stmt, 1))
+
+        case SQLITE_FLOAT:
+            disabledValue = sqlite3_column_double(stmt, 1)
+
+        default:
+            return
+        }
+        if disabledValue == 1 {
             Self.recordMissingFile(stmt, into: &state)
             return
         }
-        guard disabled == 0 else { return }
+        guard disabledValue == 0 else { return }
 
         var albumYear: Int?
         var albumTitle: String?

@@ -94,7 +94,7 @@ public extension LibraryStatsRepository {
                   AND COALESCE(state.completed_at, state.last_played_at, 0) < ?
                   AND COALESCE(state.completed_at, state.last_played_at, 0) > 0
                 """,
-                bind: { stmt in sqlite3_bind_double(stmt, 1, cutoff) },
+                bind: { stmt in try Self.bindDouble(stmt, 1, cutoff) },
                 onRow: { stmt in
                     result.append(ReapableEpisode(
                         podcastID: sqlite3_column_int64(stmt, 0),
@@ -132,13 +132,13 @@ private extension LibraryStatsRepository {
     }
 
     private struct PodcastStateTotals {
-        var recentListeningSeconds = 0.0
+        var recentListeningSeconds = SQLiteSum()
         var downloadedCount = 0
         var downloadedBytes: Int64 = 0
         var unplayedByShow: [Int64: (count: Int, bytes: Int64)] = [:]
         var reapableCount = 0
         var reapableBytes: Int64 = 0
-        var backlogSeconds = 0.0
+        var backlogSeconds = SQLiteSum()
     }
 
     private struct PodcastCutoffs {
@@ -190,14 +190,14 @@ private extension LibraryStatsRepository {
         var totals = PodcastStateTotals()
         try Self.scanPodcastEpisodeState(db, titlesByID: titlesByID, episodeDuration: &episodeDuration, cutoffs: cutoffs, totals: &totals)
         for remainingDur in episodeDuration.values {
-            totals.backlogSeconds += remainingDur
+            totals.backlogSeconds.add(remainingDur)
         }
         let deadFeeds = Self.topDeadFeeds(latestPubByShow: latestPubByShow, titlesByID: titlesByID, cutoff: cutoffs.dead)
         let unplayed = Self.sortedUnplayedDownloads(unplayedByShow: totals.unplayedByShow, titlesByID: titlesByID)
         return LibraryPodcastReport(
             subscribedShowCount: titlesByID.count,
-            backlogSeconds: totals.backlogSeconds,
-            weeklyListeningSeconds: totals.recentListeningSeconds / Double(Self.podcastRateWindowWeeks),
+            backlogSeconds: totals.backlogSeconds.value,
+            weeklyListeningSeconds: totals.recentListeningSeconds.value / Double(Self.podcastRateWindowWeeks),
             deadFeedCount: deadFeeds.total,
             deadFeeds: deadFeeds.top,
             downloadedEpisodeCount: totals.downloadedCount,
@@ -283,9 +283,9 @@ private extension LibraryStatsRepository {
             }
         }
         guard let dur = episodeDuration.removeValue(forKey: EpisodeKey(podcastID: pid, guid: guid)) else { return }
-        totals.backlogSeconds += isInProgress ? max(0, dur - playPos) : (isPlayed ? 0 : dur)
+        totals.backlogSeconds.add(isInProgress ? max(0, dur - playPos) : (isPlayed ? 0 : dur))
         if isPlayed || isInProgress, let touch = completedAt ?? lastPlayedAt, touch >= cutoffs.rate {
-            totals.recentListeningSeconds += isPlayed ? dur : playPos
+            totals.recentListeningSeconds.add(isPlayed ? dur : playPos)
         }
         if isDownloaded {
             totals.downloadedCount &+= 1

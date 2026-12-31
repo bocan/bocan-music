@@ -160,7 +160,7 @@ struct AVFoundationDecoderTests {
     // MARK: - Error paths
 
     @Test("Missing file → fileNotFound")
-    func missingFile() throws {
+    func missingFile() {
         let url = URL(fileURLWithPath: "/nonexistent/file.wav")
         #expect(throws: AudioEngineError.self) {
             _ = try AVFoundationDecoder(url: url)

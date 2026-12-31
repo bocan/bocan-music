@@ -100,6 +100,41 @@ struct PerfEquivalenceTests {
         }
     }
 
+    @Test("Batch resolver applies the same NFC rule as single-entry lookup for stored metadata")
+    func resolverNFDConsistency() async throws {
+        let db = try await makeDB()
+        let artistRepo = ArtistRepository(database: db)
+        let trackRepo = TrackRepository(database: db)
+        let nfdArtist = try await artistRepo.findOrCreate(name: "Cafe\u{0301} Tacvba")
+        let nfdID = try await trackRepo.insert(self.makeTrack(
+            url: "file:///music/nfd.flac",
+            title: "Cafe\u{0301}",
+            artistID: nfdArtist.id
+        ))
+        let nfcArtist = try await artistRepo.findOrCreate(name: "Caf\u{00E9} Tacvba")
+        let nfcID = try await trackRepo.insert(self.makeTrack(
+            url: "file:///music/nfc.flac",
+            title: "Caf\u{00E9}",
+            artistID: nfcArtist.id
+        ))
+        let nfdEntry = PlaylistPayload.Entry(
+            path: "",
+            absoluteURL: nil,
+            durationHint: 200,
+            titleHint: "Caf\u{00E9}",
+            artistHint: "Caf\u{00E9} Tacvba"
+        )
+        let otherEntry = PlaylistPayload.Entry(path: "/missing.flac", absoluteURL: URL(fileURLWithPath: "/missing.flac"))
+        let resolver = TrackResolver(trackRepo: trackRepo)
+        #expect(await resolver.resolveEntry(nfdEntry, tolerance: 2.0) == nfcID)
+        let batch = await resolver.resolve(
+            PlaylistPayload(name: "NFD consistency", entries: [nfdEntry, otherEntry]),
+            tolerance: 2.0
+        )
+        #expect(batch.matches.first { $0.entryIndex == 0 }?.trackID == nfcID)
+        #expect(batch.matches.first { $0.entryIndex == 0 }?.trackID != nfdID)
+    }
+
     private static func resolverEntries() -> [PlaylistPayload.Entry] {
         [
             .init(path: "/music/My Song.flac", absoluteURL: URL(string: "file:///music/My%20Song.flac")),
@@ -143,6 +178,20 @@ struct PerfEquivalenceTests {
         let rows = LastFMExportParser.csvRows(csv)
         #expect(rows.count == 7)
         #expect(rows[1][2] == "A, \"B\" & C")
+
+        let blankQuoted = "uts,utc_time,artist,album,track,track_mbid\r\n\"\"\r\n1000,x,A,,T,\r\n"
+        let blankResult = try LastFMExportParser.parse(blankQuoted)
+        #expect(blankResult.listens.count == 1)
+        #expect(blankResult.malformedRows == 0)
+        #expect(LastFMExportParser.csvRows(blankQuoted).count == 2)
+    }
+
+    @Test("LRC timestamp detection matches LRCParser for non-ASCII digits")
+    func lrcTimestampUsesParserForNonASCII() {
+        let text = "[٠٠:٠١.٠٠]Line"
+        let parsed = if case .synced = LRCParser.parseDocument(text) { true } else { false }
+        #expect(TrackImporter.hasLRCTimestamp(text) == parsed)
+        #expect(TrackImporter.hasLRCTimestamp("[00:01.00]Line"))
     }
 
     @Test("ExtendedTagsJSON matches JSONEncoder sortedKeys output byte-for-byte")
@@ -150,7 +199,8 @@ struct PerfEquivalenceTests {
         let maps: [[String: [String]]] = [
             [:],
             ["Z": ["z"], "A": ["a", "b"]],
-            ["COMMENT": ["quote \"here\", slash \\, nl\n, tab\t, ctrl\u{0007}, utf8 café 日本語"]],
+            ["COMMENT": ["quote \"here\", slash \\, path /a/b, nl\n, tab\t, ctrl\u{0007}, utf8 café 日本語"]],
+            ["ARTIST": ["a/b"]],
         ]
         let ref = JSONEncoder()
         ref.outputFormatting = [.sortedKeys]
@@ -159,6 +209,50 @@ struct PerfEquivalenceTests {
             let actual = try ExtendedTagsJSON.encode(map)
             #expect(actual == expected)
         }
+    }
+
+    @Test("CoverArtCache stores working-file dimensions when the row is rebuilt")
+    func coverArtExistingDownsampledDimensions() async throws {
+        let db = try await makeDB()
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cover-art-dimensions-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: 4100,
+            height: 100,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 4100, height: 100))
+        let image = try #require(ctx.makeImage())
+        let data = NSMutableData()
+        let destination = try #require(
+            CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
+        )
+        CGImageDestinationAddImage(destination, image, nil)
+        #expect(CGImageDestinationFinalize(destination))
+        let art = ExtractedCoverArt(data: data as Data, mimeType: "image/png", pictureType: 3)
+
+        let cache = CoverArtCache(cacheRoot: root, repo: CoverArtRepository(database: db))
+        let first = try #require(try await cache.persist([art], source: "embedded"))
+        #expect(FileManager.default.fileExists(atPath: first.path))
+
+        try await db.write { conn in
+            try conn.execute(sql: "DELETE FROM cover_art WHERE hash = ?", arguments: [art.sha256])
+        }
+
+        let freshCache = CoverArtCache(cacheRoot: root, repo: CoverArtRepository(database: db))
+        let prepared = try #require(try await freshCache.prepare([art], source: "embedded"))
+        let record = try #require(prepared.pending.first?.record)
+        #expect(record.width == 4096)
+        #expect(record.width != 4100)
     }
 
     @Test("CoverArtCache rebuilds file when deleted externally after caching")

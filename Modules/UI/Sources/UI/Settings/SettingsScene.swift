@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // MARK: - SettingsScene
@@ -65,10 +66,12 @@ public struct SettingsScene: View {
             .navigationSplitViewColumnWidth(min: 200, ideal: 215, max: 260)
         } detail: {
             self.detail(for: self.selection)
+                .scrollContentBackground(.hidden)
                 .navigationTitle(self.selection.title)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 720, minHeight: 460)
+        .background(SettingsWindowSetup().frame(width: 0, height: 0).allowsHitTesting(false))
         .background(WindowSignpostBracket(name: "ui.settingsSession"))
         .onAppear { self.consumePendingNavigation() }
         .onChange(of: self.router.pendingPage) { _, _ in self.consumePendingNavigation() }
@@ -313,5 +316,27 @@ extension SettingsPage {
         case .phoneSync:
             "iphone.and.arrow.forward"
         }
+    }
+}
+
+// MARK: - SettingsWindowSetup
+
+/// Configures the Settings `NSWindow` for macOS 26 unified Liquid Glass chrome
+/// with a spacious titlebar and active minimize/zoom controls.
+private struct SettingsWindowSetup: NSViewRepresentable {
+    func makeNSView(context: Context) -> SettingsWindowConfiguratorView {
+        SettingsWindowConfiguratorView()
+    }
+
+    func updateNSView(_ nsView: SettingsWindowConfiguratorView, context: Context) {}
+}
+
+private final class SettingsWindowConfiguratorView: NSView {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window = self.window else { return }
+        window.toolbarStyle = .unified
+        window.titlebarAppearsTransparent = true
+        window.styleMask.insert([.miniaturizable, .resizable, .fullSizeContentView])
     }
 }

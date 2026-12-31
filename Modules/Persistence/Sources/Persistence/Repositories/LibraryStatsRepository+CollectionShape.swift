@@ -129,17 +129,17 @@ private extension LibraryStatsRepository {
         let albumArtistID: Int64?
         let year: Int?
         var trackCount = 0
-        var totalSeconds: Double = 0
+        var totalSeconds = SQLiteSum()
     }
 
     struct DecadeAccumulator {
         var trackCount = 0
-        var ownedSeconds: Double = 0
-        var playedSeconds: Double = 0
+        var ownedSeconds = SQLiteSum()
+        var playedSeconds = SQLiteSum()
     }
 
     struct AlbumDecadeAccumulator {
-        var sumSeconds: Double = 0
+        var sumSeconds = SQLiteSum()
         var albumCount = 0
     }
 
@@ -225,8 +225,8 @@ private extension LibraryStatsRepository {
                 state.yearCounts[year - state.minYear] &+= 1
                 let dIdx = ((year / 10) * 10 - state.firstDecade) / 10
                 state.decadeAccum[dIdx].trackCount &+= 1
-                state.decadeAccum[dIdx].ownedSeconds += duration
-                state.decadeAccum[dIdx].playedSeconds += played
+                state.decadeAccum[dIdx].ownedSeconds.add(duration)
+                state.decadeAccum[dIdx].playedSeconds.add(played)
             } else {
                 state.undatedCount &+= 1
             }
@@ -248,7 +248,7 @@ private extension LibraryStatsRepository {
                 : (state.albumIndexOverflow[albumID] ?? -1)
             if aIdx >= 0 {
                 state.albums[aIdx].trackCount &+= 1
-                state.albums[aIdx].totalSeconds += duration
+                state.albums[aIdx].totalSeconds.add(duration)
             }
         }
         guard duration > 0 else { return }
@@ -274,8 +274,8 @@ private extension LibraryStatsRepository {
             return acc.trackCount > 0 ? .init(
                 decade: state.firstDecade + offset * 10,
                 trackCount: acc.trackCount,
-                ownedSeconds: acc.ownedSeconds,
-                playedSeconds: acc.playedSeconds
+                ownedSeconds: acc.ownedSeconds.value,
+                playedSeconds: acc.playedSeconds.value
             ) : nil
         }
         let artistTotals = Self.countArtists(dense: state.artistCountsDense, overflow: state.artistCountsOverflow)
@@ -347,14 +347,15 @@ private extension LibraryStatsRepository {
                     countsOverflow[aaID, default: 0] &+= 1
                 }
             }
-            if album.totalSeconds > longestSeconds {
-                longestSeconds = album.totalSeconds
+            let albumSeconds = album.totalSeconds.value
+            if albumSeconds > longestSeconds {
+                longestSeconds = albumSeconds
                 longestID = album.id
                 longestTracks = album.trackCount
             }
             if album.trackCount >= Self.minimumAlbumTracksForLength, let year = album.year, year >= state.minYear, year <= state.maxYear {
                 let dIdx = ((year / 10) * 10 - state.firstDecade) / 10
-                albumDecades[dIdx].sumSeconds += album.totalSeconds
+                albumDecades[dIdx].sumSeconds.add(albumSeconds)
                 albumDecades[dIdx].albumCount &+= 1
             }
         }
@@ -363,7 +364,7 @@ private extension LibraryStatsRepository {
             let acc = albumDecades[offset]
             return acc.albumCount > 0 ? .init(
                 decade: state.firstDecade + offset * 10,
-                averageSeconds: acc.sumSeconds / Double(acc.albumCount),
+                averageSeconds: acc.sumSeconds.value / Double(acc.albumCount),
                 albumCount: acc.albumCount
             ) : nil
         }
@@ -399,6 +400,9 @@ private extension LibraryStatsRepository {
         guard !candidates.isEmpty else { return (0, []) }
         let threshold = candidates.count <= 5 ? 1 : candidates.map(\.count).sorted(by: >)[4]
         let finalists = candidates.filter { $0.count >= threshold }
+        if finalists.count > 64 {
+            return try (deepCount, Self.fetchDeepestArtistRows(db))
+        }
         let artistNames = try Self.fetchArtistNames(db, ids: finalists.map(\.id))
         let resolved = finalists
             .compactMap { item -> LibraryCollectionShapeReport.DeepArtist? in

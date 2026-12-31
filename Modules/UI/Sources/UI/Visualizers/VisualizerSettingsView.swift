@@ -75,10 +75,12 @@ public struct VisualizerSettingsView: View {
                     Spacer()
                     Slider(value: self.$sensitivityRaw, in: 0.1 ... 3.0, step: 0.1)
                         .frame(width: 160)
-                        .help(L10n
-                            .string(
-                                "How hard the visualizer reacts. Raise it for quiet tracks, lower it if the display is always at full."
-                            ))
+                        .help(
+                            L10n
+                                .string(
+                                    "How hard the visualizer reacts. Raise it for quiet tracks, lower it if the display is always at full."
+                                )
+                        )
                         .accessibilityLabel(L10n.string("Audio sensitivity"))
                         .accessibilityIdentifier(A11y.SettingsIDs.vizSensitivity)
                         .accessibilityValue(String(format: "%.1f×", self.sensitivityRaw))

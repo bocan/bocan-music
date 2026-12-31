@@ -86,7 +86,7 @@ public struct ScanBanner: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(self.bannerBackground)
+        .liquidGlassCard(cornerRadius: 12)
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
@@ -121,7 +121,7 @@ public struct ScanBanner: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(self.bannerBackground)
+        .liquidGlassCard(cornerRadius: 12)
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
@@ -148,7 +148,7 @@ public struct ScanBanner: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
-        .background(self.bannerBackground)
+        .liquidGlassCard(cornerRadius: 12)
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
@@ -164,13 +164,6 @@ public struct ScanBanner: View {
     }
 
     // MARK: - Helpers
-
-    /// A card, since it floats over the list rather than sitting above it.
-    private var bannerBackground: some View {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(Color(NSColor.windowBackgroundColor))
-            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
-    }
 
     private var scanSubtitle: String {
         var parts: [String] = []

@@ -186,11 +186,13 @@ public extension TrackRepository {
         guard !filename.isEmpty else { return nil }
         let normalised = filename.precomposedStringWithCanonicalMapping
         return try await self.database.read { db in
-            let pattern = "%/" + normalised.replacingOccurrences(of: "%", with: "\\%")
+            let pattern = "%/" + normalised.replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "%", with: "\\%")
                 .replacingOccurrences(of: "_", with: "\\_")
             return try Track
                 .filter(Column("disabled") == false)
                 .filter(sql: "file_url LIKE ? ESCAPE '\\'", arguments: [pattern])
+                .order(Column("id"))
                 .fetchOne(db)
         }
     }
@@ -218,6 +220,7 @@ public extension TrackRepository {
             WHERE tracks.disabled = 0
               AND lower(tracks.title) = lower(?)
               AND (? = '' OR lower(artists.name) = lower(?))
+            ORDER BY tracks.id
             """
             let candidates = try Track.fetchAll(db, sql: sql, arguments: [titleNorm, artistNorm, artistNorm])
             guard let target = duration else {

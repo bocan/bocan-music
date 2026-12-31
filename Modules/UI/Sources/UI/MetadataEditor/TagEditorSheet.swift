@@ -182,8 +182,10 @@ public struct TagEditorSheet: View {
                 }
                 Button(L10n.string("Cancel"), role: .cancel) {}
             } message: {
-                Text(localized:
-                    "The selected tracks belong to more than one album. Renumbering will overwrite each track's number. Continue?")
+                Text(localized: """
+                The selected tracks belong to more than one album. \
+                Renumbering will overwrite each track's number. Continue?
+                """)
             }
 
             // Copy each track's artist into its album artist field
