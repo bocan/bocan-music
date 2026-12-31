@@ -43,8 +43,8 @@ struct MiniPlayerVisualizer: View {
 
             // Hover-revealed mode/palette steppers, top-left. The mini player's own
             // chrome pill (layout / pin / dismiss) sits at the top-right, so the
-            // steppers go on the left to stay clear of it. Only shown when the live
-            // visualizer is running (reduce motion shows a static tint instead).
+            // steppers go on the left to stay clear of it and below the traffic
+            // lights. Only shown when the live visualizer is running.
             if !self.reduceMotion {
                 VisualizerControlOverlay(
                     vm: self.visualizerVM,
@@ -52,27 +52,21 @@ struct MiniPlayerVisualizer: View {
                     compact: true,
                     refreshTrigger: self.overlayTrigger
                 )
+                .padding(.top, 36)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
 
-            // Overlay gradient + controls (identical to MiniPlayerSquare)
+            // Floating Liquid Glass control card (identical to MiniPlayerSquare)
             VStack(spacing: 0) {
                 Spacer()
 
-                LinearGradient(
-                    colors: [.clear, .black.opacity(0.7)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 100)
-                .overlay(alignment: .bottom) {
-                    self.controls
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 10)
-                }
+                self.controls
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .liquidGlassCard(cornerRadius: 14)
+                    .padding(10)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onHover { _ in self.overlayTrigger += 1 }
         .onAppear { self.visualizerVM.start() }
         .onDisappear { self.visualizerVM.stop() }
@@ -82,31 +76,30 @@ struct MiniPlayerVisualizer: View {
 
     private var controls: some View {
         VStack(spacing: 6) {
-            // Title + artist – album (white text on dark gradient)
             VStack(spacing: 2) {
                 MarqueeText(
                     self.np.title.isEmpty ? L10n.string("Not playing") : self.np.title,
                     font: .system(size: 13, weight: .semibold),
-                    foregroundStyle: Color.white
+                    foregroundStyle: Color.textPrimary
                 )
 
                 if let subtitle = self.trackSubtitle {
                     MarqueeText(
                         subtitle,
                         font: .system(size: 11),
-                        foregroundStyle: Color.white.opacity(0.8)
+                        foregroundStyle: Color.textSecondary
                     )
                 }
             }
 
             // Thin scrubber
-            PlaybackPositionSlider(nowPlaying: self.np, style: PositionSliderStyle(tint: .white))
+            PlaybackPositionSlider(nowPlaying: self.np, style: PositionSliderStyle())
 
             // Transport
             MiniPlayerTransport(
                 np: self.np,
                 musicLayout: .full,
-                palette: .onVisualizer,
+                palette: .standard,
                 identifiers: .miniPlayer,
                 openInfoWindow: { self.openWindow(id: "track-info") },
                 spacing: 16,

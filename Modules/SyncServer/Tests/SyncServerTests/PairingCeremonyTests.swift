@@ -43,9 +43,10 @@ struct PairingCeremonyTests {
         )
         await coordinator.arm()
 
-        let router = Router(routes:
-            PairingRoutes.routes(coordinator: coordinator) +
-                [SyncRoutes.ping(serverId: { "server-xyz" }, generation: { 1 })])
+        let router = Router(
+            routes: PairingRoutes.routes(coordinator: coordinator) +
+                [SyncRoutes.ping(serverId: { "server-xyz" }, generation: { 1 })]
+        )
 
         let listener = SyncListener(
             identity: serverIdentity,

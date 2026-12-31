@@ -181,8 +181,7 @@ struct InvalidRuleRow: View {
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 8)
-        .background(Color.bgSecondary)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .liquidGlassInsetSurface(cornerRadius: 8)
         .accessibilityLabel(L10n.string("Unsupported rule. \(self.displayReason)"))
     }
 }
@@ -214,8 +213,7 @@ private struct FieldPicker: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(Color.bgSecondary)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .liquidGlassInsetSurface(cornerRadius: 8)
         }
         .menuStyle(.borderlessButton)
         .help(L10n.string("Field selector"))
@@ -248,8 +246,7 @@ private struct ComparatorMenu: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(Color.bgSecondary)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .liquidGlassInsetSurface(cornerRadius: 8)
         }
         .menuStyle(.borderlessButton)
         .help(L10n.string("Comparator selector"))

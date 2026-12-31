@@ -82,16 +82,26 @@ public final class TrackTableCoordinator: NSObject, NSTableViewDelegate {
 
         let cellID = NSUserInterfaceItemIdentifier("textCell.\(column.identifier.rawValue)")
         let cell = TableCells.text(cellID, in: tableView, truncatesLastVisibleLine: true)
-        cell.textField?.stringValue = TrackTable.displayValue(for: column.identifier, row: row)
+        let displayed = TrackTable.displayValue(for: column.identifier, row: row)
+        cell.textField?.stringValue = displayed
         // preferredFont(forTextStyle:) scales with macOS text size settings.
         let baseFont = NSFont.preferredFont(forTextStyle: .body)
-        cell.textField?.font = isNowPlaying
-            ? NSFontManager.shared.convert(baseFont, toHaveTrait: .boldFontMask)
-            : baseFont
+        TableAppearance.styleTextCell(
+            cell.textField,
+            baseFont: baseFont,
+            role: TrackTable.textRole(for: column.identifier),
+            alignment: TrackTable.textAlignment(for: column.identifier),
+            isNowPlaying: isNowPlaying
+        )
+        if column.identifier == .year, row.yearText != displayed, !row.yearText.isEmpty {
+            cell.toolTip = row.yearText
+        } else {
+            cell.toolTip = nil
+        }
         let spoken = self.spokenLabel(
             for: column,
             row: row,
-            shownValue: cell.textField?.stringValue ?? "",
+            shownValue: displayed,
             isNowPlaying: isNowPlaying,
             in: tableView
         )
@@ -158,16 +168,7 @@ public final class TrackTableCoordinator: NSObject, NSTableViewDelegate {
     // MARK: NSTableViewDelegate — sort / selection / layout
 
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        switch UserDefaults.standard.string(forKey: "appearance.rowDensity") {
-        case "compact":
-            22
-
-        case "spacious":
-            36
-
-        default:
-            28
-        }
+        TableAppearance.rowHeight(for: UserDefaults.standard.string(forKey: "appearance.rowDensity"))
     }
 
     public func tableViewSelectionDidChange(_ notification: Notification) {

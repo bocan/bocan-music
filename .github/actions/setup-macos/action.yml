@@ -1,0 +1,129 @@
+name: Set up the macOS build environment
+description: Install pinned tools, restore caches, build FFmpeg, and prepare the Xcode project.
+
+inputs:
+  write_secrets:
+    description: Inject CI secrets into Secrets.xcconfig
+    required: false
+    default: "false"
+  acoustid_api_key:
+    description: AcoustID API key
+    required: false
+    default: ""
+  lastfm_api_key:
+    description: Last.fm API key
+    required: false
+    default: ""
+  lastfm_shared_secret:
+    description: Last.fm shared secret
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Select Xcode 27
+      shell: bash
+      run: sudo xcode-select -s /Applications/Xcode_27.3.app
+
+    - name: Cache SPM packages
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/Library/Developer/Xcode/DerivedData/**/SourcePackages
+          ~/.swiftpm
+        key: ${{ runner.os }}-spm-${{ hashFiles('**/Package.resolved') }}
+        restore-keys: |
+          ${{ runner.os }}-spm-
+
+    - name: Install Brewfile dependencies
+      shell: bash
+      run: |
+        # FFmpeg and Chromaprint are not in the Brewfile: Homebrew's are GPL
+        # builds. The project builds both from source below (ADR-096), so
+        # CI tests the same FFmpeg that the release ships.
+        brew update --quiet
+        brew bundle
+
+    # The key holds everything the two builds are made from. No restore-keys:
+    # a build from another pin or another configure line must not be reused.
+    - name: Cache the LGPL FFmpeg and Chromaprint builds
+      uses: actions/cache@v6
+      with:
+        path: |
+          build/ffmpeg-lgpl
+          build/chromaprint
+        key: ${{ runner.os }}-${{ runner.arch }}-ffmpeg-lgpl-${{ hashFiles('.ffmpeg-source', '.chromaprint-source', 'Scripts/build-ffmpeg-lgpl.sh', 'Scripts/build-fpcalc.sh') }}
+
+    - name: Build FFmpeg from source under the LGPL
+      shell: bash
+      run: make ffmpeg-lgpl
+
+    - name: Pin SwiftLint to .swiftlint-version
+      shell: bash
+      run: |
+        version="$(cat .swiftlint-version)"
+        echo "Pinning SwiftLint to ${version}"
+        mkdir -p "$RUNNER_TEMP/swiftlint"
+        curl -fsSL "https://github.com/realm/SwiftLint/releases/download/${version}/portable_swiftlint.zip" \
+          -o "$RUNNER_TEMP/swiftlint.zip"
+        unzip -o "$RUNNER_TEMP/swiftlint.zip" swiftlint -d "$RUNNER_TEMP/swiftlint"
+        # Prepend so this shadows the Homebrew-installed swiftlint for every later step.
+        echo "$RUNNER_TEMP/swiftlint" >> "$GITHUB_PATH"
+
+    - name: Pin SwiftFormat to .swiftformat-version
+      shell: bash
+      run: |
+        version="$(cat .swiftformat-version)"
+        echo "Pinning SwiftFormat to ${version}"
+        mkdir -p "$RUNNER_TEMP/swiftformat"
+        curl -fsSL "https://github.com/nicklockwood/SwiftFormat/releases/download/${version}/swiftformat.zip" \
+          -o "$RUNNER_TEMP/swiftformat.zip"
+        unzip -o "$RUNNER_TEMP/swiftformat.zip" swiftformat -d "$RUNNER_TEMP/swiftformat"
+        # Prepend so this shadows the Homebrew-installed swiftformat for every later step.
+        echo "$RUNNER_TEMP/swiftformat" >> "$GITHUB_PATH"
+
+    # TagLib only. FFmpeg is not found through pkg-config: the package
+    # manifests name the LGPL build by path (ADR-096).
+    - name: Set pkg-config path for TagLib
+      shell: bash
+      run: |
+        echo "PKG_CONFIG_PATH=/opt/homebrew/opt/taglib/lib/pkgconfig" >> "$GITHUB_ENV"
+
+    - name: Stub Secrets.xcconfig (xcodegen requires it)
+      shell: bash
+      run: |
+        if [[ ! -f Secrets.xcconfig ]]; then
+          cp Secrets.xcconfig.template Secrets.xcconfig
+        fi
+
+    - name: Inject CI secrets into Secrets.xcconfig
+      if: ${{ inputs.write_secrets == 'true' }}
+      shell: bash
+      env:
+        ACOUSTID_API_KEY: ${{ inputs.acoustid_api_key }}
+        BOCAN_LASTFM_API_KEY: ${{ inputs.lastfm_api_key }}
+        BOCAN_LASTFM_SHARED_SECRET: ${{ inputs.lastfm_shared_secret }}
+      run: |
+        # Inject CI-provided values when present (otherwise template defaults stay).
+        if [[ -n "${ACOUSTID_API_KEY:-}" ]]; then
+          /usr/bin/sed -i '' "s|^ACOUSTID_API_KEY.*|ACOUSTID_API_KEY = ${ACOUSTID_API_KEY}|" Secrets.xcconfig
+        fi
+        if [[ -n "${BOCAN_LASTFM_API_KEY:-}" ]]; then
+          /usr/bin/sed -i '' "s|^BOCAN_LASTFM_API_KEY.*|BOCAN_LASTFM_API_KEY = ${BOCAN_LASTFM_API_KEY}|" Secrets.xcconfig
+        fi
+        if [[ -n "${BOCAN_LASTFM_SHARED_SECRET:-}" ]]; then
+          /usr/bin/sed -i '' "s|^BOCAN_LASTFM_SHARED_SECRET.*|BOCAN_LASTFM_SHARED_SECRET = ${BOCAN_LASTFM_SHARED_SECRET}|" Secrets.xcconfig
+        fi
+
+    - name: Doctor (print tool versions)
+      shell: bash
+      run: make doctor
+
+    - name: Build fpcalc from source and bundle it into Resources/
+      shell: bash
+      run: make bundle-fpcalc
+
+    - name: Generate Xcode project
+      shell: bash
+      run: make generate

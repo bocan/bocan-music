@@ -148,6 +148,7 @@ public struct RadioView: View {
             }
         }
         .listStyle(.inset)
+        .scrollContentBackground(.hidden)
         .accessibilityIdentifier(A11y.Radio.list)
     }
 

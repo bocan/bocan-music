@@ -15,7 +15,6 @@ public struct VisualizerFullscreenView: View {
     @ObservedObject public var vm: VisualizerViewModel
     public var nowPlayingVM: NowPlayingViewModel
     @Environment(\.dismissWindow) private var dismissWindow
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var hideTask: Task<Void, Never>?
@@ -105,15 +104,9 @@ public struct VisualizerFullscreenView: View {
             }
         } label: {
             Label(self.pickerLabel, systemImage: "display")
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 8).fill(
-                        self.reduceTransparency
-                            ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
-                            : AnyShapeStyle(Material.ultraThin)
-                    )
-                )
+                .liquidGlassCapsule()
                 .foregroundStyle(.white)
         }
         .help(L10n.string("Move visualizer to a different display"))

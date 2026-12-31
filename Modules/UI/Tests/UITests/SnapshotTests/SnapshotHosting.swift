@@ -1,6 +1,8 @@
 import AppKit
+import AudioEngine
 import SnapshotTesting
 import SwiftUI
+@testable import UI
 
 // MARK: - Sparse views
 
@@ -24,6 +26,25 @@ func hostSparse(_ view: some View, size: CGSize, dark: Bool) -> NSView {
             .colorScheme(dark ? .dark : .light),
         size: size
     )
+}
+
+// MARK: - NowPlayingStrip snapshots
+
+@MainActor
+extension View {
+    /// The shared environment for `NowPlayingStrip` snapshots: the preview
+    /// models plus the opaque Reduce Transparency fallback, because macOS 26
+    /// `.glassEffect` does not render in the offscreen hosting view.
+    func nowPlayingStripSnapshotEnvironment(
+        vizVM: VisualizerViewModel,
+        libraryVM: LibraryViewModel
+    ) -> some View {
+        self
+            .environmentObject(vizVM)
+            .environmentObject(libraryVM)
+            .environment(DSPViewModel(engine: AudioEngine()))
+            .environment(\.bocanReduceTransparency, true)
+    }
 }
 
 extension Snapshotting where Value == NSView, Format == NSImage {
