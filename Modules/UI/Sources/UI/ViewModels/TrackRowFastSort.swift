@@ -83,7 +83,9 @@ enum TrackRowFastSort {
 
     private static func verifyASCIITable(_ candidate: LocaleASCIITable) -> Bool {
         let sentinels: [(String, String)] = [
-            ("ch", "cz"), ("ll", "m"), ("aa", "z"), ("dz", "e"),
+            ("ch", "cz"), ("ch", "hz"), ("ll", "m"), ("ll", "lz"),
+            ("cs", "cz"), ("gy", "gz"), ("ly", "lz"), ("ny", "nz"),
+            ("ty", "tz"), ("zs", "zz"), ("dz", "e"), ("aa", "z"),
             ("a", "A"), ("aA", "Aa"), ("ab", "aB"),
             ("0", "00"), ("02", "2"), ("002a", "02a"), ("002a", "02b"),
             ("a02", "A2"), ("A02", "a2"), ("a0", "a00"),
@@ -96,7 +98,9 @@ enum TrackRowFastSort {
                   fast == lhs.localizedStandardCompare(rhs) else { return false }
         }
         let lcSentinels: [(String, String)] = [
-            ("ch", "cz"), ("ll", "m"), ("aa", "z"),
+            ("ch", "cz"), ("ch", "hz"), ("ll", "m"), ("ll", "lz"),
+            ("cs", "cz"), ("gy", "gz"), ("ly", "lz"), ("ny", "nz"),
+            ("ty", "tz"), ("zs", "zz"), ("aa", "z"),
             ("a", "A"), ("aA", "Aa"), ("ab", "aB"),
             ("Track 2", "Track 10"), ("a-b", "a b"), ("a_b", "a-b"), ("a.b", "a-b"),
         ]

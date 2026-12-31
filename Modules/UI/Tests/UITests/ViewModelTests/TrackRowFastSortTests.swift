@@ -216,13 +216,34 @@ struct TrackRowFastSortTests {
         }
     }
 
+    @Test("all printable ASCII single characters match Foundation")
+    func allPrintableASCIIPairsMatchFoundation() {
+        let table = TrackRowFastSort.currentASCIITable()
+        let chars = (0x20 ... 0x7E).map { String(UnicodeScalar($0)) }
+        for lhs in chars {
+            for rhs in chars {
+                #expect(
+                    TrackRowFastSort.compareLocalizedStandard(lhs, rhs, table: table)
+                        == lhs.localizedStandardCompare(rhs),
+                    "standard mismatch: \(lhs.debugDescription) vs \(rhs.debugDescription)"
+                )
+                #expect(
+                    TrackRowFastSort.compareLocalized(lhs, rhs, table: table)
+                        == lhs.localizedCompare(rhs),
+                    "localized mismatch: \(lhs.debugDescription) vs \(rhs.debugDescription)"
+                )
+            }
+        }
+    }
+
     @Test("ASCII comparison helpers match Foundation across sample pairs")
     func comparatorSamplesMatchFoundation() {
         let table = TrackRowFastSort.currentASCIITable()
         var samples = [
             "", " ", "  ", "a", "A", "z", "Z", "0", "00", "02", "2", "10",
             "Track 2", "Track 10", "Track 02", "a-b", "a b", "a_b", "a.b",
-            "ch", "cz", "ll", "m", "aa", "z", "002a", "02b",
+            "ch", "cz", "hz", "ll", "lz", "cs", "gy", "gz", "ly", "ny",
+            "nz", "ty", "tz", "zs", "zz", "m", "aa", "002a", "02b",
             "99999999999999999", "100000000000000000",
             "Café", "Cafe\u{0301}", "ß", "İ", "\n", "\u{7F}",
         ]
