@@ -49,6 +49,12 @@ actor TrackImporter {
         let albumArtistID: Int64?
     }
 
+    /// Album identity before the artist row ID is resolved.
+    struct AlbumIdentity: Hashable {
+        let title: String
+        let albumArtistName: String?
+    }
+
     /// Pre-transaction work prepared outside the SQLite write lock.
     struct PreparedItem {
         let request: ImportRequest
@@ -58,6 +64,7 @@ actor TrackImporter {
         let artistName: String
         let explicitAlbumArtist: String?
         let albumTitle: String
+        let albumIdentity: AlbumIdentity
         let coverArt: (hash: String, path: String)?
         let lyricsRecord: (text: String, isSynced: Bool)?
         let shouldCheckSidecar: Bool
@@ -137,7 +144,10 @@ actor TrackImporter {
 
         var pendingArtByHash: [String: CoverArtCache.PreparedArt] = [:]
         let preparedItems = try await self.prepareBatchItems(requests, pendingArtByHash: &pendingArtByHash)
-        let capturedSidecar = await self.prepareSidecars(for: preparedItems, pendingArtByHash: &pendingArtByHash)
+        let capturedSidecar = try await self.prepareSidecars(
+            for: preparedItems,
+            pendingArtByHash: &pendingArtByHash
+        )
         let pendingArtList = Array(pendingArtByHash.values)
         let now = Int64(Date.now.timeIntervalSince1970)
         let logger = self.log
@@ -193,6 +203,8 @@ actor TrackImporter {
             let artistName = (tags.extendedTags["ARTIST"] ?? []).first ?? tags.artist ?? "Unknown Artist"
             let explicitAlbumArtist = ((tags.extendedTags["ALBUMARTIST"] ?? []).first ?? tags.albumArtist)
                 .flatMap { $0.isEmpty ? nil : $0 }
+            let albumTitle = tags.album ?? "Unknown Album"
+            let albumArtistName = explicitAlbumArtist ?? (tags.isCompilation ? nil : artistName)
             let rawURL = req.url.absoluteString
             let fileURLString = rawURL.utf8.allSatisfy { $0 < 0x80 }
                 ? rawURL
@@ -209,7 +221,8 @@ actor TrackImporter {
                 extendedTagsJSON: self.encodeExtendedTags(tags.extendedTags),
                 artistName: artistName,
                 explicitAlbumArtist: explicitAlbumArtist,
-                albumTitle: tags.album ?? "Unknown Album",
+                albumTitle: albumTitle,
+                albumIdentity: AlbumIdentity(title: albumTitle, albumArtistName: albumArtistName),
                 coverArt: coverArt,
                 lyricsRecord: lyricsRecord,
                 shouldCheckSidecar: coverArt == nil
@@ -221,10 +234,14 @@ actor TrackImporter {
     private func prepareSidecars(
         for preparedItems: [PreparedItem],
         pendingArtByHash: inout [String: CoverArtCache.PreparedArt]
-    ) async -> [String: (hash: String, path: String)?] {
+    ) async throws -> [String: (hash: String, path: String)?] {
+        var coveredAlbums = try await self.albumIdentitiesWithCoverArt()
+        for item in preparedItems where item.coverArt != nil {
+            coveredAlbums.insert(item.albumIdentity)
+        }
         var sidecarCheckedDirs: Set<String> = []
         var sidecarByDir: [String: (hash: String, path: String)?] = [:]
-        for item in preparedItems where item.shouldCheckSidecar {
+        for item in preparedItems where item.shouldCheckSidecar && !coveredAlbums.contains(item.albumIdentity) {
             let url = item.request.url
             let dir = url.deletingLastPathComponent().path
             guard sidecarCheckedDirs.insert(dir).inserted else { continue }
@@ -445,6 +462,28 @@ actor TrackImporter {
                 "error": String(reflecting: error),
             ])
             return nil
+        }
+    }
+}
+
+private extension TrackImporter {
+    /// Album identities that already have cover art in the database, so a
+    /// rescan does not prepare and persist an unused folder sidecar.
+    func albumIdentitiesWithCoverArt() async throws -> Set<AlbumIdentity> {
+        try await self.database.read { db in
+            let rows = try Row.fetchCursor(db, sql: """
+            SELECT albums.title, artists.name
+            FROM albums
+            LEFT JOIN artists ON artists.id = albums.album_artist_id
+            WHERE albums.cover_art_hash IS NOT NULL
+            """)
+            var covered: Set<AlbumIdentity> = []
+            while let row = try rows.next() {
+                let title: String = row[0]
+                let artistName: String? = row[1]
+                covered.insert(AlbumIdentity(title: title, albumArtistName: artistName))
+            }
+            return covered
         }
     }
 }
