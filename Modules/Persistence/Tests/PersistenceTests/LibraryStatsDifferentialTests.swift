@@ -181,6 +181,24 @@ struct LibraryStatsDifferentialTests {
         try await self.assertAllReportsMatch(db, label: "single-null")
     }
 
+    @Test("NULL and non-numeric disabled values are excluded like SQL disabled = 0")
+    func hygieneDisabledNulls() async throws {
+        let db = try await makeDB()
+        try await db.write { conn in
+            for (idx, disabled) in [("null", "NULL"), ("text", "'not-a-flag'")] {
+                try conn.execute(sql: """
+                INSERT INTO tracks (file_url, file_size, file_mtime, file_format, duration,
+                                    title, year, disabled, added_at, updated_at)
+                VALUES ('file:///disabled-\(idx).flac', 1, 0, 'flac', 10,
+                        'Disabled \(idx)', 1900, \(disabled), 0, 0)
+                """)
+            }
+        }
+        let report = try await LibraryStatsRepository(database: db).fetchHygiene()
+        #expect(report.albumCount == 0)
+        #expect(report.missingFileCount == 0)
+    }
+
     @Test("Boundary years, Unicode collation, overflow bitmasks, empty format quirk, and ties")
     func richEdgeCases() async throws {
         let db = try await makeDB()
