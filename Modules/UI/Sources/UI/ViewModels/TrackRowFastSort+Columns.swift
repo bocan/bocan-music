@@ -112,7 +112,15 @@ extension TrackRowFastSort {
         for row in rows {
             let val = extract(row)
             if let existing = uniqueMap[val] {
-                rowToUnique.append(existing)
+                // Swift String equality treats canonical variants as equal, but
+                // localizedStandardCompare can order them differently. Keep
+                // exact UTF-8 equality for rank compression and fall back to
+                // the raw buffer when two variants collide.
+                if uniqueList[Int(existing)].utf8.elementsEqual(val.utf8) {
+                    rowToUnique.append(existing)
+                } else {
+                    return Self.buildRawStringBuffer(rows, extract: extract, table: table)
+                }
             } else {
                 if uniqueList.count >= maxUnique {
                     return Self.buildRawStringBuffer(rows, extract: extract, table: table)
