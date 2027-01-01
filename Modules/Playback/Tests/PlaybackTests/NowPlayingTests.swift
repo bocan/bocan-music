@@ -1,7 +1,10 @@
 import AppKit
+import CoreGraphics
 import Foundation
+import ImageIO
 import Persistence
 import Testing
+import UniformTypeIdentifiers
 @testable import Playback
 
 // MARK: - NowPlayingTests
@@ -128,6 +131,130 @@ struct NowPlayingTests {
 
         #expect(imageSize.width > 0)
         #expect(imageSize.height > 0)
+    }
+
+    // MARK: - Artwork payload
+
+    @Test("artwork payload downsamples opaque JPEG to <=512 and keeps aspect ratio")
+    func artworkPayloadDownsamplesOpaqueJPEG() throws {
+        let url = try self.writeTestImage(
+            width: 1024,
+            height: 768,
+            hasAlpha: false,
+            type: .jpeg,
+            ext: "jpg"
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let payload = try #require(NowPlayingCentre.makeArtworkPayload(forPath: url.path))
+        #expect(payload.boundsSize.width == 512)
+        #expect(payload.boundsSize.height == 384)
+        let decoded = try self.decodeImage(payload.data)
+        #expect(decoded.type == UTType.jpeg.identifier)
+        #expect(decoded.width == 512)
+        #expect(decoded.height == 384)
+    }
+
+    @Test("artwork payload preserves PNG alpha and dimensions")
+    func artworkPayloadPreservesTransparentPNG() throws {
+        let url = try self.writeTestImage(
+            width: 800,
+            height: 600,
+            hasAlpha: true,
+            type: .png,
+            ext: "png"
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let payload = try #require(NowPlayingCentre.makeArtworkPayload(forPath: url.path))
+        let decoded = try self.decodeImage(payload.data)
+        #expect(decoded.type == UTType.png.identifier)
+        #expect(decoded.width == 512)
+        #expect(decoded.height == 384)
+        let alpha: CGImageAlphaInfo = decoded.alphaInfo
+        let hasAlpha = switch alpha {
+        case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly:
+            true
+
+        default:
+            false
+        }
+        #expect(hasAlpha)
+    }
+
+    @Test("artwork payload keeps opaque PNG as PNG")
+    func artworkPayloadKeepsOpaquePNG() throws {
+        let url = try self.writeTestImage(
+            width: 256,
+            height: 256,
+            hasAlpha: false,
+            type: .png,
+            ext: "png"
+        )
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let payload = try #require(NowPlayingCentre.makeArtworkPayload(forPath: url.path))
+        let decoded = try self.decodeImage(payload.data)
+        #expect(decoded.type == UTType.png.identifier)
+        #expect(decoded.width == 256)
+        #expect(decoded.height == 256)
+    }
+
+    private func writeTestImage(
+        width: Int,
+        height: Int,
+        hasAlpha: Bool,
+        type: UTType,
+        ext: String
+    ) throws -> URL {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo: UInt32 = hasAlpha
+            ? CGImageAlphaInfo.premultipliedLast.rawValue
+            : CGImageAlphaInfo.noneSkipLast.rawValue
+        let context = try #require(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ))
+        context.setFillColor(CGColor(
+            red: 0.2,
+            green: 0.4,
+            blue: 0.6,
+            alpha: hasAlpha ? 0.5 : 1.0
+        ))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try #require(context.makeImage())
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nowplaying-\(UUID().uuidString).\(ext)")
+        let dest = try #require(CGImageDestinationCreateWithURL(
+            url as CFURL,
+            type.identifier as CFString,
+            1,
+            nil
+        ))
+        CGImageDestinationAddImage(dest, image, nil)
+        #expect(CGImageDestinationFinalize(dest))
+        return url
+    }
+
+    private func decodeImage(_ data: Data) throws -> (
+        type: String?,
+        width: Int,
+        height: Int,
+        alphaInfo: CGImageAlphaInfo
+    ) {
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        return (
+            CGImageSourceGetType(source) as String?,
+            image.width,
+            image.height,
+            image.alphaInfo
+        )
     }
 
     // MARK: - Helpers
