@@ -246,13 +246,28 @@ struct MemoryFootprintTests {
         #expect(fetched.contentHash == nil)
     }
 
-    @Test("SQLite cache_size PRAGMA is explicitly bounded on writer (-2048 KiB)")
+    @Test("SQLite cache_size is bounded on on-disk writer and reader connections")
     func sqliteCacheSizeBounded() async throws {
-        let db = try await Database(location: .inMemory)
-        let cacheSize: Int = try await db.read { conn in
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cache-size-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = try await Database(location: .custom(dir.appendingPathComponent("library.sqlite")))
+        let writerCache: Int = try await db.write { conn in
             try Int.fetchOne(conn, sql: "PRAGMA cache_size") ?? 0
         }
-        #expect(cacheSize == -2048, "Expected bounded -2048 KiB cache_size, got \(cacheSize)")
+        let readerCache: Int = try await db.read { conn in
+            try Int.fetchOne(conn, sql: "PRAGMA cache_size") ?? 0
+        }
+        #expect(writerCache == -2048)
+        #expect(readerCache == -1024)
+
+        await db.releaseMemory()
+        let reopenedReaderCache: Int = try await db.read { conn in
+            try Int.fetchOne(conn, sql: "PRAGMA cache_size") ?? 0
+        }
+        #expect(reopenedReaderCache == -1024)
     }
 
     private static func seedBlobTracks(in db: Persistence.Database, count: Int) async throws {
