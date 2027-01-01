@@ -13,11 +13,11 @@ enum TableCells {
         _ identifier: NSUserInterfaceItemIdentifier,
         in tableView: NSTableView,
         truncatesLastVisibleLine: Bool = false
-    ) -> NSTableCellView {
-        if let reused = tableView.makeView(withIdentifier: identifier, owner: nil) as? NSTableCellView {
+    ) -> TableTextCellView {
+        if let reused = tableView.makeView(withIdentifier: identifier, owner: nil) as? TableTextCellView {
             return reused
         }
-        let cell = NSTableCellView()
+        let cell = TableTextCellView()
         cell.identifier = identifier
         let field = NSTextField(labelWithString: "")
         field.translatesAutoresizingMaskIntoConstraints = false
@@ -39,6 +39,39 @@ enum TableCells {
     static func coverArt(_ identifier: NSUserInterfaceItemIdentifier, in tableView: NSTableView) -> CoverArtTableCell {
         tableView.makeView(withIdentifier: identifier, owner: nil) as? CoverArtTableCell
             ?? CoverArtTableCell(identifier: identifier)
+    }
+}
+
+// MARK: - TableTextCellView
+
+/// Text cell that can use one colour on a normal row and another on an
+/// emphasized (selected) row. AppKit changes `backgroundStyle` when the row
+/// selection changes, so the now-playing title can stay accent-coloured on an
+/// unselected row and switch to the selected-row text colour on a blue row.
+@MainActor
+final class TableTextCellView: NSTableCellView {
+    private var normalTextColor: NSColor = .labelColor
+    private var emphasizedTextColor: NSColor?
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet {
+            self.applyTextColor()
+        }
+    }
+
+    func apply(normalColor: NSColor, emphasizedColor: NSColor? = nil) {
+        self.normalTextColor = normalColor
+        self.emphasizedTextColor = emphasizedColor
+        self.applyTextColor()
+    }
+
+    private func applyTextColor() {
+        guard let field = self.textField else { return }
+        if self.backgroundStyle == .emphasized, let emphasized = self.emphasizedTextColor {
+            field.textColor = emphasized
+        } else {
+            field.textColor = self.normalTextColor
+        }
     }
 }
 

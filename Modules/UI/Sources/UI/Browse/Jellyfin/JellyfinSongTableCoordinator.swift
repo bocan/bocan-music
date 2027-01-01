@@ -108,7 +108,7 @@ final class JellyfinSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
         } else {
             let isNowPlaying = row.id == self.parent.nowPlayingRowID
             TableAppearance.styleTextCell(
-                cell.textField,
+                cell,
                 baseFont: NSFont.preferredFont(forTextStyle: .body),
                 role: Self.textRole(for: colID),
                 alignment: Self.textAlignment(for: colID),

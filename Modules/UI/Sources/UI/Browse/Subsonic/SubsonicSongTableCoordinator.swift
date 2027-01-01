@@ -94,7 +94,7 @@ final class SubsonicSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
         cell.textField?.stringValue = displayed
         let isNowPlaying = row.id == self.parent.nowPlayingRowID
         TableAppearance.styleTextCell(
-            cell.textField,
+            cell,
             baseFont: NSFont.preferredFont(forTextStyle: .body),
             role: Self.textRole(for: colID),
             alignment: Self.textAlignment(for: colID),
