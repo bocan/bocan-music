@@ -362,6 +362,15 @@ public final class LibraryViewModel: ObservableObject { // swiftlint:disable:thi
 
     public let tracks: TracksViewModel
     public let albums: AlbumsViewModel
+    /// Recently Added's album grid. Owned here, not by the destination view, so
+    /// its saved scroll offset survives opening an album and coming back (#750).
+    public let recentlyAddedAlbums: AlbumsViewModel
+    /// The genre destination's album grid. Owned here so its saved scroll offset
+    /// survives the destination switch into an album and back (#750).
+    public let genreAlbums: AlbumsViewModel
+    /// The composer destination's album grid. Owned here so its saved scroll
+    /// offset survives the destination switch into an album and back (#750).
+    public let composerAlbums: AlbumsViewModel
     /// The History destination's rows and its own, independent search (ADR-094).
     public let history: HistoryViewModel
     public let artists: ArtistsViewModel
@@ -552,6 +561,13 @@ public final class LibraryViewModel: ObservableObject { // swiftlint:disable:thi
             albumRepository: albumRepo
         )
         self.albums = AlbumsViewModel(repository: albumRepo)
+        self.recentlyAddedAlbums = AlbumsViewModel(
+            repository: albumRepo,
+            sortOrderKey: AlbumsViewModel.recentlyAddedSortOrderKey,
+            defaultSortOrder: .dateAdded
+        )
+        self.genreAlbums = AlbumsViewModel(repository: albumRepo)
+        self.composerAlbums = AlbumsViewModel(repository: albumRepo)
         self.history = HistoryViewModel(
             repository: PlayHistoryRepository(database: database),
             trackRepository: trackRepo

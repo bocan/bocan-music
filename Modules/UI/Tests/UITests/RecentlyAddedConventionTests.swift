@@ -35,11 +35,14 @@ struct RecentlyAddedConventionTests {
         #expect(branch.lowerBound < toolbar.lowerBound && toolbar.lowerBound < toggle.lowerBound)
     }
 
-    @Test("Albums mode uses its own view model and sort key, newest first")
-    func albumsModeOwnsItsSort() throws {
+    @Test("Albums mode uses the library-owned view model and sort, newest first")
+    func albumsModeUsesLibraryOwnedModel() throws {
         let view = try self.source("Browse/RecentlyAddedView.swift")
-        #expect(view.contains("sortOrderKey: AlbumsViewModel.recentlyAddedSortOrderKey"))
-        #expect(view.contains("defaultSortOrder: .dateAdded"))
-        #expect(view.contains("@StateObject private var albumsVM"))
+        #expect(!view.contains("@StateObject"), "the grid VM must outlive the ContentPane switch branch")
+        #expect(view.contains("self.library.recentlyAddedAlbums"))
+        let library = try self.source("ViewModels/LibraryViewModel.swift")
+        #expect(library.contains("public let recentlyAddedAlbums: AlbumsViewModel"))
+        #expect(library.contains("sortOrderKey: AlbumsViewModel.recentlyAddedSortOrderKey"))
+        #expect(library.contains("defaultSortOrder: .dateAdded"))
     }
 }

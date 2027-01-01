@@ -40,6 +40,11 @@ public final class AlbumsViewModel: ObservableObject {
     /// albums. Read only by the `.dateAdded` sort, so it is not published.
     private var latestAddedAt: [Int64: Int64] = [:]
 
+    /// Identity of the filtered collection currently loaded. Loading a different
+    /// genre or composer resets the grid scroll offset; loading the same one again
+    /// after an album visit keeps it (#750).
+    private var loadedCollectionKey: String?
+
     // MARK: - Internal
 
     /// The main Albums grid's sort key, also used by the genre and composer
@@ -120,12 +125,21 @@ public final class AlbumsViewModel: ObservableObject {
     /// Loads the albums that contain at least one non-disabled track in `genre`.
     /// Used by the genre destination's Albums mode; mirrors ``load(albumArtistID:)``.
     public func load(genre: String) async {
+        self.resetGridScrollOffset(forCollection: "genre:\(genre)")
         await self.loadFiltered { try await self.repository.fetchAll(genre: genre) }
     }
 
     /// Loads the albums that contain at least one non-disabled track by `composer`.
     public func load(composer: String) async {
+        self.resetGridScrollOffset(forCollection: "composer:\(composer)")
         await self.loadFiltered { try await self.repository.fetchAll(composer: composer) }
+    }
+
+    private func resetGridScrollOffset(forCollection key: String) {
+        guard self.loadedCollectionKey != key else { return }
+        self.loadedCollectionKey = key
+        self.gridScrollOffset = 0
+        self.preSearchScrollOffset = nil
     }
 
     /// Loads the albums with a song added in the last `days` days: Recently

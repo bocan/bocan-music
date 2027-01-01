@@ -127,10 +127,10 @@ extension LibraryViewModel {
     /// Whether `candidate` is a view the user plausibly opened `destination`
     /// from: the containers a drill-down legitimately belongs to. An album's
     /// containers include any artist, genre, or composer page as well as the
-    /// Albums root; the Subsonic drill-downs require the same server. Esc
-    /// follows history only when it passes this check, so an implausible
-    /// previous entry (Podcasts behind an album, say) can never make Esc
-    /// teleport across sidebar sections.
+    /// Albums root and Recently Added; the Subsonic drill-downs require the same
+    /// server. Esc follows history only when it passes this check, so an
+    /// implausible previous entry (Podcasts behind an album, say) can never make
+    /// Esc teleport across sidebar sections.
     nonisolated static func isPlausibleContainer(
         _ candidate: SidebarDestination,
         of destination: SidebarDestination
@@ -192,7 +192,7 @@ extension LibraryViewModel {
 
     private nonisolated static func isAlbumContainer(_ candidate: SidebarDestination) -> Bool {
         switch candidate {
-        case .albums, .artist, .genre, .composer:
+        case .albums, .artist, .genre, .composer, .recentlyAdded:
             true
 
         default:
