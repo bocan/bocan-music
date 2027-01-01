@@ -16,7 +16,7 @@ struct VertexOut {
     float2 center;   // per-instance, constant across the quad
     float2 halfSize;
     float radius;
-    float4 color;
+    half4 color;
 };
 
 // Two triangles, six vertices, from vertex_id. Each instance is one rounded bar
@@ -44,11 +44,11 @@ vertex VertexOut spectrum_vertex(
     out.center = (inst.rectMin + inst.rectMax) * 0.5;
     out.halfSize = (inst.rectMax - inst.rectMin) * 0.5;
     out.radius = inst.cornerRadius;
-    out.color = inst.color;
+    out.color = half4(inst.color);
     return out;
 }
 
-fragment float4 spectrum_fragment(VertexOut in [[stage_in]]) {
+fragment half4 spectrum_fragment(VertexOut in [[stage_in]]) {
     // Full Inigo Quilez rounded-box SDF. The interior `min(max(d.x, d.y), 0)`
     // term is required: the simplified form gives distance 0 across the whole
     // interior when the radius is 0 (the peak markers), which would render them
@@ -59,7 +59,7 @@ fragment float4 spectrum_fragment(VertexOut in [[stage_in]]) {
 
     // One pixel of analytic anti-aliasing, matching Core Graphics' soft edges.
     float aa = max(fwidth(dist), 1e-4);
-    float coverage = 1.0 - smoothstep(-aa, aa, dist);
+    half coverage = half(1.0 - smoothstep(-aa, aa, dist));
     // Alpha is pre-applied on the CPU; the fragment only multiplies by coverage.
-    return float4(in.color.rgb, in.color.a * coverage);
+    return half4(in.color.rgb, in.color.a * coverage);
 }

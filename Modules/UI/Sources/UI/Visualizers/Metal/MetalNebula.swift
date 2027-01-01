@@ -67,7 +67,7 @@ final class MetalNebula: MetalVisualizer {
         descriptor.fragmentFunction = fragmentFunction
         descriptor.colorAttachments[0].pixelFormat = pixelFormat
         do {
-            self.pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+            self.pipeline = try MetalShaderLibrary.makePipelineState(device: device, descriptor: descriptor)
         } catch {
             throw MetalRendererError.pipelineCreationFailed(reason: String(reflecting: error))
         }

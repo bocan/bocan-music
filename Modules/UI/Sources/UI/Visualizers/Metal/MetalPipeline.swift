@@ -2,6 +2,7 @@ import Metal
 
 // MARK: - Alpha-blended render pipeline
 
+@MainActor
 extension MTLDevice {
     /// Builds a render pipeline for `vertexFunction`/`fragmentFunction` targeting
     /// `pixelFormat` with standard (straight) alpha blending -- the exact
@@ -26,7 +27,7 @@ extension MTLDevice {
         attachment?.destinationRGBBlendFactor = .oneMinusSourceAlpha
         attachment?.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         do {
-            return try self.makeRenderPipelineState(descriptor: descriptor)
+            return try MetalShaderLibrary.makePipelineState(device: self, descriptor: descriptor)
         } catch {
             throw MetalRendererError.pipelineCreationFailed(reason: String(reflecting: error))
         }

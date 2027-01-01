@@ -42,26 +42,28 @@ static float hash21(float2 p) {
 }
 
 // Bilinear-interpolated value noise on the integer lattice, smoothstep-faded.
-static float value_noise(float2 p) {
+// Coordinates stay float32 to avoid lattice jitter; weights and blend use FP16
+// (`half`) for 2x ALU throughput and lower register pressure on Apple Silicon GPUs.
+static half value_noise(float2 p) {
     float2 cell = floor(p);
-    float2 frac = fract(p);
-    float2 weight = frac * frac * (3.0 - 2.0 * frac);
-    float a = hash21(cell + float2(0.0, 0.0));
-    float b = hash21(cell + float2(1.0, 0.0));
-    float c = hash21(cell + float2(0.0, 1.0));
-    float d = hash21(cell + float2(1.0, 1.0));
+    float2 f = fract(p);
+    half2 weight = half2(f * f * (3.0 - 2.0 * f));
+    half a = half(hash21(cell + float2(0.0, 0.0)));
+    half b = half(hash21(cell + float2(1.0, 0.0)));
+    half c = half(hash21(cell + float2(0.0, 1.0)));
+    half d = half(hash21(cell + float2(1.0, 1.0)));
     return mix(mix(a, b, weight.x), mix(c, d, weight.x), weight.y);
 }
 
 // 4-octave fractional Brownian motion: the gas texture.
-static float fbm(float2 p) {
-    float sum = 0.0;
-    float amplitude = 0.5;
+static half fbm(float2 p) {
+    half sum = 0.0h;
+    half amplitude = 0.5h;
     float2 sample = p;
     for (int octave = 0; octave < 4; octave++) {
         sum += amplitude * value_noise(sample);
         sample *= 2.0;
-        amplitude *= 0.5;
+        amplitude *= 0.5h;
     }
     return sum;
 }
@@ -74,9 +76,9 @@ static float2 rotate_around(float2 p, float2 centre, float angle) {
     return centre + float2(d.x * cosA - d.y * sinA, d.x * sinA + d.y * cosA);
 }
 
-fragment float4 nebula_fragment(
+fragment half4 nebula_fragment(
     VertexOut in [[stage_in]],
-    texture2d<float> palette [[texture(0)]],
+    texture2d<half> palette [[texture(0)]],
     sampler paletteSampler [[sampler(0)]],
     constant NebulaUniforms &u [[buffer(0)]]
 ) {
@@ -87,8 +89,8 @@ fragment float4 nebula_fragment(
     float2 uv = float2((in.uv.x - 0.5) * 2.0 * aspect, (0.5 - in.uv.y) * 2.0);
 
     float2 wisps[4] = { u.wisp0, u.wisp1, u.wisp2, u.wisp3 };
-    float strengths[4] = {
-        u.wispStrengths.x, u.wispStrengths.y, u.wispStrengths.z, u.wispStrengths.w
+    half strengths[4] = {
+        half(u.wispStrengths.x), half(u.wispStrengths.y), half(u.wispStrengths.z), half(u.wispStrengths.w)
     };
     float radii[4] = { u.wispRadii.x, u.wispRadii.y, u.wispRadii.z, u.wispRadii.w };
 
@@ -108,7 +110,7 @@ fragment float4 nebula_fragment(
     float2 swirled = warped;
     for (int index = 0; index < 4; index++) {
         float dist = length(warped - wisps[index]);
-        float influence = exp(-dist * 3.5) * strengths[index];
+        float influence = exp(-dist * 3.5) * float(strengths[index]);
         swirled = rotate_around(swirled, wisps[index], influence * 2.2);
     }
 
@@ -118,36 +120,36 @@ fragment float4 nebula_fragment(
     float2 dir1 = float2(0.12, 0.21);
     float2 dir2 = float2(-0.17, 0.09);
     float2 q = float2(
-        fbm(base + dir1 * u.flowTime),
-        fbm(base + dir1 * u.flowTime + 5.2)
+        float(fbm(base + dir1 * u.flowTime)),
+        float(fbm(base + dir1 * u.flowTime + 5.2))
     );
     float2 r = float2(
-        fbm(base + u.warpAmp * q + dir2 * u.flowTime),
-        fbm(base + u.warpAmp * q + dir2 * u.flowTime + 3.1)
+        float(fbm(base + u.warpAmp * q + dir2 * u.flowTime)),
+        float(fbm(base + u.warpAmp * q + dir2 * u.flowTime + 3.1))
     );
-    float density = fbm(base + u.warpAmp * r);
+    half density = fbm(base + u.warpAmp * r);
 
     // Add each wisp's Gaussian density blob, brightening the gas where the bright
     // shapes sit. Strength fades the blob out for a silent group.
     for (int index = 0; index < 4; index++) {
-        float dist = length(uv - wisps[index]);
+        float2 d = uv - wisps[index];
         float sigma = max(radii[index], 1e-3);
-        float blob = exp(-(dist * dist) / (sigma * sigma));
-        density += blob * strengths[index] * 0.6;
+        half blob = half(exp(-dot(d, d) / (sigma * sigma)));
+        density += blob * strengths[index] * 0.6h;
     }
-    density = clamp(density, 0.0, 1.0);
+    density = clamp(density, 0.0h, 1.0h);
 
     // Map density through the palette LUT, offset by the centroid tint, then apply
     // the onset-boosted exposure. Composited opaque over black in-shader so the
     // output never depends on layer blending (satisfies reduce transparency).
-    float lutCoord = clamp(density + u.centroidTint, 0.0, 1.0);
-    float4 colour = palette.sample(paletteSampler, float2(lutCoord, 0.5));
+    float lutCoord = clamp(float(density) + u.centroidTint, 0.0, 1.0);
+    half4 colour = palette.sample(paletteSampler, float2(lutCoord, 0.5));
     // Fold the (non-audio) density into a brightness term so the gas keeps its
     // structure even under flat-RGB palettes (mono, accent) whose LUT carries no
     // luminance ramp of its own. Palettes that already darken at low density
     // (thermal, spectrum) only deepen their shadows slightly. This is purely a
     // density-to-luminance shaping; no audio value participates.
-    float luminance = mix(0.18, 1.0, density * density);
-    float3 lit = clamp(colour.rgb * luminance * u.exposure, 0.0, 1.0);
-    return float4(lit, 1.0);
+    half luminance = mix(0.18h, 1.0h, density * density);
+    half3 lit = clamp(colour.rgb * luminance * half(u.exposure), 0.0h, 1.0h);
+    return half4(lit, 1.0h);
 }

@@ -9,7 +9,7 @@ struct OscilloscopeUniforms {
 
 struct VertexOut {
     float4 position [[position]];
-    float4 color;
+    half4 color;
 };
 
 // Vertex pulling: positions are pre-computed NDC float2s in buffer(0). The
@@ -23,10 +23,10 @@ vertex VertexOut oscilloscope_vertex(
 ) {
     VertexOut out;
     out.position = float4(positions[vid], 0.0, 1.0);
-    out.color = (colorSelector == 0u) ? uniforms.traceColor : uniforms.lineColor;
+    out.color = half4((colorSelector == 0u) ? uniforms.traceColor : uniforms.lineColor);
     return out;
 }
 
-fragment float4 oscilloscope_fragment(VertexOut in [[stage_in]]) {
+fragment half4 oscilloscope_fragment(VertexOut in [[stage_in]]) {
     return in.color;
 }
