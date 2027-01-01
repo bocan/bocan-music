@@ -138,10 +138,26 @@ public struct EpisodeRepository: Sendable {
                     sql: """
                     SELECT * FROM podcast_episodes
                     WHERE podcast_id = ? AND guid IN (\(marks))
+                    ORDER BY published_at DESC
                     """,
                     arguments: StatementArguments(args)
                 )
                 result.append(contentsOf: rows)
+            }
+            result.sort { lhs, rhs in
+                switch (lhs.publishedAt, rhs.publishedAt) {
+                case let (l?, r?):
+                    l > r
+
+                case (_?, nil):
+                    true
+
+                case (nil, _?):
+                    false
+
+                case (nil, nil):
+                    false
+                }
             }
             return result
         }
