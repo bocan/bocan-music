@@ -9,8 +9,9 @@ import SwiftUI
 /// The same Songs / Albums switch as a genre or composer (ADR-074), persisted
 /// by the caller under `recentlyAdded.detailMode`. The switch sits outside the
 /// `if`, so it survives the toolbar's overflow menu (docs/GOTCHAS.md). Albums
-/// mode uses a locally owned `AlbumsViewModel` with its own sort key, so it
-/// never changes the main Albums grid's contents or its sort.
+/// mode uses the library-owned `recentlyAddedAlbums` view model with its own
+/// sort key, so it never changes the main Albums grid's contents or sort and
+/// its scroll offset survives the album detail round trip (#750).
 struct RecentlyAddedView: View {
     /// The window both modes share, in days.
     static let windowDays = 30
@@ -18,29 +19,22 @@ struct RecentlyAddedView: View {
     @Binding var mode: CollectionDetailMode
     var library: LibraryViewModel
 
-    @StateObject private var albumsVM: AlbumsViewModel
-
     init(mode: Binding<CollectionDetailMode>, library: LibraryViewModel) {
         self._mode = mode
         self.library = library
-        self._albumsVM = StateObject(wrappedValue: AlbumsViewModel(
-            repository: library.albumRepo,
-            sortOrderKey: AlbumsViewModel.recentlyAddedSortOrderKey,
-            defaultSortOrder: .dateAdded
-        ))
     }
 
     var body: some View {
         Group {
             if self.mode == .albums {
                 AlbumsGridView(
-                    vm: self.albumsVM,
+                    vm: self.library.recentlyAddedAlbums,
                     library: self.library,
                     title: L10n.string("Recently Added"),
                     emptyState: EmptyStateContent.smartFolder(.recentlyAdded)
                 )
                 // Only while Albums mode is on, so Songs mode never fetches albums.
-                .task { await self.albumsVM.load(addedWithinDays: Self.windowDays) }
+                .task { await self.library.recentlyAddedAlbums.load(addedWithinDays: Self.windowDays) }
             } else {
                 SmartFolderView(vm: self.library.tracks, library: self.library, destination: .recentlyAdded)
             }

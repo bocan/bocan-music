@@ -44,14 +44,20 @@ struct CollectionDetailConventionTests {
         #expect(source.contains("CollectionDetailMode.songs") && source.contains("CollectionDetailMode.albums"))
     }
 
-    @Test("Albums mode loads a locally-owned view model filtered by the collection")
+    @Test("Albums mode uses a library-owned view model filtered by the collection")
     func albumsModeFilteredLoad() throws {
         let source = try self.uiSource("Browse/CollectionDetailView.swift")
-        // Locally-owned VM so a filtered load never corrupts the shared Albums grid.
-        #expect(source.contains("@StateObject private var albumsVM"))
+        // Library-owned VM so a filtered load never corrupts the shared Albums grid
+        // and its scroll offset survives an album visit (#750).
+        #expect(!source.contains("@StateObject"), "the grid VM must outlive the ContentPane switch branch")
+        #expect(source.contains("self.library.genreAlbums"))
+        #expect(source.contains("self.library.composerAlbums"))
         #expect(source.contains("self.albumsVM.load(genre: self.name)"))
         #expect(source.contains("self.albumsVM.load(composer: self.name)"))
         // Songs mode stays on the shared tracks VM (unchanged behaviour).
         #expect(source.contains("TracksView(vm: self.library.tracks, library: self.library, title: self.name)"))
+        let library = try self.uiSource("ViewModels/LibraryViewModel.swift")
+        #expect(library.contains("public let genreAlbums: AlbumsViewModel"))
+        #expect(library.contains("public let composerAlbums: AlbumsViewModel"))
     }
 }

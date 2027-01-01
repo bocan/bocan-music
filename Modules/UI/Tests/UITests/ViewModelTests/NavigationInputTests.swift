@@ -75,11 +75,12 @@ struct NavigationInputTests {
 
     // MARK: - Plausible containers
 
-    @Test("an album's plausible containers are its artist, genre, composer, and the Albums root")
+    @Test("an album's plausible containers are its artist, genre, composer, Recently Added, and the Albums root")
     func albumContainers() {
         #expect(LibraryViewModel.isPlausibleContainer(.artist(3), of: .album(7)))
         #expect(LibraryViewModel.isPlausibleContainer(.genre("Ambient"), of: .album(7)))
         #expect(LibraryViewModel.isPlausibleContainer(.composer("Eno"), of: .album(7)))
+        #expect(LibraryViewModel.isPlausibleContainer(.recentlyAdded, of: .album(7)))
         #expect(LibraryViewModel.isPlausibleContainer(.albums, of: .album(7)))
         #expect(!LibraryViewModel.isPlausibleContainer(.podcasts, of: .album(7)))
         #expect(!LibraryViewModel.isPlausibleContainer(.radio, of: .album(7)))
@@ -136,6 +137,17 @@ struct NavigationInputTests {
 
         #expect(vm.drillOutToParent())
         #expect(try await self.awaitDestination(.artists, on: vm), "then the structural root")
+    }
+
+    @MainActor
+    @Test("Esc from an album opened in Recently Added returns to Recently Added")
+    func albumFromRecentlyAddedDrillsOutToRecentlyAdded() async throws {
+        let vm = try await self.makeVM()
+        await vm.selectDestination(.recentlyAdded)
+        await vm.selectDestination(.album(7))
+
+        #expect(vm.drillOutToParent())
+        #expect(try await self.awaitDestination(.recentlyAdded, on: vm), "history parent must win")
     }
 
     @Test("Esc from an album reached from elsewhere falls back to the Albums root")

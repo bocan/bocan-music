@@ -185,6 +185,22 @@ struct AlbumsViewModelTests {
         vm.setSortOrder(.albumName)
     }
 
+    @Test("Loading a different genre resets the saved grid scroll offset")
+    func genreChangeResetsScrollOffset() async throws {
+        let db = try await makeDatabase()
+        let repo = AlbumRepository(database: db)
+        let vm = AlbumsViewModel(repository: repo)
+        await vm.load(genre: "Ambient")
+        vm.gridScrollOffset = 320
+        vm.preSearchScrollOffset = 120
+        await vm.load(genre: "Ambient")
+        #expect(vm.gridScrollOffset == 320)
+        #expect(vm.preSearchScrollOffset == 120)
+        await vm.load(genre: "Rock")
+        #expect(vm.gridScrollOffset == 0)
+        #expect(vm.preSearchScrollOffset == nil)
+    }
+
     @Test("Recently Added albums lists only albums with a song added inside the window")
     func loadRecentlyAdded() async throws {
         let db = try await makeDatabase()

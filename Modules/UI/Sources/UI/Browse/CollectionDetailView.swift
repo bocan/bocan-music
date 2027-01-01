@@ -10,8 +10,9 @@ import SwiftUI
 ///
 /// Songs mode is byte-identical to the previous behaviour: the shared
 /// `library.tracks` view model, already loaded with the genre/composer filter by
-/// navigation. Albums mode uses a locally-owned `AlbumsViewModel` so a filtered
-/// load never leaks into the shared full-library Albums grid.
+/// navigation. Albums mode uses a library-owned `AlbumsViewModel` so a filtered
+/// load never leaks into the shared full-library Albums grid and its scroll
+/// offset survives the album detail round trip (#750).
 struct CollectionDetailView: View {
     enum Kind {
         case genre
@@ -23,14 +24,21 @@ struct CollectionDetailView: View {
     @Binding var mode: CollectionDetailMode
     var library: LibraryViewModel
 
-    @StateObject private var albumsVM: AlbumsViewModel
-
     init(name: String, kind: Kind, mode: Binding<CollectionDetailMode>, library: LibraryViewModel) {
         self.name = name
         self.kind = kind
         self._mode = mode
         self.library = library
-        self._albumsVM = StateObject(wrappedValue: AlbumsViewModel(repository: library.albumRepo))
+    }
+
+    private var albumsVM: AlbumsViewModel {
+        switch self.kind {
+        case .genre:
+            self.library.genreAlbums
+
+        case .composer:
+            self.library.composerAlbums
+        }
     }
 
     var body: some View {
