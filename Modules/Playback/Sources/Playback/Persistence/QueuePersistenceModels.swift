@@ -19,6 +19,8 @@ public struct RestoredQueue: Sendable {
 }
 
 struct QueueCursorState: Codable, Sendable, Equatable {
+    /// Cursor record schema version. Mismatched records are ignored.
+    var version: Int
     /// Identifies the full payload this cursor belongs to. A cursor that does
     /// not match the current payload token is stale and must not be applied.
     var queueToken: UUID?
@@ -28,4 +30,34 @@ struct QueueCursorState: Codable, Sendable, Equatable {
     var currentIndex: Int?
     var repeatMode: RepeatMode
     var shuffleState: ShuffleState
+
+    init(
+        version: Int = QueuePersistence.currentSchemaVersion,
+        queueToken: UUID?,
+        currentItemID: UUID?,
+        currentIndex: Int?,
+        repeatMode: RepeatMode,
+        shuffleState: ShuffleState
+    ) {
+        self.version = version
+        self.queueToken = queueToken
+        self.currentItemID = currentItemID
+        self.currentIndex = currentIndex
+        self.repeatMode = repeatMode
+        self.shuffleState = shuffleState
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, queueToken, currentItemID, currentIndex, repeatMode, shuffleState
+    }
+
+    init(from decoder: any Swift.Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 2
+        self.queueToken = try c.decodeIfPresent(UUID.self, forKey: .queueToken)
+        self.currentItemID = try c.decodeIfPresent(UUID.self, forKey: .currentItemID)
+        self.currentIndex = try c.decodeIfPresent(Int.self, forKey: .currentIndex)
+        self.repeatMode = try c.decode(RepeatMode.self, forKey: .repeatMode)
+        self.shuffleState = try c.decode(ShuffleState.self, forKey: .shuffleState)
+    }
 }

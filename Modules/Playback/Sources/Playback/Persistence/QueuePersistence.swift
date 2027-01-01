@@ -239,15 +239,17 @@ private struct QueuePayloadV1: Codable {
 ///
 /// Active key: `"playback.queue.v2"` (Codable JSON blob via
 /// `SettingsRepository`). Cursor-only updates (`currentIndex`, `repeatMode`,
-/// `shuffleState`) write a ~64-byte `"playback.queue.cursor.v2"` record
+/// `shuffleState`) write a small `"playback.queue.cursor.v3"` record
 /// instead of re-serializing the entire item list on every track transition.
 public actor QueuePersistence {
     static let settingsKeyV1 = "playback.queue.v1"
     static let settingsKeyV2 = "playback.queue.v2"
-    static let settingsKeyCursor = "playback.queue.cursor.v2"
-    /// The schema version this build writes.  Increment when adding fields
-    /// to `QueuePayloadV2` that older builds cannot interpret.
-    public static let currentSchemaVersion = 2
+    static let settingsKeyCursor = "playback.queue.cursor.v3"
+    static let legacyCursorKey = "playback.queue.cursor.v2"
+    static let cursorKeysToRemove = [settingsKeyCursor, legacyCursorKey]
+    /// The schema version this build writes. Increment when changing the queue
+    /// or cursor format in a way older builds cannot interpret safely.
+    public static let currentSchemaVersion = 3
 
     private struct PendingFullSave {
         var items: [QueueItem]
@@ -385,9 +387,9 @@ public actor QueuePersistence {
                 try await repo.set(
                     payload,
                     for: QueuePersistence.settingsKeyV2,
-                    removingKeys: [QueuePersistence.settingsKeyCursor]
+                    removingKeys: QueuePersistence.cursorKeysToRemove
                 )
-                log.debug("queue.saved", ["count": count, "schema": 2])
+                log.debug("queue.saved", ["count": count, "schema": QueuePersistence.currentSchemaVersion])
             } catch {
                 log.error("queue.save.failed", ["error": String(reflecting: error)])
             }
@@ -474,7 +476,9 @@ public actor QueuePersistence {
                 QueueCursorState.self,
                 for: Self.settingsKeyCursor
             ) {
-                if let payloadToken = payload.queueToken, cursor.queueToken == payloadToken {
+                if cursor.version == QueuePersistence.currentSchemaVersion,
+                   let payloadToken = payload.queueToken,
+                   cursor.queueToken == payloadToken {
                     if let itemID = cursor.currentItemID,
                        let index = items.firstIndex(where: { $0.id == itemID }) {
                         currentIndex = index
@@ -540,9 +544,10 @@ public actor QueuePersistence {
             "on_disk": onDiskVersion,
             "build": Self.currentSchemaVersion,
         ])
-        // Delete the incompatible blob so we don't hit this on every launch.
+        // Delete the incompatible blob and any cursor records so we don't hit
+        // this on every launch and stale cursor state cannot survive.
         do {
-            try await self.repo.remove(key: Self.settingsKeyV2)
+            try await self.repo.remove(keys: [Self.settingsKeyV2] + Self.cursorKeysToRemove)
         } catch {
             // It stays on disk, so the warning above repeats on
             // every launch with nothing explaining why (#494).

@@ -259,13 +259,119 @@ struct QueuePersistenceCursorTests {
         #expect(restored.currentIndex == 1)
         #expect(restored.repeatMode == .one)
     }
+
+    @Test("a cursor with an older schema version is ignored")
+    func olderCursorVersionIgnored() async throws {
+        let db = try await Database(location: .inMemory)
+        let persistence = QueuePersistence(database: db, debounce: .milliseconds(1))
+        let items = self.makeItems(count: 3)
+
+        await persistence.scheduleSave(
+            items: items,
+            currentIndex: 0,
+            repeatMode: .off,
+            shuffleState: .off
+        )
+        await persistence.awaitPendingSaveForTesting()
+        await persistence.scheduleCursorSave(
+            currentItemID: items[2].id,
+            currentIndex: 2,
+            repeatMode: .all,
+            shuffleState: .on(seed: 3)
+        )
+        await persistence.awaitPendingSaveForTesting()
+
+        let repo = SettingsRepository(database: db)
+        var cursor = try #require(try await repo.get(
+            QueueCursorState.self,
+            for: QueuePersistence.settingsKeyCursor
+        ))
+        cursor.version = QueuePersistence.currentSchemaVersion - 1
+        try await repo.set(cursor, for: QueuePersistence.settingsKeyCursor)
+
+        let restored = try #require(await persistence.restore())
+        #expect(restored.currentIndex == 0)
+        #expect(restored.repeatMode == .off)
+        #expect(restored.shuffleState == .off)
+    }
+
+    @Test("discarding a future schema blob also removes cursor keys")
+    func futureSchemaDiscardRemovesCursors() async throws {
+        let db = try await Database(location: .inMemory)
+        let repo = SettingsRepository(database: db)
+        let persistence = QueuePersistence(database: db, debounce: .milliseconds(1))
+        let future = FutureQueuePayload(
+            version: QueuePersistence.currentSchemaVersion + 1,
+            items: [],
+            currentIndex: nil,
+            repeatMode: .off,
+            shuffleState: .off
+        )
+        try await repo.set(future, for: QueuePersistence.settingsKeyV2)
+        let cursor = QueueCursorState(
+            queueToken: UUID(),
+            currentItemID: nil,
+            currentIndex: nil,
+            repeatMode: .all,
+            shuffleState: .off
+        )
+        try await repo.set(cursor, for: QueuePersistence.settingsKeyCursor)
+        try await repo.set(cursor, for: QueuePersistence.legacyCursorKey)
+
+        let restored = try #require(await persistence.restore())
+        #expect(restored.schemaWarning != nil)
+        #expect(restored.items.isEmpty)
+        #expect(try await repo.get(QueueCursorState.self, for: QueuePersistence.settingsKeyCursor) == nil)
+        #expect(try await repo.get(QueueCursorState.self, for: QueuePersistence.legacyCursorKey) == nil)
+    }
+
+    @Test("an old v2 payload without a queue token ignores a cursor")
+    func oldPayloadIgnoresCursor() async throws {
+        let db = try await Database(location: .inMemory)
+        let persistence = QueuePersistence(database: db, debounce: .milliseconds(1))
+        let items = self.makeItems(count: 3)
+        let repo = SettingsRepository(database: db)
+
+        await persistence.scheduleSave(
+            items: items,
+            currentIndex: 1,
+            repeatMode: .off,
+            shuffleState: .off
+        )
+        await persistence.awaitPendingSaveForTesting()
+        await persistence.scheduleCursorSave(
+            currentItemID: items[2].id,
+            currentIndex: 2,
+            repeatMode: .all,
+            shuffleState: .off
+        )
+        await persistence.awaitPendingSaveForTesting()
+
+        let saved = try #require(try await repo.get(CursorAnyJSON.self, for: QueuePersistence.settingsKeyV2))
+        guard case var .object(payload) = saved else { throw CursorTestError.unexpectedShape }
+        payload["version"] = .number(Double(QueuePersistence.currentSchemaVersion - 1))
+        payload.removeValue(forKey: "queueToken")
+        try await repo.set(CursorAnyJSON.object(payload), for: QueuePersistence.settingsKeyV2)
+
+        let restored = try #require(await persistence.restore())
+        #expect(restored.currentIndex == 1)
+        #expect(restored.repeatMode == .off)
+    }
+}
+
+private struct FutureQueuePayload: Codable, Sendable {
+    let version: Int
+    let items: [CursorAnyJSON]
+    let currentIndex: Int?
+    let repeatMode: RepeatMode
+    let shuffleState: ShuffleState
 }
 
 private enum CursorTestError: Error {
     case unexpectedShape
 }
 
-private enum CursorAnyJSON: Codable {
+private enum CursorAnyJSON: Codable, Sendable {
     case object([String: Self])
     case array([Self])
     case string(String)
