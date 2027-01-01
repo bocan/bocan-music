@@ -88,15 +88,15 @@ enum MetalShaderLibrary {
         device: MTLDevice,
         descriptor: MTLRenderPipelineDescriptor
     ) throws -> MTLRenderPipelineState {
-        let entry = self.binaryArchive(for: device)
-        if let archive = entry?.archive {
+        let archiveRecord = self.binaryArchive(for: device)
+        if let archive = archiveRecord?.archive {
             descriptor.binaryArchives = [archive]
         }
         let pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
-        if let entry {
+        if let archiveRecord {
             do {
-                try entry.archive.addRenderPipelineFunctions(descriptor: descriptor)
-                try entry.archive.serialize(to: entry.url)
+                try archiveRecord.archive.addRenderPipelineFunctions(descriptor: descriptor)
+                try archiveRecord.archive.serialize(to: archiveRecord.url)
             } catch {
                 self.log.debug("visualizer.metal.archive.saveSkipped", ["error": String(reflecting: error)])
             }
