@@ -23,6 +23,12 @@ struct MetalShaderLibraryTests {
     }
     """
 
+    @Test("Compiler options enable fast math mode")
+    func fastMathMode() {
+        let options = MetalShaderLibrary.makeCompileOptions()
+        #expect(options.mathMode == .fast)
+    }
+
     @Test("A valid source compiles and exposes its functions")
     func compilesValidSource() throws {
         guard let device = MetalSupport.device else { return }
