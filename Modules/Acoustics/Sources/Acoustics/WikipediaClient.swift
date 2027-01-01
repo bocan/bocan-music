@@ -10,10 +10,20 @@ import Observability
 public actor WikipediaClient {
     /// Uses Wikidata's `wbgetentities` API filtered to `enwiki` sitelinks (~300 B
     /// instead of 2–10 MB for full `Special:EntityData/<QID>.json`).
-    private static let wikidataAPI =
-        "https://www.wikidata.org/w/api.php?action=wbgetentities"
-            + "&props=sitelinks&sitefilter=enwiki&format=json&ids="
+    private static let wikidataAPIBase = "https://www.wikidata.org/w/api.php"
     private static let summaryBase = "https://en.wikipedia.org/api/rest_v1/page/summary/"
+
+    static func wikidataEntityURL(for wikidataID: String) -> URL? {
+        var components = URLComponents(string: Self.wikidataAPIBase)
+        components?.queryItems = [
+            URLQueryItem(name: "action", value: "wbgetentities"),
+            URLQueryItem(name: "props", value: "sitelinks"),
+            URLQueryItem(name: "sitefilter", value: "enwiki"),
+            URLQueryItem(name: "format", value: "json"),
+            URLQueryItem(name: "ids", value: wikidataID),
+        ]
+        return components?.url
+    }
 
     /// Wikimedia asks for a descriptive User-Agent and modest rates.
     public static let sharedRateLimiter = RateLimiter(maxRequests: 2, per: 1.0)
@@ -38,7 +48,7 @@ public actor WikipediaClient {
     /// The English Wikipedia summary for a Wikidata item, or nil when the
     /// item has no English article.
     public func summary(wikidataID: String) async throws -> WikipediaSummary? {
-        guard let entityURL = URL(string: Self.wikidataAPI + wikidataID) else {
+        guard let entityURL = Self.wikidataEntityURL(for: wikidataID) else {
             throw AcousticsError.invalidInput(reason: "Invalid Wikidata id: \(wikidataID)")
         }
         let entity = try await self.get(entityURL, as: WikidataEntityResponse.self, op: "wikidata.entity")
@@ -62,7 +72,7 @@ public actor WikipediaClient {
         var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 15)
         request.setValue(self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        self.log.debug(op, ["url": url.lastPathComponent])
+        self.log.debug(op, ["url": url.absoluteString])
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await self.httpClient.data(for: request)
@@ -116,7 +126,7 @@ public struct WikipediaSummary: Decodable, Sendable, Equatable {
     }
 }
 
-/// `Special:EntityData/<id>.json`, reduced to the sitelinks we use.
+/// `wbgetentities` response, reduced to the sitelinks we use.
 struct WikidataEntityResponse: Decodable {
     let entities: [String: Entity]
 
