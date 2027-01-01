@@ -68,7 +68,7 @@ final class HistoryTableCoordinator: NSObject, NSTableViewDelegate, NSMenuDelega
             .secondary
         }
         TableAppearance.styleTextCell(
-            cell.textField,
+            cell,
             baseFont: NSFont.preferredFont(forTextStyle: .body),
             role: role
         )

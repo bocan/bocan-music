@@ -129,13 +129,13 @@ enum TableAppearance {
     /// Applies role-based colour, weight, tabular digits, and alignment to a
     /// table text field.
     static func styleTextCell(
-        _ field: NSTextField?,
+        _ cell: NSTableCellView?,
         baseFont: NSFont,
         role: TextColumnRole,
         alignment: NSTextAlignment = .left,
         isNowPlaying: Bool = false
     ) {
-        guard let field else { return }
+        guard let cell, let field = cell.textField else { return }
         field.alignment = alignment
 
         switch role {
@@ -154,18 +154,29 @@ enum TableAppearance {
             field.font = baseFont
         }
 
+        let normalColor: NSColor
+        let emphasizedColor: NSColor?
         switch role {
         case .muted:
-            field.textColor = .tertiaryLabelColor
+            normalColor = .tertiaryLabelColor
+            emphasizedColor = nil
 
         case .rating:
-            field.textColor = NSColor(Color.ratingFill)
+            normalColor = NSColor(Color.ratingFill)
+            emphasizedColor = nil
 
         case .primary:
-            field.textColor = isNowPlaying ? .controlAccentColor : .labelColor
+            normalColor = isNowPlaying ? .controlAccentColor : .labelColor
+            emphasizedColor = isNowPlaying ? .alternateSelectedControlTextColor : nil
 
         case .secondary, .numeric:
-            field.textColor = isNowPlaying ? .labelColor : .secondaryLabelColor
+            normalColor = isNowPlaying ? .labelColor : .secondaryLabelColor
+            emphasizedColor = nil
+        }
+        if let textCell = cell as? TableTextCellView {
+            textCell.apply(normalColor: normalColor, emphasizedColor: emphasizedColor)
+        } else {
+            field.textColor = normalColor
         }
     }
 }

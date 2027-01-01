@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Refreshed the app interface for macOS Liquid Glass, including translucent song and browse lists, clearer table typography and four-digit years, a floating playback bar, floating Lyrics and Visualizer panels, updated Mini Player and menu bar controls, and translucent headers and banners.
 
+- The playing song's title now stays readable when its row is selected, instead of turning blue on the blue selection background.
+
 - Phone sync, artist lookups, podcast chapters, and the log in Diagnostics now use less memory.
 
 - Playback and audio analysis now use less memory: track changes save only the playback cursor instead of rewriting the whole queue, Now Playing artwork is downsampled once, and analysis reuses its working buffers.

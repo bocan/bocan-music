@@ -87,7 +87,7 @@ public final class TrackTableCoordinator: NSObject, NSTableViewDelegate {
         // preferredFont(forTextStyle:) scales with macOS text size settings.
         let baseFont = NSFont.preferredFont(forTextStyle: .body)
         TableAppearance.styleTextCell(
-            cell.textField,
+            cell,
             baseFont: baseFont,
             role: TrackTable.textRole(for: column.identifier),
             alignment: TrackTable.textAlignment(for: column.identifier),
