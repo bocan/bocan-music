@@ -107,6 +107,14 @@ struct MemoryFootprintTests {
         #expect(try ObjectIdentifier(#require(track.coldStorage)) == originalIdentity)
     }
 
+    @Test("Track equality with NaN does not depend on shared cold storage")
+    func trackNaNAffectsEquality() {
+        var track = Track(fileURL: "file:///music/nan.flac", addedAt: 1, updatedAt: 1)
+        track.bpm = .nan
+        let copy = track
+        #expect(track != copy)
+    }
+
     @Test("Track ColdStorage round-trips every field through Equatable, Codable, and SQLite")
     func trackCompactRoundTrip() async throws {
         let db = try await Database(location: .inMemory)

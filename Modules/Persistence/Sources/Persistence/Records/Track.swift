@@ -149,10 +149,7 @@ public struct Track: Codable, Equatable, FetchableRecord, MutablePersistableReco
         }
 
         static func == (lhs: ColdStorage, rhs: ColdStorage) -> Bool {
-            if lhs === rhs {
-                return true
-            }
-            return lhs.fileBookmark == rhs.fileBookmark
+            lhs.fileBookmark == rhs.fileBookmark
                 && lhs.customFileFormat == rhs.customFileFormat
                 && lhs.yearText == rhs.yearText
                 && lhs.composer == rhs.composer
