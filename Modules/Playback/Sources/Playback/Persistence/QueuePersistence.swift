@@ -235,14 +235,23 @@ public actor QueuePersistence {
     /// to `QueuePayloadV2` that older builds cannot interpret.
     public static let currentSchemaVersion = 2
 
+    private struct PendingFullSave {
+        var items: [QueueItem]
+        var cursor: QueueCursorState
+    }
+
     private let repo: SettingsRepository
     private let log = AppLogger.make(.playback)
     /// How long `scheduleSave` coalesces rapid calls before writing. Injectable
     /// so tests can collapse the window instead of sleeping past the 2 s default.
     private let debounce: Duration
-    private var pendingSave: Task<Void, Never>?
-    private var pendingCursorSave: Task<Void, Never>?
-    private var hasPendingFullSave = false
+    private var pendingFullSave: PendingFullSave?
+    private var pendingCursorSave: QueueCursorState?
+    private var pendingSaveTask: Task<Void, Never>?
+    private var saveGeneration: UInt64 = 0
+    /// Tail of the background write chain. Every database write waits for the
+    /// previous write, so full and cursor saves cannot finish out of order.
+    private var writeTail: Task<Void, Never>?
 
     /// Creates a persistence actor that reads and writes the `settings` table
     /// of `database`. `debounce` is how long `scheduleSave` waits before it writes.
@@ -260,23 +269,16 @@ public actor QueuePersistence {
         repeatMode: RepeatMode,
         shuffleState: ShuffleState
     ) {
-        self.pendingCursorSave?.cancel()
-        self.pendingCursorSave = nil
-        self.pendingSave?.cancel()
-        self.hasPendingFullSave = true
-        let debounce = self.debounce
-        self.pendingSave = Task { [weak self] in
-            guard let self else { return }
-            try? await Task.sleep(for: debounce)
-            guard !Task.isCancelled else { return }
-            await self.flush(
-                items: items,
+        self.pendingFullSave = PendingFullSave(
+            items: items,
+            cursor: QueueCursorState(
                 currentIndex: currentIndex,
                 repeatMode: repeatMode,
                 shuffleState: shuffleState
             )
-            await self.markFullSaveComplete()
-        }
+        )
+        self.pendingCursorSave = nil
+        self.schedulePendingFlush()
     }
 
     /// Lightweight debounced save for cursor-only changes (`currentIndex`,
@@ -287,25 +289,95 @@ public actor QueuePersistence {
         repeatMode: RepeatMode,
         shuffleState: ShuffleState
     ) {
-        // If a full save is already scheduled, let it carry the structural write;
-        // still persist the latest cursor right after it if needed.
-        self.pendingCursorSave?.cancel()
-        let debounce = self.debounce
         let cursor = QueueCursorState(
             currentIndex: currentIndex,
             repeatMode: repeatMode,
             shuffleState: shuffleState
         )
-        self.pendingCursorSave = Task { [weak self] in
+        // A pending full save owns the structural write. Fold the latest cursor
+        // into it instead of racing a second write; the full save's debounce
+        // still fires on schedule.
+        if var full = self.pendingFullSave {
+            full.cursor = cursor
+            self.pendingFullSave = full
+            return
+        }
+        self.pendingCursorSave = cursor
+        self.schedulePendingFlush()
+    }
+
+    private func schedulePendingFlush() {
+        self.saveGeneration &+= 1
+        let generation = self.saveGeneration
+        self.pendingSaveTask?.cancel()
+        let debounce = self.debounce
+        self.pendingSaveTask = Task { [weak self] in
             guard let self else { return }
             try? await Task.sleep(for: debounce)
             guard !Task.isCancelled else { return }
-            await self.flushCursor(cursor)
+            await self.flushPending(generation: generation)
         }
     }
 
-    private func markFullSaveComplete() {
-        self.hasPendingFullSave = false
+    private func flushPending(generation: UInt64) async {
+        guard generation == self.saveGeneration else { return }
+        if let full = self.pendingFullSave {
+            self.pendingFullSave = nil
+            self.pendingCursorSave = nil
+            self.enqueueWrite(self.fullSaveOperation(items: full.items, cursor: full.cursor))
+        } else if let cursor = self.pendingCursorSave {
+            self.pendingCursorSave = nil
+            self.enqueueWrite(self.cursorSaveOperation(cursor))
+        }
+    }
+
+    private func enqueueWrite(_ operation: @escaping @Sendable () async -> Void) {
+        let previous = self.writeTail
+        self.writeTail = Task.detached(priority: .background) {
+            await previous?.value
+            await operation()
+        }
+    }
+
+    private func fullSaveOperation(
+        items: [QueueItem],
+        cursor: QueueCursorState
+    ) -> @Sendable () async -> Void {
+        let repo = self.repo
+        let log = self.log
+        let count = items.count
+        return {
+            let slimItems = items.map { PersistedQueueItemV2(from: $0) }
+            let payload = QueuePayloadV2(
+                version: QueuePersistence.currentSchemaVersion,
+                items: slimItems,
+                currentIndex: cursor.currentIndex,
+                repeatMode: cursor.repeatMode,
+                shuffleState: cursor.shuffleState
+            )
+            do {
+                try await repo.set(
+                    payload,
+                    for: QueuePersistence.settingsKeyV2,
+                    removingKeys: [QueuePersistence.settingsKeyCursor]
+                )
+                log.debug("queue.saved", ["count": count, "schema": 2])
+            } catch {
+                log.error("queue.save.failed", ["error": String(reflecting: error)])
+            }
+        }
+    }
+
+    private func cursorSaveOperation(_ cursor: QueueCursorState) -> @Sendable () async -> Void {
+        let repo = self.repo
+        let log = self.log
+        return {
+            do {
+                try await repo.set(cursor, for: QueuePersistence.settingsKeyCursor)
+            } catch {
+                log.error("queue.cursor.save.failed", ["error": String(reflecting: error)])
+            }
+        }
     }
 
     #if DEBUG
@@ -313,8 +385,18 @@ public actor QueuePersistence {
         /// deterministically wait for `scheduleSave` / `scheduleCursorSave` to
         /// complete instead of sleeping past a guessed window (#323).
         func awaitPendingSaveForTesting() async {
-            await self.pendingSave?.value
-            await self.pendingCursorSave?.value
+            while true {
+                let generation = self.saveGeneration
+                if let task = self.pendingSaveTask {
+                    await task.value
+                }
+                if generation == self.saveGeneration,
+                   self.pendingFullSave == nil,
+                   self.pendingCursorSave == nil {
+                    break
+                }
+            }
+            await self.writeTail?.value
         }
     #endif
 
@@ -448,45 +530,12 @@ public actor QueuePersistence {
         repeatMode: RepeatMode,
         shuffleState: ShuffleState
     ) async {
-        // Strip the BookmarkBlob before encoding — each bookmark is 2–8 KB of binary
-        // data, so 14k items can produce 100+ MB of Base64 JSON. That allocation spike
-        // starves the CoreAudio IOWorkLoop even at .background priority and causes pops.
-        // Bookmarks are not needed for restore: QueueItem falls back to fileURL directly.
-        let slimItems = items.map { PersistedQueueItemV2(from: $0) }
-        let payload = QueuePayloadV2(
-            version: QueuePersistence.currentSchemaVersion,
-            items: slimItems,
+        let cursor = QueueCursorState(
             currentIndex: currentIndex,
             repeatMode: repeatMode,
             shuffleState: shuffleState
         )
-        let repo = self.repo
-        let log = self.log
-        let count = items.count
-        await Task.detached(priority: .background) {
-            do {
-                try await repo.set(payload, for: QueuePersistence.settingsKeyV2)
-                do {
-                    try await repo.remove(key: QueuePersistence.settingsKeyCursor)
-                } catch {
-                    log.warning("queue.cursor.removeFailed", ["error": String(reflecting: error)])
-                }
-                log.debug("queue.saved", ["count": count, "schema": 2])
-            } catch {
-                log.error("queue.save.failed", ["error": String(reflecting: error)])
-            }
-        }.value
-    }
-
-    private func flushCursor(_ cursor: QueueCursorState) async {
-        let repo = self.repo
-        let log = self.log
-        await Task.detached(priority: .background) {
-            do {
-                try await repo.set(cursor, for: QueuePersistence.settingsKeyCursor)
-            } catch {
-                log.error("queue.cursor.save.failed", ["error": String(reflecting: error)])
-            }
-        }.value
+        self.enqueueWrite(self.fullSaveOperation(items: items, cursor: cursor))
+        await self.writeTail?.value
     }
 }
