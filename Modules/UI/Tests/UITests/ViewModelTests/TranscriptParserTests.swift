@@ -92,4 +92,82 @@ struct TranscriptParserTests {
         let junk = "not a vtt at all\nno timings here"
         #expect(TranscriptParser.parse(junk, format: .vtt) == .plain(junk))
     }
+
+    @Test("VTT handles BOM, CRLF, cue settings, and inline tags")
+    func vttCRLFAndSettings() {
+        let body = "\u{FEFF}WEBVTT\r\n\r\n"
+            + "00:00:01.000 --> 00:00:03.500 align:start position:10%\r\n"
+            + "<v Alice>Hello <b>there</b>\r\n\r\n"
+            + "00:00:03.500 --> 00:00:06.000\r\nSecond\r\nline\r\n"
+        guard case let .timed(cues) = TranscriptParser.parse(body, format: .vtt) else {
+            Issue.record("expected timed content")
+            return
+        }
+        #expect(cues.count == 2)
+        #expect(cues[0].start == 1.0)
+        #expect(cues[0].end == 3.5)
+        #expect(cues[0].speaker == "Alice")
+        #expect(cues[0].text == "Hello there")
+        #expect(cues[1].start == 3.5)
+        #expect(cues[1].text == "Second\nline")
+    }
+
+    @Test("SRT accepts lone CR line endings and comma decimals")
+    func srtLoneCR() {
+        let body = "1\r00:00:00,500 --> 00:00:02,250\rFirst\r\r"
+            + "2\r00:00:02,250 --> 00:00:04,000\rSecond"
+        guard case let .timed(cues) = TranscriptParser.parse(body, format: .srt) else {
+            Issue.record("expected timed content")
+            return
+        }
+        #expect(cues.count == 2)
+        #expect(cues[0].start == 0.5)
+        #expect(cues[0].end == 2.25)
+        #expect(cues[0].text == "First")
+        #expect(cues[1].start == 2.25)
+        #expect(cues[1].text == "Second")
+    }
+
+    @Test("Malformed cues are skipped without losing valid cues")
+    func malformedCueSkipped() {
+        let body = """
+        WEBVTT
+
+        not-a-timestamp --> 00:00:02.000
+        Bad start
+
+        00:00:02.000 --> 00:00:04.000
+        Good
+
+        00:00:04.000 --> 00:00:05.000 --> 00:00:06.000
+        Double arrow
+        """
+        guard case let .timed(cues) = TranscriptParser.parse(body, format: .vtt) else {
+            Issue.record("expected timed content")
+            return
+        }
+        #expect(cues.count == 1)
+        #expect(cues[0].text == "Good")
+    }
+
+    @Test("HTML strips scripts, decodes entities, and preserves line breaks")
+    func htmlStripping() {
+        let body = "\u{FEFF}<p>Hello&nbsp;&amp; <b>world</b></p>\r\n"
+            + "<script type=\"x\">evil()</script><p>Line&nbsp;two</p>"
+        guard case let .plain(text) = TranscriptParser.parse(body, format: .html) else {
+            Issue.record("expected plain content")
+            return
+        }
+        #expect(text == "Hello & world\nLine two")
+    }
+
+    @Test("HTML strip leaves stray angle brackets as text")
+    func htmlStrayAngleBracket() {
+        #expect(TranscriptParser.stripHTML("a < b") == "a < b")
+    }
+
+    @Test("Plain text strips a leading BOM")
+    func plainStripsBOM() {
+        #expect(TranscriptParser.parse("\u{FEFF}words", format: .plain) == .plain("words"))
+    }
 }

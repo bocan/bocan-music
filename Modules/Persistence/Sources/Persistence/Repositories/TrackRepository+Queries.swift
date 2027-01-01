@@ -1,10 +1,35 @@
 import Foundation
 import GRDB
 
-// MARK: - TrackRepository smart folders & matching
+// MARK: - Search, smart folders & matching queries
 
-/// Smart-folder, browsing, filename, and metadata queries on ``TrackRepository``.
+/// Track search, smart-folder, grouping, filename, and metadata query helpers.
 public extension TrackRepository {
+    // MARK: - Search
+
+    /// Full-text search across title, artist, album, genre, and composer fields.
+    ///
+    /// Returns tracks ranked by FTS5 relevance. Returns an empty array for blank queries.
+    func search(query: String) async throws -> [Track] {
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return [] }
+        return try await self.database.read { db in
+            try SQL.tracksFTSQuery(trimmed).fetchAll(db)
+        }
+    }
+
+    /// Full-text search that also JOIN-fetches artist name and album cover-art path.
+    ///
+    /// Prefer this over `search(query:)` when rendering search-result rows so that
+    /// artist names and artwork are available without additional lookups.
+    func searchRich(query: String) async throws -> [TrackSearchHit] {
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return [] }
+        return try await self.database.read { db in
+            try SQL.tracksFTSRichQuery(trimmed).fetchAll(db)
+        }
+    }
+
     // MARK: - Smart folders
 
     /// Fetches tracks added within the last `days` days, newest first.
@@ -161,11 +186,13 @@ public extension TrackRepository {
         guard !filename.isEmpty else { return nil }
         let normalised = filename.precomposedStringWithCanonicalMapping
         return try await self.database.read { db in
-            let pattern = "%/" + normalised.replacingOccurrences(of: "%", with: "\\%")
+            let pattern = "%/" + normalised.replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "%", with: "\\%")
                 .replacingOccurrences(of: "_", with: "\\_")
             return try Track
                 .filter(Column("disabled") == false)
                 .filter(sql: "file_url LIKE ? ESCAPE '\\'", arguments: [pattern])
+                .order(Column("id"))
                 .fetchOne(db)
         }
     }
@@ -193,6 +220,7 @@ public extension TrackRepository {
             WHERE tracks.disabled = 0
               AND lower(tracks.title) = lower(?)
               AND (? = '' OR lower(artists.name) = lower(?))
+            ORDER BY tracks.id
             """
             let candidates = try Track.fetchAll(db, sql: sql, arguments: [titleNorm, artistNorm, artistNorm])
             guard let target = duration else {

@@ -1,6 +1,8 @@
 import Foundation
+import GRDB
 import Observability
 import Persistence
+import SQLite3
 
 /// Resolves playlist entries to library tracks via path → fuzzy metadata.
 ///
@@ -22,10 +24,57 @@ public actor TrackResolver {
     /// Resolves every entry of `payload`. Each entry lands in `matches` or
     /// `misses` with its index in the payload. `tolerance` is the duration
     /// window, in seconds, for the fuzzy metadata match.
+    ///
+    /// For multi-entry playlists (`entries.count > 1`), builds tiny query sets
+    /// from the `M` entries and performs ONE lightweight `sqlite3_step` scan
+    /// over the library, allocating only for actual matches while preserving
+    /// exact step 1->2->3->4 precedence and duration-tolerance tie-breaking.
     public func resolve(_ payload: PlaylistPayload, tolerance: TimeInterval = 2.0) async -> Resolution {
+        let entries = payload.entries
+        guard entries.count > 1 else {
+            return await self.resolveIndividually(entries, tolerance: tolerance)
+        }
+
+        // Precompute normalised lookup keys for the M query entries once.
+        let query = ResolverBatchQuery(entries: entries)
+        let index: ResolverBatchMatches
+        do {
+            index = try await self.trackRepo.database.read { db in
+                try query.scan(db)
+            }
+        } catch {
+            self.log.warning("playlist.import.lookupFailed", [
+                "step": "batchIndex",
+                "error": String(reflecting: error),
+            ])
+            return await self.resolveIndividually(entries, tolerance: tolerance)
+        }
+
         var matches: [Resolution.Match] = []
         var misses: [Resolution.Miss] = []
-        for (idx, entry) in payload.entries.enumerated() {
+        matches.reserveCapacity(entries.count)
+
+        for idx in entries.indices {
+            if let id = index.resolve(query.prepared[idx], tolerance: tolerance) {
+                matches.append(Resolution.Match(entryIndex: idx, trackID: id))
+            } else {
+                misses.append(Resolution.Miss(entryIndex: idx, hint: entries[idx].hint))
+            }
+        }
+        self.log.debug(
+            "playlist.resolve",
+            ["entries": entries.count, "matches": matches.count, "misses": misses.count]
+        )
+        return Resolution(matches: matches, misses: misses)
+    }
+
+    private func resolveIndividually(
+        _ entries: [PlaylistPayload.Entry],
+        tolerance: TimeInterval
+    ) async -> Resolution {
+        var matches: [Resolution.Match] = []
+        var misses: [Resolution.Miss] = []
+        for (idx, entry) in entries.enumerated() {
             if let id = await self.resolveEntry(entry, tolerance: tolerance) {
                 matches.append(Resolution.Match(entryIndex: idx, trackID: id))
             } else {
@@ -34,7 +83,7 @@ public actor TrackResolver {
         }
         self.log.debug(
             "playlist.resolve",
-            ["entries": payload.entries.count, "matches": matches.count, "misses": misses.count]
+            ["entries": entries.count, "matches": matches.count, "misses": misses.count]
         )
         return Resolution(matches: matches, misses: misses)
     }
