@@ -12,9 +12,9 @@ import SwiftUI
 ///
 /// Covers are **downsampled at decode time** via `CGImageSource` rather than
 /// decoded at full resolution: a 4096px cover bound for a 36px cell wastes both
-/// CPU and ~64 MB of RAM. The cache is bounded by both a count limit and a
-/// `totalCostLimit` (approximate decoded bytes), and macOS evicts under memory
-/// pressure on top of that.
+/// CPU and ~64 MB of RAM. Two `NSCache` tiers split compact thumbnails from
+/// larger covers; both have count and decoded-byte limits and evict on memory
+/// pressure.
 actor ArtworkLoader {
     static let shared = ArtworkLoader()
 
@@ -31,8 +31,8 @@ actor ArtworkLoader {
     /// Pixel cutoff separating compact table thumbnails (<=128px, <=64 KB each)
     /// from larger album-grid and hero covers (>128px). Splitting into two tier
     /// caches keeps up to 1,000 table thumbnails synchronously hit-resident
-    /// (~24 MB ceiling) while capping large covers at 32 MB — cutting the
-    /// steady-state ceiling from 256 MB to 56 MB with zero placeholder flashes.
+    /// (~24 MB ceiling) while capping large covers at 32 MB, for a 56 MB total
+    /// across these two ArtworkLoader caches.
     private static let thumbnailPixelCutoff = 128
 
     // nonisolated(unsafe): NSCache is documented thread-safe for concurrent reads

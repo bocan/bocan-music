@@ -196,7 +196,7 @@ public final class LogConsoleViewModel {
     }
 
     /// Stop streaming and release cached log rows so a closed console window
-    /// does not retain up to 10,000 duplicate `LogEntry` copies on `AppGraph`.
+    /// does not retain duplicate `LogEntry` copies on `AppGraph`.
     /// Re-opening calls `start()`, which re-backfills from `LogStore`.
     public func stop() {
         self.cancelTasks()
