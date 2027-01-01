@@ -73,11 +73,16 @@ enum SpectralShelf {
         private var totalMean: [Float]
         private var completedSegments = 0
 
-        init?(sampleRate: Double) {
-            guard sampleRate > 0,
-                  let setup = vDSP_create_fftsetup(SpectralShelf.log2n, FFTRadix(FFT_RADIX2)) else {
-                return nil
-            }
+        convenience init?(sampleRate: Double) {
+            guard sampleRate > 0 else { return nil }
+            self.init(
+                sampleRate: sampleRate,
+                setup: vDSP_create_fftsetup(SpectralShelf.log2n, FFTRadix(FFT_RADIX2))
+            )
+        }
+
+        init?(sampleRate: Double, setup: FFTSetup?) {
+            guard sampleRate > 0, let setup else { return nil }
             self.sampleRate = sampleRate
             self.setup = setup
             self.window = vDSP.window(

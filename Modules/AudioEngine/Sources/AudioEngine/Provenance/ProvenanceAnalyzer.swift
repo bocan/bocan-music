@@ -92,18 +92,29 @@ public struct ProvenanceAnalyzer: Sendable {
         // Utility priority: a batch runs several of these while music plays.
         let decoder = try DecoderFactory.make(for: url, qos: .utility)
         let sampleRate = decoder.sourceFormat.sampleRate
-        let spectrumDB: [Float]?
+        let outcome: SpectrumStreamResult
         do {
-            spectrumDB = try await self.streamSpectrumDB(decoder: decoder, windowSeconds: windowSeconds)
+            outcome = try await self.streamSpectrumDB(
+                decoder: decoder,
+                windowSeconds: windowSeconds
+            )
         } catch {
             await decoder.close()
             throw error
         }
         await decoder.close()
 
-        guard let spectrumDB else {
+        let spectrumDB: [Float]
+        switch outcome {
+        case .setupFailed:
+            return self.cleanVerdict()
+
+        case .noData:
             log.warning("provenance.analyze.empty", ["url": url.lastPathComponent])
             throw AudioEngineError.decoderFailure(codec: "pcm", underlying: URLError(.zeroByteResource))
+
+        case let .spectrum(spectrum):
+            spectrumDB = spectrum
         }
 
         let verdict = self.score(spectrumDB: spectrumDB, sampleRate: sampleRate)
@@ -161,12 +172,25 @@ public struct ProvenanceAnalyzer: Sendable {
         ProvenanceVerdict(suspected: false, confidence: 0, shelfFrequencyHz: nil, analysedAt: Date())
     }
 
+    enum SpectrumStreamResult {
+        case setupFailed
+        case noData
+        case spectrum([Float])
+    }
+
     /// Stream sample windows directly into `SpectralShelf.StreamingAccumulator`
     /// without materializing 30 s of mono PCM in RAM (5.3–23 MB -> ~200 KiB).
-    private static func streamSpectrumDB(decoder: any Decoder, windowSeconds: Double) async throws -> [Float]? {
+    static func streamSpectrumDB(
+        decoder: any Decoder,
+        windowSeconds: Double,
+        makeAccumulator: (Double) -> SpectralShelf.StreamingAccumulator? = {
+            SpectralShelf.StreamingAccumulator(sampleRate: $0)
+        }
+    ) async throws -> SpectrumStreamResult {
         let duration = decoder.duration
         let sampleRate = decoder.sourceFormat.sampleRate
-        guard let accum = SpectralShelf.StreamingAccumulator(sampleRate: sampleRate) else { return nil }
+        guard sampleRate > 0 else { return .noData }
+        guard let accum = makeAccumulator(sampleRate) else { return .setupFailed }
         let windowFrames = Int(windowSeconds * sampleRate)
         let format = decoder.sourceFormat
         let channels = Int(format.channelCount)
@@ -210,15 +234,15 @@ public struct ProvenanceAnalyzer: Sendable {
                 try await streamWindow(maxFrames: windowFrames)
             }
         }
-        return accum.finalizeSpectrumDB()
+        guard let spectrum = accum.finalizeSpectrumDB() else { return .noData }
+        return .spectrum(spectrum)
     }
 
-    private static func mixToMono(
+    static func mixChannelsToMono(
         channelData: UnsafePointer<UnsafeMutablePointer<Float>>,
         channels: Int,
         usable: Int,
-        scratch: inout [Float],
-        into accum: SpectralShelf.StreamingAccumulator
+        scratch: inout [Float]
     ) {
         var scale = 1.0 / Float(channels)
         scratch.withUnsafeMutableBufferPointer { dst in
@@ -233,7 +257,25 @@ public struct ProvenanceAnalyzer: Sendable {
                     vDSP_vsma(channelData[channel], 1, &scale, dstPtr, 1, dstPtr, 1, len)
                 }
             }
-            accum.appendMono(UnsafeBufferPointer(start: dstPtr, count: usable))
+        }
+    }
+
+    private static func mixToMono(
+        channelData: UnsafePointer<UnsafeMutablePointer<Float>>,
+        channels: Int,
+        usable: Int,
+        scratch: inout [Float],
+        into accum: SpectralShelf.StreamingAccumulator
+    ) {
+        self.mixChannelsToMono(
+            channelData: channelData,
+            channels: channels,
+            usable: usable,
+            scratch: &scratch
+        )
+        scratch.withUnsafeBufferPointer { source in
+            guard let base = source.baseAddress else { return }
+            accum.appendMono(UnsafeBufferPointer(start: base, count: usable))
         }
     }
 }
