@@ -280,6 +280,7 @@ final class JellyfinSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
             return
         }
 
+        self.updateRows(self.rows)
         let newIDs = self.rows.map(\.id)
         self.applied.ids = newIDs
         var snap = NSDiffableDataSourceSnapshot<Int, String>()

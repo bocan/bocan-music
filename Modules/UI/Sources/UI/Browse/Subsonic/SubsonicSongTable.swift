@@ -289,15 +289,16 @@ struct SubsonicSongTable: NSViewRepresentable {
             Self.reload(rows: changed, dataSource: dataSource, tableView: coordinator.tableView)
 
         case .structural:
-            coordinator.updateRows(self.rows)
             // Preserve the existing order for already-loaded songs; append
-            // new songs at the end. Only apply a snapshot when that changed
-            // the list, so a same-set update after a sort costs no apply.
+            // new songs at the end. Keep the coordinator's rows in that same
+            // order so rowIndexByID matches the snapshot after a sort.
             let newIDSet = Set(plan.ids ?? [])
             let currentIDSet = Set(coordinator.applied.ids)
             let keepIDs = coordinator.applied.ids.filter { newIDSet.contains($0) }
             let addIDs = self.rows.filter { !currentIDSet.contains($0.id) }.map(\.id)
             let orderedIDs = keepIDs + addIDs
+            let rowsByID = Dictionary(self.rows.map { ($0.id, $0) }) { _, new in new }
+            coordinator.updateRows(orderedIDs.compactMap { rowsByID[$0] })
             if orderedIDs != coordinator.applied.ids {
                 var snap = NSDiffableDataSourceSnapshot<Int, String>()
                 snap.appendSections([0])
