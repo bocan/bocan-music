@@ -218,17 +218,17 @@ public struct Track: Codable, Equatable, FetchableRecord, MutablePersistableReco
 
     @inline(__always)
     mutating func ensureUniqueCold() -> ColdStorage {
-        if let existing = self.coldStorage {
-            if isKnownUniquelyReferenced(&self.coldStorage) {
-                return existing
-            }
-            let cloned = existing.copy()
+        if self.coldStorage == nil {
+            self.coldStorage = ColdStorage()
+        }
+        if !isKnownUniquelyReferenced(&self.coldStorage),
+           let current = self.coldStorage {
+            let cloned = current.copy()
             self.coldStorage = cloned
             return cloned
         }
-        let fresh = ColdStorage()
-        self.coldStorage = fresh
-        return fresh
+        guard let current = self.coldStorage else { return ColdStorage() }
+        return current
     }
 
     @inline(__always)

@@ -87,6 +87,26 @@ struct MemoryFootprintTests {
         #expect(stride <= 200, "Track stride \(stride) B (size=\(size), align=\(align)) regressed above 200 B")
     }
 
+    @Test("Track cold storage is reused when uniquely owned and copied when shared")
+    func coldStorageCopyOnWrite() throws {
+        var track = Track(
+            fileURL: "file:///music/cow.flac",
+            yearText: "1997",
+            addedAt: 1,
+            updatedAt: 1
+        )
+        let originalIdentity = try ObjectIdentifier(#require(track.coldStorage))
+        track.composer = "Radiohead"
+        #expect(try ObjectIdentifier(#require(track.coldStorage)) == originalIdentity)
+
+        var copy = track
+        copy.yearText = "1998"
+        #expect(track.yearText == "1997")
+        #expect(copy.yearText == "1998")
+        #expect(track.coldStorage !== copy.coldStorage)
+        #expect(try ObjectIdentifier(#require(track.coldStorage)) == originalIdentity)
+    }
+
     @Test("Track ColdStorage round-trips every field through Equatable, Codable, and SQLite")
     func trackCompactRoundTrip() async throws {
         let db = try await Database(location: .inMemory)
