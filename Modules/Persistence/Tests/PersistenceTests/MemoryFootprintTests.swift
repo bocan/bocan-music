@@ -5,7 +5,11 @@ import Testing
 
 @Suite("Memory Footprint & Layout Verification")
 struct MemoryFootprintTests {
-    private static func makeFullTrack(artHash: String) -> Track {
+    private static func makeFullTrack(
+        artHash: String,
+        artistID: Int64? = nil,
+        albumID: Int64? = nil
+    ) -> Track {
         var track = Track(
             fileURL: "file:///music/test.flac",
             fileBookmark: Data(repeating: 0xAB, count: 1024),
@@ -19,6 +23,9 @@ struct MemoryFootprintTests {
             channelCount: 2,
             isLossless: true,
             title: "Compact Test",
+            artistID: artistID,
+            albumArtistID: artistID,
+            albumID: albumID,
             trackNumber: 3,
             trackTotal: 12,
             discNumber: 1,
@@ -129,12 +136,19 @@ struct MemoryFootprintTests {
     func trackCompactRoundTrip() async throws {
         let db = try await Database(location: .inMemory)
         let repo = TrackRepository(database: db)
+        let artist = try await ArtistRepository(database: db).findOrCreate(name: "Radiohead")
+        let artistID = try #require(artist.id)
+        let album = try await AlbumRepository(database: db).findOrCreate(
+            title: "OK Computer",
+            albumArtistID: artistID
+        )
+        let albumID = try #require(album.id)
         let artHash = String(repeating: "e", count: 64)
         try await CoverArtRepository(database: db).save(
             CoverArt(hash: artHash, path: "/tmp/e.jpg", width: 500, height: 500, format: "jpeg", byteSize: 1024, source: "embedded")
         )
 
-        var full = Self.makeFullTrack(artHash: artHash)
+        var full = Self.makeFullTrack(artHash: artHash, artistID: artistID, albumID: albumID)
         let id = try await repo.insert(full)
         full.id = id
         let fetched = try await repo.fetch(id: id)
@@ -159,6 +173,42 @@ struct MemoryFootprintTests {
         #expect(customFmt.fileFormat == "tak")
         customFmt.fileFormat = "flac"
         #expect(customFmt.fileFormat == "flac")
+
+        var customStored = Track(fileURL: "file:///music/y.tak", fileFormat: "tak", addedAt: 1, updatedAt: 1)
+        let customID = try await repo.insert(customStored)
+        customStored.id = customID
+        let fetchedCustom = try await repo.fetch(id: customID)
+        #expect(fetchedCustom.fileFormat == "tak")
+        let customJSON = try JSONEncoder().encode(fetchedCustom)
+        let decodedCustom = try JSONDecoder().decode(Track.self, from: customJSON)
+        #expect(decodedCustom.fileFormat == "tak")
+    }
+
+    @Test("Track tri-state fields round-trip nil, false, and true")
+    func trackTriStateRoundTrip() async throws {
+        let db = try await Database(location: .inMemory)
+        let repo = TrackRepository(database: db)
+        let values: [Bool?] = [nil, false, true]
+
+        for (index, value) in values.enumerated() {
+            var track = Track(
+                fileURL: "file:///music/tri-state-\(index).flac",
+                fileFormat: "flac",
+                isLossless: value,
+                provenanceSuspected: value,
+                addedAt: 1,
+                updatedAt: 1
+            )
+            let id = try await repo.insert(track)
+            track.id = id
+            let fetched = try await repo.fetch(id: id)
+            #expect(fetched.isLossless == value)
+            #expect(fetched.provenanceSuspected == value)
+            let json = try JSONEncoder().encode(fetched)
+            let decoded = try JSONDecoder().decode(Track.self, from: json)
+            #expect(decoded.isLossless == value)
+            #expect(decoded.provenanceSuspected == value)
+        }
     }
 
     @Test("Track JSON omits nil optional keys")
