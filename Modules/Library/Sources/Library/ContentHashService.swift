@@ -104,13 +104,12 @@ public actor ContentHashService {
             self.log.debug("content_hash.pass.start", ["missing": missing])
             while true {
                 try Task.checkCancellation()
-                let batch = try await self.tracks.fetchMissingContentHash(limit: self.batchSize, afterID: cursor)
+                let batch = try await self.tracks.fetchMissingContentHashTargets(limit: self.batchSize, afterID: cursor)
                 guard !batch.isEmpty else { break }
-                for track in batch {
+                for target in batch {
                     try Task.checkCancellation()
-                    guard let id = track.id else { continue }
-                    cursor = max(cursor, id)
-                    if await self.hashOne(track, id: id) {
+                    cursor = max(cursor, target.id)
+                    if await self.hashOne(target) {
                         hashed += 1
                     } else {
                         failed += 1
@@ -134,20 +133,20 @@ public actor ContentHashService {
     /// any failure (missing file, unreadable bookmark, write error); the
     /// cursor has already moved past the track, so a broken file costs one
     /// attempt per pass, never a loop.
-    private func hashOne(_ track: Track, id: Int64) async -> Bool {
-        guard let bookmark = track.fileBookmark else { return false }
+    private func hashOne(_ target: TrackRepository.ContentHashTarget) async -> Bool {
+        guard let bookmark = target.fileBookmark else { return false }
         do {
             let hash = try await SecurityScope.withAccess(bookmark) { url in
                 try Self.sha256Hex(ofFileAt: url)
             }
-            try await self.tracks.setContentHash(trackID: id, hash: hash)
+            try await self.tracks.setContentHash(trackID: target.id, hash: hash)
             return true
         } catch is CancellationError {
             return false
         } catch {
             self.log.warning("content_hash.file.failed", [
-                "id": id,
-                "url": track.fileURL,
+                "id": target.id,
+                "url": target.fileURL,
                 "error": String(reflecting: error),
             ])
             return false
