@@ -158,7 +158,7 @@ public struct TrackRepository: Sendable {
     }
 
     /// Column projection for table/list UI queries: omits heavy blobs AND cold
-    /// fields not rendered in the Songs table so `Track._cold` stays `nil`
+    /// fields not rendered in the Songs table so `Track.coldStorage` stays `nil`
     /// (0 B heap) for the vast majority of rows. Keeps `cover_art_hash` only
     /// for albumless singletons (`album_id IS NULL`), since album tracks resolve
     /// artwork through `AlbumRepository.fetchTitleAndCoverArtMap()`.

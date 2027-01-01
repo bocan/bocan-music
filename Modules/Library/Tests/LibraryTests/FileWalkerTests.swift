@@ -252,12 +252,10 @@ struct FileWalkerTests {
         #expect(found.isEmpty)
     }
 
-    /// Regression for issue #265: the recursive walk ran in a detached task with
-    /// no cancellation checks, so cancelling the owning scan didn't stop a large
-    /// enumeration. `enumerate` now bails on `Task.isCancelled`; verify it
-    /// enumerates nothing when invoked from an already-cancelled task (driving
-    /// the producer directly, so the AsyncStream consumer's own cancellation
-    /// can't mask the behaviour).
+    /// Regression for issue #265: a walk must stop when the owning task is
+    /// cancelled. Verify the production cursor enumerates nothing when invoked
+    /// from an already-cancelled task (driving it directly, so the AsyncStream
+    /// consumer's own cancellation cannot mask the behaviour).
     @Test("enumeration stops cooperatively when the task is cancelled")
     func enumerationHonoursCancellation() async throws {
         let dir = try self.makeTempDir()
