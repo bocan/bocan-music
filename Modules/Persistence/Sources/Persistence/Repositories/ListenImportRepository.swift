@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import Observability
+import SQLite3
 
 /// Store for backfilled listening history (ADR-076 slice 1): idempotent bulk
 /// insert, the library re-match pass, and honest coverage counts.
@@ -33,23 +34,21 @@ public struct ListenImportRepository: Sendable {
     public func insert(_ listens: [ImportedListen]) async throws -> Int {
         guard !listens.isEmpty else { return 0 }
         let inserted: Int = try await self.database.write { db in
+            let stmt = try db.cachedStatement(sql: """
+            INSERT OR IGNORE INTO imported_listens
+                (source, played_at, artist, title, album, track_mbid)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """)
             var count = 0
             for listen in listens {
-                try db.execute(
-                    sql: """
-                    INSERT OR IGNORE INTO imported_listens
-                        (source, played_at, artist, title, album, track_mbid)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    arguments: [
-                        listen.source,
-                        listen.playedAt,
-                        listen.artist,
-                        listen.title,
-                        listen.album,
-                        listen.trackMbid,
-                    ]
-                )
+                try stmt.execute(arguments: [
+                    listen.source,
+                    listen.playedAt,
+                    listen.artist,
+                    listen.title,
+                    listen.album,
+                    listen.trackMbid,
+                ])
                 count += db.changesCount
             }
             return count
@@ -155,21 +154,60 @@ public struct ListenImportRepository: Sendable {
         self.folded(artist) + "\n" + self.strippedTitle(title)
     }
 
-    private static func normalised(_ value: String) -> String {
-        value.precomposedStringWithCanonicalMapping
+    static func normalised(_ value: String) -> String {
+        let base = value.utf8.allSatisfy { $0 < 0x80 }
+            ? value
+            : value.precomposedStringWithCanonicalMapping
+        return base
             .lowercased()
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func folded(_ value: String) -> String {
-        var folded = self.normalised(value)
-        for (fancy, plain) in [("\u{2019}", "'"), ("\u{2018}", "'"), ("\u{201C}", "\""), ("\u{201D}", "\"")] {
+    static func foldFromNormalised(_ norm: String) -> String {
+        // Fast path: skip all replacements when no target character or double space exists.
+        var needsReplace = false
+        var prevSpace = false
+        for scalar in norm.unicodeScalars {
+            switch scalar.value {
+            case 0x2018, 0x2019, 0x201C, 0x201D, 0x2013, 0x2014, 0x26:
+                needsReplace = true
+
+            case 0x20:
+                if prevSpace {
+                    needsReplace = true
+                }
+                prevSpace = true
+
+            default:
+                prevSpace = false
+            }
+            if needsReplace {
+                break
+            }
+        }
+        if !needsReplace {
+            return norm
+        }
+
+        var folded = norm
+        for (fancy, plain) in [("\u{2019}", "'"), ("\u{2018}", "'"), ("\u{201C}", "\""), ("\u{201D}", "\"")]
+            where folded.contains(fancy) {
             folded = folded.replacingOccurrences(of: fancy, with: plain)
         }
-        folded = folded.replacingOccurrences(of: "\u{2013}", with: "-")
-        folded = folded.replacingOccurrences(of: "\u{2014}", with: "-")
-        folded = folded.replacingOccurrences(of: " & ", with: " and ")
+        if folded.contains("\u{2013}") {
+            folded = folded.replacingOccurrences(of: "\u{2013}", with: "-")
+        }
+        if folded.contains("\u{2014}") {
+            folded = folded.replacingOccurrences(of: "\u{2014}", with: "-")
+        }
+        if folded.contains(" & ") {
+            folded = folded.replacingOccurrences(of: " & ", with: " and ")
+        }
         return folded.split(separator: " ").joined(separator: " ")
+    }
+
+    private static func folded(_ value: String) -> String {
+        self.foldFromNormalised(self.normalised(value))
     }
 
     /// Trailing edition qualifiers, stripped repeatedly so stacked suffixes
@@ -185,8 +223,12 @@ public struct ListenImportRepository: Sendable {
         ) \)? \s* $
     /#.ignoresCase()
 
-    private static func strippedTitle(_ value: String) -> String {
-        var title = self.folded(value)
+    static func stripFromFolded(_ foldedTitle: String) -> String {
+        // Fast path: titleQualifier requires '-' or '('.
+        if !foldedTitle.utf8.contains(0x2D), !foldedTitle.utf8.contains(0x28) {
+            return foldedTitle
+        }
+        var title = foldedTitle
         while true {
             let stripped = title.replacing(Self.titleQualifier, with: "").trimmingCharacters(in: .whitespaces)
             if stripped == title || stripped.isEmpty {
@@ -196,87 +238,43 @@ public struct ListenImportRepository: Sendable {
         }
     }
 
-    private struct LibraryKeys {
+    private static func strippedTitle(_ value: String) -> String {
+        self.stripFromFolded(self.folded(value))
+    }
+
+    struct LibraryKeys {
         var byMbid: [String: Int64] = [:]
         var exact: [String: Int64] = [:]
         var folded: [String: Int64] = [:]
         var stripped: [String: Int64] = [:]
 
         /// Strictest tier first; a looser tier never overrides a stricter hit.
+        /// Fuses normalisation so each input string is normalised/folded at most once.
         func trackID(mbid: String?, artist: String, title: String) -> Int64? {
-            if let mbid, let hit = self.byMbid[mbid] {
+            if let mbid, !mbid.isEmpty, let hit = self.byMbid[mbid] {
                 return hit
             }
-            return self.exact[ListenImportRepository.matchKey(artist: artist, title: title)]
-                ?? self.folded[ListenImportRepository.foldedKey(artist: artist, title: title)]
-                ?? self.stripped[ListenImportRepository.strippedKey(artist: artist, title: title)]
-        }
-    }
-
-    private static func libraryKeys(_ db: GRDB.Database) throws -> LibraryKeys {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT tracks.id AS id,
-                   tracks.title AS title,
-                   tracks.musicbrainz_track_id AS mbid,
-                   artists.name AS artist_name
-            FROM tracks
-            LEFT JOIN artists ON artists.id = tracks.artist_id
-            WHERE tracks.disabled = 0
-        """)
-        var keys = LibraryKeys()
-        for row in rows {
-            guard let id: Int64 = row["id"] else { continue }
-            if let mbid: String = row["mbid"], !mbid.isEmpty, keys.byMbid[mbid] == nil {
-                keys.byMbid[mbid] = id
+            let normArtist = ListenImportRepository.normalised(artist)
+            let normTitle = ListenImportRepository.normalised(title)
+            let exactKey = normArtist + "\n" + normTitle
+            if let hit = self.exact[exactKey] {
+                return hit
             }
-            let title: String = row["title"] ?? ""
-            guard !title.isEmpty else { continue }
-            let artist: String = row["artist_name"] ?? ""
-            for (key, tier) in [
-                (self.matchKey(artist: artist, title: title), \LibraryKeys.exact),
-                (self.foldedKey(artist: artist, title: title), \LibraryKeys.folded),
-                (self.strippedKey(artist: artist, title: title), \LibraryKeys.stripped),
-            ] where keys[keyPath: tier][key] == nil {
-                keys[keyPath: tier][key] = id
+            let foldedArtist = ListenImportRepository.foldFromNormalised(normArtist)
+            let foldedTitle = ListenImportRepository.foldFromNormalised(normTitle)
+            let foldedKey = foldedArtist + "\n" + foldedTitle
+            if let hit = self.folded[foldedKey] {
+                return hit
             }
+            let strippedTitle = ListenImportRepository.stripFromFolded(foldedTitle)
+            let strippedKey = foldedArtist + "\n" + strippedTitle
+            return self.stripped[strippedKey]
         }
-        return keys
     }
 
-    private static func applyMatches(_ db: GRDB.Database) throws -> Int {
-        let keys = try self.libraryKeys(db)
-        let unmatched = try Row.fetchAll(
-            db,
-            sql: "SELECT id, artist, title, track_mbid FROM imported_listens WHERE track_id IS NULL"
-        )
-        var matched = 0
-        for row in unmatched {
-            guard let id: Int64 = row["id"] else { continue }
-            let trackID = keys.trackID(
-                mbid: row["track_mbid"],
-                artist: row["artist"] ?? "",
-                title: row["title"] ?? ""
-            )
-            guard let trackID else { continue }
-            try db.execute(
-                sql: "UPDATE imported_listens SET track_id = ? WHERE id = ?",
-                arguments: [trackID, id]
-            )
-            matched += 1
-        }
-        return matched
-    }
-
-    /// `overlapWindowSeconds` is a trusted numeric constant, never user input.
-    private static func removeLocalOverlaps(_ db: GRDB.Database) throws -> Int {
-        try db.execute(sql: """
-            DELETE FROM imported_listens
-            WHERE track_id IS NOT NULL AND EXISTS (
-                SELECT 1 FROM play_history
-                WHERE play_history.track_id = imported_listens.track_id
-                  AND ABS(play_history.played_at - imported_listens.played_at) <= \(self.overlapWindowSeconds)
-            )
-        """)
-        return db.changesCount
+    struct RawLookupKey: Hashable {
+        let mbid: String?
+        let artist: String
+        let title: String
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import SQLite3
 
 // MARK: - LibraryHygieneReport
 
@@ -99,31 +100,13 @@ public struct LibraryHygieneReport: Equatable, Sendable {
 /// The Library Hygiene detectors (#373), split from the summary counts so
 /// each file stays focused.
 public extension LibraryStatsRepository {
-    /// Runs every hygiene detector in one read transaction. Row scans happen
-    /// in SQL; the gap and split grouping runs in Swift over compact tuples,
-    /// which stays cheap even for very large libraries.
+    /// Runs every hygiene detector in one read transaction using a single
+    /// `sqlite3_step` scan over `tracks` (handling both enabled and disabled
+    /// rows) and one lightweight scan over `albums`.
     func fetchHygiene() async throws -> LibraryHygieneReport {
-        try await self.database.read { db in
-            let completeness = try Self.completeness(db)
-            let gaps = try Self.trackGaps(db)
-            let years = try Self.suspiciousYears(db)
-            let splits = try Self.splitAlbums(db)
-            let missing = try Self.missingFiles(db)
-            return LibraryHygieneReport(
-                albumCount: completeness.total,
-                albumsMissingArtwork: completeness.noArt,
-                albumsMissingYear: completeness.noYear,
-                albumsMissingMusicBrainzID: completeness.noMBID,
-                albumsLowResolutionArt: completeness.lowResArt,
-                trackGapAlbumCount: gaps.total,
-                trackGapAlbums: gaps.examples,
-                suspiciousYearCount: years.total,
-                suspiciousYearTracks: years.examples,
-                splitAlbumCount: splits.total,
-                splitAlbums: splits.examples,
-                missingFileCount: missing.total,
-                missingFiles: missing.examples
-            )
+        let maxYear = Calendar.current.component(.year, from: Date()) + 1
+        return try await self.database.read { db in
+            try Self.computeHygiene(db, maxYear: maxYear)
         }
     }
 }
@@ -133,201 +116,346 @@ private extension LibraryStatsRepository {
     /// placeholders); commercial recordings barely predate it.
     static let earliestPlausibleYear = 1900
 
-    struct CompletenessCounts {
-        let total: Int
-        let noArt: Int
-        let noYear: Int
-        let noMBID: Int
-        let lowResArt: Int
+    struct AlbumMeta {
+        let id: Int64
+        let title: String
+        let artistID: Int64?
+        let artistName: String?
+        let year: Int?
+        let missingArt: Bool
+        let missingYear: Bool
+        let missingMBID: Bool
+        let lowResArt: Bool
+
+        // Mutable per-album accumulators populated during the single tracks scan
+        var enabledTrackCount = 0
+        var disc1Mask: UInt64 = 0
+        var disc1Max = 0
+        var extraDiscs: [Int: Set<Int>]?
+
+        @inline(__always)
+        mutating func recordTrackNumber(disc: Int, number: Int) {
+            if disc == 1, number >= 1, number <= 64 {
+                self.disc1Mask |= 1 << (number - 1)
+                if number > self.disc1Max {
+                    self.disc1Max = number
+                }
+            } else {
+                if self.extraDiscs == nil {
+                    self.extraDiscs = [:]
+                }
+                self.extraDiscs?[disc, default: []].insert(number)
+            }
+        }
     }
 
-    static func completeness(_ db: GRDB.Database) throws -> CompletenessCounts {
-        let sql = """
-            SELECT COUNT(*) AS total,
-                   COALESCE(SUM(cover_art_hash IS NULL AND cover_art_path IS NULL), 0) AS no_art,
-                   COALESCE(SUM(year IS NULL), 0) AS no_year,
-                   COALESCE(SUM(musicbrainz_release_group_id IS NULL AND musicbrainz_release_id IS NULL), 0) AS no_mbid,
-                   COALESCE(SUM(
-                       cover_art.width IS NOT NULL AND cover_art.height IS NOT NULL
-                       AND MAX(cover_art.width, cover_art.height) < ?
-                   ), 0) AS low_res_art
+    private struct HygieneState {
+        let denseAlbumLimit: Int
+        let limit: Int
+        let minYear: Int
+        let maxYear: Int
+        var albumIdxDense: [Int]
+        var albumIdxOverflow: [Int64: Int] = [:]
+        var albums: [AlbumMeta] = []
+        var suspiciousCount = 0
+        var suspiciousTop: [LibraryHygieneReport.SuspiciousYearTrack] = []
+        var suspiciousYearCutoff = Int.max
+        var missingCount = 0
+        var missingTop: [LibraryHygieneReport.MissingFileTrack] = []
+    }
+
+    static func computeHygiene(_ db: GRDB.Database, maxYear: Int) throws -> LibraryHygieneReport {
+        let maxAlbumHint = try Self.maxRowID(db, table: "albums")
+        let denseLimit = min(max(maxAlbumHint + 1, 64), 500_001)
+        var state = HygieneState(
+            denseAlbumLimit: denseLimit,
+            limit: LibraryHygieneReport.maxExamples,
+            minYear: Self.earliestPlausibleYear,
+            maxYear: maxYear,
+            albumIdxDense: Array(repeating: -1, count: denseLimit)
+        )
+        state.albums.reserveCapacity(maxAlbumHint)
+        state.suspiciousTop.reserveCapacity(state.limit + 1)
+        state.missingTop.reserveCapacity(state.limit + 1)
+
+        try Self.loadHygieneAlbums(db, into: &state)
+        try Self.forEachRow(
+            db,
+            sql: "SELECT id, disabled, album_id, disc_number, track_number, year, title, file_url FROM tracks"
+        ) { stmt in
+            Self.ingestHygieneTrackRow(stmt, into: &state)
+        }
+        return Self.finalizeHygieneReport(from: state)
+    }
+
+    private static func loadHygieneAlbums(_ db: GRDB.Database, into state: inout HygieneState) throws {
+        let lowResEdge = LibraryHygieneReport.lowResolutionArtEdge
+        try Self.forEachRow(
+            db,
+            sql: """
+            SELECT albums.id, albums.title, albums.album_artist_id, artists.name,
+                   albums.year, albums.cover_art_hash, albums.cover_art_path,
+                   albums.musicbrainz_release_group_id, albums.musicbrainz_release_id,
+                   cover_art.width, cover_art.height
             FROM albums
             LEFT JOIN cover_art ON cover_art.hash = albums.cover_art_hash
-            WHERE EXISTS (
-                SELECT 1 FROM tracks
-                WHERE tracks.album_id = albums.id AND tracks.disabled = 0
-            )
-        """
-        let row = try Row.fetchOne(db, sql: sql, arguments: [LibraryHygieneReport.lowResolutionArtEdge])
-        return CompletenessCounts(
-            total: row?["total"] ?? 0,
-            noArt: row?["no_art"] ?? 0,
-            noYear: row?["no_year"] ?? 0,
-            noMBID: row?["no_mbid"] ?? 0,
-            lowResArt: row?["low_res_art"] ?? 0
-        )
-    }
-
-    static func trackGaps(_ db: GRDB.Database) throws -> (total: Int, examples: [LibraryHygieneReport.TrackGapAlbum]) {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT tracks.album_id AS album_id,
-                   COALESCE(tracks.disc_number, 1) AS disc,
-                   tracks.track_number AS n,
-                   albums.title AS album_title,
-                   artists.name AS artist_name
-            FROM tracks
-            JOIN albums ON albums.id = tracks.album_id
             LEFT JOIN artists ON artists.id = albums.album_artist_id
-            WHERE tracks.disabled = 0 AND tracks.track_number IS NOT NULL
-        """)
-
-        struct AlbumAccumulator {
-            var title = ""
-            var artist: String?
-            var numbersByDisc: [Int: Set<Int>] = [:]
-        }
-        var albums: [Int64: AlbumAccumulator] = [:]
-        for row in rows {
-            guard let albumID: Int64 = row["album_id"], let n: Int = row["n"], n > 0 else { continue }
-            let disc: Int = row["disc"] ?? 1
-            var acc = albums[albumID] ?? AlbumAccumulator()
-            acc.title = row["album_title"] ?? ""
-            acc.artist = row["artist_name"]
-            acc.numbersByDisc[disc, default: []].insert(n)
-            albums[albumID] = acc
-        }
-
-        var offenders: [LibraryHygieneReport.TrackGapAlbum] = []
-        for (albumID, acc) in albums {
-            let totalTracks = acc.numbersByDisc.values.reduce(0) { $0 + $1.count }
-            guard totalTracks >= 2 else { continue } // singles aren't gaps
-            var missing: [Int] = []
-            for (_, numbers) in acc.numbersByDisc.sorted(by: { $0.key < $1.key }) {
-                guard let top = numbers.max() else { continue }
-                missing.append(contentsOf: (1 ... top).filter { !numbers.contains($0) })
-            }
-            guard !missing.isEmpty else { continue }
-            offenders.append(LibraryHygieneReport.TrackGapAlbum(
-                id: albumID,
-                albumTitle: acc.title,
-                albumArtistName: acc.artist,
-                missingTrackNumbers: Array(missing.prefix(LibraryHygieneReport.maxExamples))
-            ))
-        }
-        offenders.sort {
-            ($0.missingTrackNumbers.count, $0.albumTitle) > ($1.missingTrackNumbers.count, $1.albumTitle)
-        }
-        return (offenders.count, Array(offenders.prefix(LibraryHygieneReport.maxExamples)))
-    }
-
-    static func suspiciousYears(_ db: GRDB.Database) throws -> (total: Int, examples: [LibraryHygieneReport.SuspiciousYearTrack]) {
-        let currentYear = Calendar.current.component(.year, from: Date())
-        let rows = try Row.fetchAll(
-            db,
-            sql: """
-            SELECT tracks.id AS id,
-                   tracks.title AS title,
-                   tracks.year AS year,
-                   tracks.album_id AS album_id,
-                   albums.title AS album_title,
-                   albums.year AS album_year
-            FROM tracks
-            LEFT JOIN albums ON albums.id = tracks.album_id
-            WHERE tracks.disabled = 0 AND tracks.year IS NOT NULL
-              AND (tracks.year < ? OR tracks.year > ?
-                   OR (albums.year IS NOT NULL AND tracks.year <> albums.year))
-            ORDER BY tracks.year ASC, tracks.title ASC
-            """,
-            arguments: [Self.earliestPlausibleYear, currentYear + 1]
-        )
-
-        var examples: [LibraryHygieneReport.SuspiciousYearTrack] = []
-        for row in rows.prefix(LibraryHygieneReport.maxExamples) {
-            guard let id: Int64 = row["id"], let year: Int = row["year"] else { continue }
-            let albumYear: Int? = row["album_year"]
-            examples.append(LibraryHygieneReport.SuspiciousYearTrack(
+            ORDER BY albums.id ASC
+            """
+        ) { stmt in
+            let id = sqlite3_column_int64(stmt, 0)
+            let width = Self.columnOptionalInt(stmt, 9)
+            let height = Self.columnOptionalInt(stmt, 10)
+            let lowRes = (width != nil && height != nil) ? max(width ?? 0, height ?? 0) < lowResEdge : false
+            let missingArt = sqlite3_column_type(stmt, 5) == SQLITE_NULL && sqlite3_column_type(stmt, 6) == SQLITE_NULL
+            let year = Self.columnOptionalInt(stmt, 4)
+            let missingMBID = sqlite3_column_type(stmt, 7) == SQLITE_NULL && sqlite3_column_type(stmt, 8) == SQLITE_NULL
+            let idx = state.albums.count
+            state.albums.append(AlbumMeta(
                 id: id,
-                trackTitle: row["title"] ?? "",
-                albumID: row["album_id"],
-                albumTitle: row["album_title"],
+                title: Self.columnString(stmt, 1),
+                artistID: Self.columnOptionalInt64(stmt, 2),
+                artistName: Self.columnOptionalString(stmt, 3),
                 year: year,
-                albumYear: albumYear == year ? nil : albumYear
+                missingArt: missingArt,
+                missingYear: year == nil,
+                missingMBID: missingMBID,
+                lowResArt: lowRes
             ))
+            if id >= 0, id < Int64(state.denseAlbumLimit) {
+                state.albumIdxDense[Int(id)] = idx
+            } else {
+                state.albumIdxOverflow[id] = idx
+            }
         }
-        return (rows.count, examples)
     }
 
-    static func splitAlbums(_ db: GRDB.Database) throws -> (total: Int, examples: [LibraryHygieneReport.SplitAlbumGroup]) {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT albums.id AS id,
-                   albums.title AS title,
-                   albums.album_artist_id AS artist_id,
-                   COUNT(tracks.id) AS track_count
-            FROM albums
-            JOIN tracks ON tracks.album_id = albums.id AND tracks.disabled = 0
-            GROUP BY albums.id
-        """)
+    private static func ingestHygieneTrackRow(_ stmt: OpaquePointer, into state: inout HygieneState) {
+        let disabledValue: Double
+        switch sqlite3_column_type(stmt, 1) {
+        case SQLITE_INTEGER:
+            disabledValue = Double(sqlite3_column_int64(stmt, 1))
 
-        struct Variant {
-            let albumID: Int64
-            let artistID: Int64?
-            let trackCount: Int
-        }
-        var groups: [String: (display: String, variants: [Variant])] = [:]
-        for row in rows {
-            guard let title: String = row["title"], !title.isEmpty,
-                  let albumID: Int64 = row["id"] else { continue }
-            let key = title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            let variant = Variant(
-                albumID: albumID,
-                artistID: row["artist_id"],
-                trackCount: row["track_count"] ?? 0
-            )
-            groups[key, default: (title, [])].variants.append(variant)
-        }
+        case SQLITE_FLOAT:
+            disabledValue = sqlite3_column_double(stmt, 1)
 
-        var offenders: [LibraryHygieneReport.SplitAlbumGroup] = []
-        for (_, group) in groups {
-            guard group.variants.count >= 2 else { continue }
-            let distinctArtists = Set(group.variants.map { $0.artistID ?? -1 })
-            guard distinctArtists.count >= 2 else { continue }
-            // Same-titled albums by genuinely different artists are all
-            // substantial; an exploded album leaves one-or-two-track shards.
-            let shards = group.variants.count { $0.trackCount <= 2 }
-            guard shards >= 1,
-                  let primary = group.variants.max(by: { $0.trackCount < $1.trackCount }) else { continue }
-            offenders.append(LibraryHygieneReport.SplitAlbumGroup(
-                title: group.display,
-                variantCount: group.variants.count,
-                shardCount: shards,
-                primaryAlbumID: primary.albumID
-            ))
+        default:
+            return
         }
-        offenders.sort { ($0.variantCount, $0.title) > ($1.variantCount, $1.title) }
-        return (offenders.count, Array(offenders.prefix(LibraryHygieneReport.maxExamples)))
+        if disabledValue == 1 {
+            Self.recordMissingFile(stmt, into: &state)
+            return
+        }
+        guard disabledValue == 0 else { return }
+
+        var albumYear: Int?
+        var albumTitle: String?
+        let albumID = Self.columnOptionalInt64(stmt, 2)
+        if let albumID {
+            let aIdx = (albumID >= 0 && albumID < Int64(state.denseAlbumLimit))
+                ? state.albumIdxDense[Int(albumID)]
+                : (state.albumIdxOverflow[albumID] ?? -1)
+            if aIdx >= 0 {
+                state.albums[aIdx].enabledTrackCount &+= 1
+                albumYear = state.albums[aIdx].year
+                albumTitle = state.albums[aIdx].title
+                if sqlite3_column_type(stmt, 4) != SQLITE_NULL {
+                    let trackNum = Int(sqlite3_column_int64(stmt, 4))
+                    if trackNum > 0 {
+                        let disc = sqlite3_column_type(stmt, 3) != SQLITE_NULL ? Int(sqlite3_column_int64(stmt, 3)) : 1
+                        state.albums[aIdx].recordTrackNumber(disc: disc, number: trackNum)
+                    }
+                }
+            }
+        }
+        Self.recordSuspiciousYearIfNeeded(stmt, albumID: albumID, albumTitle: albumTitle, albumYear: albumYear, into: &state)
     }
 
-    static func missingFiles(_ db: GRDB.Database) throws -> (total: Int, examples: [LibraryHygieneReport.MissingFileTrack]) {
-        let total = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM tracks WHERE disabled = 1") ?? 0
-        let rows = try Row.fetchAll(
-            db,
-            sql: """
-            SELECT id, title, album_id, file_url FROM tracks
-            WHERE disabled = 1
-            ORDER BY title ASC
-            LIMIT ?
-            """,
-            arguments: [LibraryHygieneReport.maxExamples]
+    private static func recordMissingFile(_ stmt: OpaquePointer, into state: inout HygieneState) {
+        state.missingCount &+= 1
+        let title = Self.columnString(stmt, 6)
+        guard state.missingTop.count < state.limit || Self.binaryPrecedes(title, state.missingTop[state.limit - 1].trackTitle) else {
+            return
+        }
+        let row = LibraryHygieneReport.MissingFileTrack(
+            id: sqlite3_column_int64(stmt, 0),
+            trackTitle: title,
+            albumID: Self.columnOptionalInt64(stmt, 2),
+            fileURL: Self.columnString(stmt, 7)
         )
-        let examples: [LibraryHygieneReport.MissingFileTrack] = rows.compactMap { row in
-            guard let id: Int64 = row["id"] else { return nil }
-            return LibraryHygieneReport.MissingFileTrack(
-                id: id,
-                trackTitle: row["title"] ?? "",
-                albumID: row["album_id"],
-                fileURL: row["file_url"] ?? ""
-            )
+        var insertAt = state.missingTop.count
+        while insertAt > 0, Self.binaryPrecedes(title, state.missingTop[insertAt - 1].trackTitle) {
+            insertAt &-= 1
         }
-        return (total, examples)
+        state.missingTop.insert(row, at: insertAt)
+        if state.missingTop.count > state.limit {
+            state.missingTop.removeLast()
+        }
+    }
+
+    private static func recordSuspiciousYearIfNeeded(
+        _ stmt: OpaquePointer,
+        albumID: Int64?,
+        albumTitle: String?,
+        albumYear: Int?,
+        into state: inout HygieneState
+    ) {
+        guard sqlite3_column_type(stmt, 5) != SQLITE_NULL else { return }
+        let year = Int(sqlite3_column_int64(stmt, 5))
+        let disagreesWithAlbum = albumYear.map { year != $0 } ?? false
+        guard year < state.minYear || year > state.maxYear || disagreesWithAlbum else { return }
+        state.suspiciousCount &+= 1
+        guard state.suspiciousTop.count < state.limit || year <= state.suspiciousYearCutoff else { return }
+        let title = Self.columnString(stmt, 6)
+        if state.suspiciousTop.count >= state.limit {
+            let last = state.suspiciousTop[state.limit - 1]
+            guard year < last.year || (year == last.year && Self.binaryPrecedes(title, last.trackTitle)) else { return }
+        }
+        let row = LibraryHygieneReport.SuspiciousYearTrack(
+            id: sqlite3_column_int64(stmt, 0),
+            trackTitle: title,
+            albumID: albumID,
+            albumTitle: albumTitle,
+            year: year,
+            albumYear: albumYear == year ? nil : albumYear
+        )
+        var insertAt = state.suspiciousTop.count
+        while insertAt > 0 {
+            let prev = state.suspiciousTop[insertAt - 1]
+            if year < prev.year || (year == prev.year && Self.binaryPrecedes(title, prev.trackTitle)) {
+                insertAt &-= 1
+            } else {
+                break
+            }
+        }
+        state.suspiciousTop.insert(row, at: insertAt)
+        if state.suspiciousTop.count > state.limit {
+            state.suspiciousTop.removeLast()
+        }
+        if state.suspiciousTop.count == state.limit {
+            state.suspiciousYearCutoff = state.suspiciousTop[state.limit - 1].year
+        }
+    }
+
+    private struct SplitVariant {
+        let albumID: Int64
+        let artistID: Int64?
+        let trackCount: Int
+    }
+
+    private static func finalizeHygieneReport(from state: HygieneState) -> LibraryHygieneReport {
+        var albumCount = 0
+        var noArt = 0
+        var noYear = 0
+        var noMBID = 0
+        var lowResArt = 0
+        var gapOffenders: [LibraryHygieneReport.TrackGapAlbum] = []
+        var splitGroups: [String: (display: String, variants: [SplitVariant])] = [:]
+        for album in state.albums where album.enabledTrackCount > 0 {
+            albumCount &+= 1
+            noArt &+= album.missingArt ? 1 : 0
+            noYear &+= album.missingYear ? 1 : 0
+            noMBID &+= album.missingMBID ? 1 : 0
+            lowResArt &+= album.lowResArt ? 1 : 0
+            if let missing = Self.missingTrackNumbers(for: album, limit: state.limit), !missing.isEmpty {
+                gapOffenders.append(.init(
+                    id: album.id,
+                    albumTitle: album.title,
+                    albumArtistName: album.artistName,
+                    missingTrackNumbers: missing
+                ))
+            }
+            if !album.title.isEmpty {
+                let key = album.title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                splitGroups[key, default: (album.title, [])].variants.append(
+                    SplitVariant(albumID: album.id, artistID: album.artistID, trackCount: album.enabledTrackCount)
+                )
+            }
+        }
+        gapOffenders.sort { ($0.missingTrackNumbers.count, $0.albumTitle) > ($1.missingTrackNumbers.count, $1.albumTitle) }
+        let splitOffenders = Self.collectSplitAlbums(from: splitGroups)
+        return LibraryHygieneReport(
+            albumCount: albumCount,
+            albumsMissingArtwork: noArt,
+            albumsMissingYear: noYear,
+            albumsMissingMusicBrainzID: noMBID,
+            albumsLowResolutionArt: lowResArt,
+            trackGapAlbumCount: gapOffenders.count,
+            trackGapAlbums: Array(gapOffenders.prefix(state.limit)),
+            suspiciousYearCount: state.suspiciousCount,
+            suspiciousYearTracks: state.suspiciousTop,
+            splitAlbumCount: splitOffenders.count,
+            splitAlbums: Array(splitOffenders.prefix(state.limit)),
+            missingFileCount: state.missingCount,
+            missingFiles: state.missingTop
+        )
+    }
+
+    private static func collectSplitAlbums(
+        from splitGroups: [String: (display: String, variants: [SplitVariant])]
+    ) -> [LibraryHygieneReport.SplitAlbumGroup] {
+        var splitOffenders: [LibraryHygieneReport.SplitAlbumGroup] = []
+        for (_, group) in splitGroups where group.variants.count >= 2 && Set(group.variants.map { $0.artistID ?? -1 }).count >= 2 {
+            let shards = group.variants.count { $0.trackCount <= 2 }
+            if shards >= 1, let primary = group.variants.max(by: { $0.trackCount < $1.trackCount }) {
+                splitOffenders.append(.init(
+                    title: group.display,
+                    variantCount: group.variants.count,
+                    shardCount: shards,
+                    primaryAlbumID: primary.albumID
+                ))
+            }
+        }
+        return splitOffenders.sorted { ($0.variantCount, $0.title) > ($1.variantCount, $1.title) }
+    }
+
+    @inline(__always)
+    static func missingTrackNumbers(for album: AlbumMeta, limit: Int) -> [Int]? {
+        // Ultra-fast branchless bitmask path for single-disc albums with track numbers 1...64.
+        if album.extraDiscs == nil {
+            let count = album.disc1Mask.nonzeroBitCount
+            guard count >= 2 else { return nil }
+            let fullMask: UInt64 = album.disc1Max == 64 ? ~0 : ((UInt64(1) << album.disc1Max) - 1)
+            var missingMask = fullMask & ~album.disc1Mask
+            if missingMask == 0 {
+                return nil
+            }
+            var missing: [Int] = []
+            while missingMask != 0, missing.count < limit {
+                let bit = missingMask.trailingZeroBitCount
+                missing.append(bit + 1)
+                missingMask &= missingMask &- 1
+            }
+            return missing
+        }
+
+        // General path for multi-disc albums or track numbers > 64.
+        var byDisc = album.extraDiscs ?? [:]
+        if album.disc1Mask != 0 {
+            var set1 = byDisc[1] ?? Set<Int>()
+            var remainingMask = album.disc1Mask
+            while remainingMask != 0 {
+                let bit = remainingMask.trailingZeroBitCount
+                set1.insert(bit + 1)
+                remainingMask &= remainingMask &- 1
+            }
+            byDisc[1] = set1
+        }
+        return Self.collectMissingNumbers(byDisc: byDisc, limit: limit)
+    }
+
+    private static func collectMissingNumbers(byDisc: [Int: Set<Int>], limit: Int) -> [Int]? {
+        guard byDisc.values.reduce(0, { $0 + $1.count }) >= 2 else { return nil }
+        var missing: [Int] = []
+        for (_, numbers) in byDisc.sorted(by: { $0.key < $1.key }) {
+            guard let top = numbers.max() else { continue }
+            for num in 1 ... top where !numbers.contains(num) {
+                missing.append(num)
+                if missing.count >= limit {
+                    return missing
+                }
+            }
+        }
+        return missing.isEmpty ? nil : missing
     }
 }

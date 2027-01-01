@@ -30,7 +30,7 @@ struct DiscordIPCTransportTests {
             let fd = Self.acceptClient(serverFD)
             guard fd >= 0 else { return false }
             defer { Darwin.close(fd) }
-            discordSetNoSigPipe(fd)
+            guard discordSetNoSigPipe(fd) else { return false }
             guard Self.readHandshake(fd: fd) != nil else { return false }
             Self.sendReply(fd: fd, json: #"{"cmd":"DISPATCH","evt":"ERROR","data":{"message":"handshake rejected"}}"#)
             return true
@@ -42,7 +42,7 @@ struct DiscordIPCTransportTests {
             let fd = Self.acceptClient(serverFD)
             guard fd >= 0 else { return false }
             defer { Darwin.close(fd) }
-            discordSetNoSigPipe(fd)
+            guard discordSetNoSigPipe(fd) else { return false }
             guard Self.readHandshake(fd: fd) != nil else { return false }
             Self.sendReply(fd: fd, json: #"{"cmd":"DISPATCH","evt":"READY","data":{}}"#)
             return true
@@ -131,7 +131,7 @@ struct DiscordIPCTransportTests {
             let fd = Self.acceptClient(serverFD)
             guard fd >= 0 else { return false }
             defer { Darwin.close(fd) }
-            discordSetNoSigPipe(fd)
+            guard discordSetNoSigPipe(fd) else { return false }
             guard Self.readHandshake(fd: fd) != nil else { return false }
             Self.sendReply(fd: fd, json: #"{"cmd":"DISPATCH","evt":"READY","data":{}}"#)
             while !releaseServer.value {

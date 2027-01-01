@@ -132,9 +132,11 @@ final class SubsonicSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
 
     private func artCell(for row: SubsonicSongTableRow, in tableView: NSTableView) -> NSView {
         let cell = TableCells.coverArt(NSUserInterfaceItemIdentifier("sArtCell"), in: tableView)
+        let artKey = row.coverArtEntityID.map { "\(row.serverID.uuidString):\($0)" }
         cell.configure(
             title: row.title,
             hasArt: row.coverArtEntityID != nil,
+            artKey: artKey,
             load: CoverArtTableCell.subsonicLoad(
                 provider: self.parent.coverArtProvider,
                 serverID: row.serverID,

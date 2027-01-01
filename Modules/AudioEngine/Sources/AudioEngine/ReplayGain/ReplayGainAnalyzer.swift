@@ -26,7 +26,8 @@ public struct ReplayGainResult: Sendable {
 ///
 /// Decodes through `DecoderFactory`, the same route playback takes, so the
 /// measurement covers every format that plays and, above two channels, the
-/// same stereo fold the engine plays (#522). All work runs on the calling
+/// same stereo fold the engine plays (#522). Streams decoded chunks directly
+/// into `EBUR128.Stream` in O(1) PCM memory. All work runs on the calling
 /// task's thread; cancellation is checked between chunks.
 ///
 /// Album mode: pass multiple `ReplayGainResult` values to `albumGain(from:)` to
@@ -52,17 +53,16 @@ public struct ReplayGainAnalyzer: Sendable {
 
         // Utility priority: a batch runs several of these while music plays.
         let decoder = try DecoderFactory.make(for: url, qos: .utility)
-        let leftSamples: [Float]
-        let rightSamples: [Float]
+        let stream: EBUR128.Stream
         do {
-            (leftSamples, rightSamples) = try await self.readSamples(from: decoder)
+            stream = try await self.measureStream(from: decoder)
         } catch {
             await decoder.close()
             throw error
         }
         await decoder.close()
 
-        guard !leftSamples.isEmpty else {
+        guard stream.totalSamples > 0 else {
             log.warning("rg.analyze.empty", [
                 "url": url.lastPathComponent,
                 "reportedDuration": decoder.duration,
@@ -70,11 +70,7 @@ public struct ReplayGainAnalyzer: Sendable {
             throw AudioEngineError.decoderFailure(codec: "pcm", underlying: URLError(.zeroByteResource))
         }
 
-        let r128 = EBUR128.measure(
-            leftSamples: leftSamples,
-            rightSamples: rightSamples,
-            sampleRate: decoder.sourceFormat.sampleRate
-        )
+        let r128 = stream.finalize()
         let result = ReplayGainResult(integratedLUFS: r128.integratedLUFS, truePeakLinear: r128.truePeakLinear)
         log.debug("rg.analyze.end", [
             "url": url.lastPathComponent,
@@ -87,7 +83,7 @@ public struct ReplayGainAnalyzer: Sendable {
 
     // MARK: - Private helpers
 
-    private static func readSamples(from decoder: any Decoder) async throws -> ([Float], [Float]) {
+    private static func measureStream(from decoder: any Decoder) async throws -> EBUR128.Stream {
         let sourceFormat = decoder.sourceFormat
         let chunkFrames: AVAudioFrameCount = 65536
         guard let buffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: chunkFrames) else {
@@ -105,12 +101,10 @@ public struct ReplayGainAnalyzer: Sendable {
         let fold = sourceFormat.channelCount > 2 ? try self.stereoFold(for: sourceFormat) : nil
         let measuredChannels = fold == nil ? Int(sourceFormat.channelCount) : 2
 
-        var leftSamples: [Float] = []
-        var rightSamples: [Float] = []
+        var stream = EBUR128.Stream(sampleRate: sourceFormat.sampleRate)
         let expectedFrames = Int(decoder.duration * sourceFormat.sampleRate)
         if expectedFrames > 0 {
-            leftSamples.reserveCapacity(expectedFrames)
-            rightSamples.reserveCapacity(expectedFrames)
+            stream.reserveCapacity(frames: expectedFrames)
         }
 
         // Read until the decoder reports end of stream (zero frames). The
@@ -126,7 +120,7 @@ public struct ReplayGainAnalyzer: Sendable {
                 // decoded, as a damaged tail would; it is logged so a short
                 // measurement can be traced.
                 AppLogger.make(.audio).warning("rg.read.stopped", [
-                    "frames": leftSamples.count,
+                    "frames": stream.totalSamples,
                     "error": String(reflecting: error),
                 ])
                 break
@@ -136,17 +130,18 @@ public struct ReplayGainAnalyzer: Sendable {
             let frames = Int(measured.frameLength)
             guard frames > 0 else { break }
 
-            if let ch0 = measured.floatChannelData?[0] {
-                leftSamples.append(contentsOf: UnsafeBufferPointer(start: ch0, count: frames))
-            }
-            if measuredChannels >= 2, let ch1 = measured.floatChannelData?[1] {
-                rightSamples.append(contentsOf: UnsafeBufferPointer(start: ch1, count: frames))
-            } else if let ch0 = measured.floatChannelData?[0] {
-                // Mono: duplicate left channel into right for the stereo measurement
-                rightSamples.append(contentsOf: UnsafeBufferPointer(start: ch0, count: frames))
+            if let channelData = measured.floatChannelData {
+                let ch0 = UnsafeBufferPointer(start: channelData[0], count: frames)
+                if measuredChannels >= 2 {
+                    let ch1 = UnsafeBufferPointer(start: channelData[1], count: frames)
+                    stream.append(left: ch0, right: ch1)
+                } else {
+                    // Mono: pass channel 0 for both sides with zero copying.
+                    stream.append(left: ch0, right: ch0)
+                }
             }
         }
-        return (leftSamples, rightSamples)
+        return stream
     }
 
     /// The converter that folds `format` to stereo at its own sample rate.

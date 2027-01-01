@@ -252,6 +252,11 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
 
         let sock = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard sock >= 0 else { return .failed(errno) }
+        guard self.configureNoSigPipe(sock) else {
+            let err = errno
+            Darwin.close(sock)
+            return .failed(err)
+        }
         self.configureSocketTimeouts(sock, timeout: self.handshakeTimeout)
 
         guard let addr = Self.makeUnixAddress(path: path) else {
@@ -268,26 +273,7 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
 
         if connectResult == 0 {
             self.fd = sock
-            do {
-                try self.performHandshakeSync(clientID: clientID)
-                self.configureSocketTimeouts(sock, timeout: self.responseTimeout)
-                return .connected
-            } catch {
-                self.closeSync()
-                if let ipcError = error as? DiscordIPCError {
-                    switch ipcError {
-                    case let .handshakeFailed(message):
-                        return .handshakeFailed(message)
-
-                    case let .permissionDenied(err):
-                        return .permissionDenied(err)
-
-                    default:
-                        return .handshakeFailed(String(describing: ipcError))
-                    }
-                }
-                return .handshakeFailed(String(describing: error))
-            }
+            return self.finishConnection(clientID: clientID)
         }
 
         let err = errno
@@ -298,9 +284,35 @@ public final class UnixDiscordIPCTransport: DiscordIPCTransport, @unchecked Send
         return (err == ENOENT || err == ECONNREFUSED) ? .skip : .failed(err)
     }
 
+    private func finishConnection(clientID: String) -> ConnectAttempt {
+        do {
+            try self.performHandshakeSync(clientID: clientID)
+            self.configureSocketTimeouts(self.fd, timeout: self.responseTimeout)
+            return .connected
+        } catch {
+            self.closeSync()
+            if let ipcError = error as? DiscordIPCError {
+                switch ipcError {
+                case let .handshakeFailed(message):
+                    return .handshakeFailed(message)
+
+                case let .permissionDenied(err):
+                    return .permissionDenied(err)
+
+                default:
+                    return .handshakeFailed(String(describing: ipcError))
+                }
+            }
+            return .handshakeFailed(String(describing: error))
+        }
+    }
+
+    private func configureNoSigPipe(_ sock: Int32) -> Bool {
+        var value: Int32 = 1
+        return setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &value, socklen_t(MemoryLayout<Int32>.size)) == 0
+    }
+
     private func configureSocketTimeouts(_ sock: Int32, timeout: TimeInterval) {
-        var noSigPipe: Int32 = 1
-        setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         let wholeSeconds = Int(timeout)
         let microseconds = Int32((timeout - Double(wholeSeconds)) * 1_000_000)
         var value = timeval(tv_sec: wholeSeconds, tv_usec: microseconds)

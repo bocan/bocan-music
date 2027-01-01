@@ -69,6 +69,23 @@ struct FileWalkerTests {
         #expect(found[0].lastPathComponent == "real.mp3")
     }
 
+    @Test("requests download for iCloud placeholders when enabled, then skips them")
+    func requestsICloudDownloadForPlaceholders() async throws {
+        let dir = try self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try self.write(".pending.mp3.icloud", to: dir)
+        var found: [URL] = []
+        for await url in FileWalker.walk(
+            dir,
+            supportedExtensions: ["mp3"],
+            iCloudDownload: true
+        ) {
+            found.append(url)
+        }
+        #expect(found.isEmpty)
+    }
+
     @Test("skips unsupported extensions")
     func skipsUnsupportedExtensions() async throws {
         let dir = try makeTempDir()
@@ -100,6 +117,86 @@ struct FileWalkerTests {
             found.append(url)
         }
         #expect(found.count == 2)
+    }
+
+    @Test("skips hidden directories")
+    func skipsHiddenDirectories() async throws {
+        let dir = try self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let hidden = dir.appendingPathComponent(".hidden", isDirectory: true)
+        try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: true)
+        try self.write("inside.mp3", to: hidden)
+        try self.write("visible.mp3", to: dir)
+
+        var found: [URL] = []
+        for await url in FileWalker.walk(dir, supportedExtensions: ["mp3"]) {
+            found.append(url)
+        }
+        #expect(found.map(\.lastPathComponent) == ["visible.mp3"])
+    }
+
+    @Test("skips package directories")
+    func skipsPackages() async throws {
+        let dir = try self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let bundle = dir.appendingPathComponent("Fake.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try self.write("inside.mp3", to: bundle)
+        try self.write("visible.mp3", to: dir)
+
+        var found: [URL] = []
+        for await url in FileWalker.walk(dir, supportedExtensions: ["mp3"]) {
+            found.append(url)
+        }
+        #expect(found.map(\.lastPathComponent) == ["visible.mp3"])
+    }
+
+    @Test("yields valid symlinks to supported audio files")
+    func yieldsValidFileSymlinks() async throws {
+        let dir = try self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let target = dir.appendingPathComponent("real.flac")
+        try Data("audio".utf8).write(to: target)
+        let link = dir.appendingPathComponent("linked.mp3")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        var found: [URL] = []
+        for await url in FileWalker.walk(dir, supportedExtensions: ["mp3", "flac"]) {
+            found.append(url)
+        }
+        #expect(found.contains { $0.lastPathComponent == "linked.mp3" })
+        #expect(found.contains { $0.lastPathComponent == "real.flac" })
+    }
+
+    @Test("walks nested folders without duplicates and stops at a consumer break")
+    func nestedWalkAndEarlyBreak() async throws {
+        let dir = try self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        for name in ["a", "b"] {
+            let sub = dir.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+            try self.write("\(name)-1.mp3", to: sub)
+            try self.write("\(name)-2.mp3", to: sub)
+        }
+        try self.write("root.mp3", to: dir)
+
+        var found: [URL] = []
+        for await url in FileWalker.walk(dir, supportedExtensions: ["mp3"]) {
+            found.append(url)
+        }
+        #expect(found.count == 5)
+        #expect(Set(found.map(\.lastPathComponent)).count == 5)
+
+        var firstOnly: [URL] = []
+        for await url in FileWalker.walk(dir, supportedExtensions: ["mp3"]) {
+            firstOnly.append(url)
+            break
+        }
+        #expect(firstOnly.count == 1)
     }
 
     @Test("skips broken symlinks")
@@ -155,12 +252,10 @@ struct FileWalkerTests {
         #expect(found.isEmpty)
     }
 
-    /// Regression for issue #265: the recursive walk ran in a detached task with
-    /// no cancellation checks, so cancelling the owning scan didn't stop a large
-    /// enumeration. `enumerate` now bails on `Task.isCancelled`; verify it
-    /// enumerates nothing when invoked from an already-cancelled task (driving
-    /// the producer directly, so the AsyncStream consumer's own cancellation
-    /// can't mask the behaviour).
+    /// Regression for issue #265: a walk must stop when the owning task is
+    /// cancelled. Verify the production cursor enumerates nothing when invoked
+    /// from an already-cancelled task (driving it directly, so the AsyncStream
+    /// consumer's own cancellation cannot mask the behaviour).
     @Test("enumeration stops cooperatively when the task is cancelled")
     func enumerationHonoursCancellation() async throws {
         let dir = try self.makeTempDir()

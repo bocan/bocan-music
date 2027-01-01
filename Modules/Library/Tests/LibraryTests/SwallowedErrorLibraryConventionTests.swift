@@ -26,7 +26,7 @@ struct SwallowedErrorLibraryConventionTests {
         // Scoped to the import path: the removal sweep's own `try?` is a
         // separate, still-open audit finding, not this one.
         let start = try #require(source.range(of: "    func importOne("))
-        let end = try #require(source.range(of: "private static func canonicalPath("))
+        let end = try #require(source.range(of: "private func resolveUserEditConflict("))
         let importOne = String(source[start.lowerBound ..< end.lowerBound])
 
         #expect(!importOne.contains("try? await self.trackRepo.fetchOne"))
@@ -64,6 +64,8 @@ struct SwallowedErrorLibraryConventionTests {
         }
 
         let coordinator = try self.source("Sources/Library/ScanCoordinator.swift")
+            + "\n"
+            + self.source("Sources/Library/ScanCoordinator+Seeding.swift")
         for event in [
             "scan.setting.readFailed", "scan.removal.failed", "scan.pruneOrphans.failed",
             "scan.conflict.updateFailed", "scan.bookmark.mintFailed",

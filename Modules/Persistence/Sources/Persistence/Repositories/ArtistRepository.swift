@@ -75,40 +75,51 @@ public struct ArtistRepository: Sendable {
         musicbrainzID: String? = nil
     ) async throws -> Artist {
         try await self.database.write { db in
-            let taggedSort = sortName.flatMap { $0.isEmpty ? nil : $0 }
-            let taggedMBID = musicbrainzID.flatMap { $0.isEmpty ? nil : $0 }
-            if var existing = try Artist.filter(Column("name") == name).fetchOne(db) {
-                var changed = false
-                // First tagged id wins; a confirmed guess (#413) yields to any tagged id.
-                if let taggedMBID,
-                   existing.musicbrainzArtistID == nil || existing.musicbrainzIDSource != Artist.MBIDSource.tag.rawValue,
-                   existing.musicbrainzArtistID != taggedMBID || existing.musicbrainzIDSource != Artist.MBIDSource.tag.rawValue {
-                    existing.musicbrainzArtistID = taggedMBID
-                    existing.musicbrainzIDSource = Artist.MBIDSource.tag.rawValue
-                    changed = true
-                }
-                if let taggedSort, existing.sortName != taggedSort {
-                    existing.sortName = taggedSort
-                    changed = true
-                } else if taggedSort == nil, existing.sortName == nil,
-                          let derived = Artist.derivedSortName(from: name) {
-                    existing.sortName = derived
-                    changed = true
-                }
-                if changed {
-                    try existing.update(db)
-                }
-                return existing
-            }
-            var artist = Artist(
-                name: name,
-                sortName: taggedSort ?? Artist.derivedSortName(from: name),
-                musicbrainzArtistID: taggedMBID,
-                musicbrainzIDSource: taggedMBID == nil ? nil : Artist.MBIDSource.tag.rawValue
-            )
-            try artist.insert(db)
-            return artist
+            try Self.findOrCreate(db, name: name, sortName: sortName, musicbrainzID: musicbrainzID)
         }
+    }
+
+    /// Returns the artist matching `name` on an open connection, inserting a
+    /// new row if none exists and filling in entity-level columns from tags.
+    public static func findOrCreate(
+        _ db: GRDB.Database,
+        name: String,
+        sortName: String? = nil,
+        musicbrainzID: String? = nil
+    ) throws -> Artist {
+        let taggedSort = sortName.flatMap { $0.isEmpty ? nil : $0 }
+        let taggedMBID = musicbrainzID.flatMap { $0.isEmpty ? nil : $0 }
+        if var existing = try Artist.filter(Column("name") == name).fetchOne(db) {
+            var changed = false
+            // First tagged id wins; a confirmed guess (#413) yields to any tagged id.
+            if let taggedMBID,
+               existing.musicbrainzArtistID == nil || existing.musicbrainzIDSource != Artist.MBIDSource.tag.rawValue,
+               existing.musicbrainzArtistID != taggedMBID || existing.musicbrainzIDSource != Artist.MBIDSource.tag.rawValue {
+                existing.musicbrainzArtistID = taggedMBID
+                existing.musicbrainzIDSource = Artist.MBIDSource.tag.rawValue
+                changed = true
+            }
+            if let taggedSort, existing.sortName != taggedSort {
+                existing.sortName = taggedSort
+                changed = true
+            } else if taggedSort == nil, existing.sortName == nil,
+                      let derived = Artist.derivedSortName(from: name) {
+                existing.sortName = derived
+                changed = true
+            }
+            if changed {
+                try existing.update(db)
+            }
+            return existing
+        }
+        var artist = Artist(
+            name: name,
+            sortName: taggedSort ?? Artist.derivedSortName(from: name),
+            musicbrainzArtistID: taggedMBID,
+            musicbrainzIDSource: taggedMBID == nil ? nil : Artist.MBIDSource.tag.rawValue
+        )
+        try artist.insert(db)
+        return artist
     }
 
     /// Stores a MusicBrainz id the user confirmed (#413) with its provenance.

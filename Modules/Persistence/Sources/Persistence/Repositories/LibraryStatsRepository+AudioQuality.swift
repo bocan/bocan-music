@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import SQLite3
 
 // MARK: - LibraryAudioQualityReport
 
@@ -108,226 +109,325 @@ public struct LibraryAudioQualityReport: Equatable, Sendable {
 /// The Audio Quality detectors (#373), split from the summary counts so each
 /// file stays focused.
 public extension LibraryStatsRepository {
-    /// Runs every audio-quality query in one read transaction.
+    /// Runs every audio-quality query in one read transaction using a single
+    /// `sqlite3_step` scan over `tracks`.
     func fetchAudioQuality() async throws -> LibraryAudioQualityReport {
         try await self.database.read { db in
-            let lossless = try Self.losslessSplit(db)
-            let mixed = try Self.mixedFormatAlbums(db)
-            let overs = try Self.truePeakOvers(db)
-            let provenance = try Self.provenanceCounts(db)
-            return try LibraryAudioQualityReport(
-                losslessCount: lossless.losslessCount,
-                lossyCount: lossless.lossyCount,
-                unknownCount: lossless.unknownCount,
-                losslessBytes: lossless.losslessBytes,
-                lossyBytes: lossless.lossyBytes,
-                unknownBytes: lossless.unknownBytes,
-                formats: Self.formatSlices(db),
-                sampleRates: Self.valueSlices(db, column: "sample_rate", where: "1 = 1"),
-                bitDepths: Self.valueSlices(db, column: "bit_depth", where: "1 = 1"),
-                lossyBitrates: Self.valueSlices(db, column: "bitrate", where: "is_lossless = 0"),
-                mixedFormatAlbumCount: mixed.total,
-                mixedFormatAlbums: mixed.examples,
-                truePeakOverCount: overs.total,
-                truePeakOvers: overs.examples,
-                unanalysedTrackCount: Self.unanalysedCount(db),
-                provenanceAnalysedCount: provenance.analysed,
-                provenanceUnanalysedCount: provenance.unanalysed,
-                suspectedTranscodeCount: provenance.suspectedTotal,
-                suspectedTranscodes: Self.suspectedTranscodes(db)
-            )
+            try Self.computeAudioQuality(db)
         }
     }
 }
 
-private extension LibraryStatsRepository {
-    struct LosslessSplit {
-        let losslessCount: Int
-        let lossyCount: Int
-        let unknownCount: Int
-        let losslessBytes: Int64
-        let lossyBytes: Int64
-        let unknownBytes: Int64
-    }
+extension LibraryStatsRepository {
+    struct AlbumFormatTracker {
+        var mask: UInt64 = 0
+        var overflow: Set<Int>?
 
-    static func losslessSplit(_ db: GRDB.Database) throws -> LosslessSplit {
-        let row = try Row.fetchOne(db, sql: """
-            SELECT COALESCE(SUM(is_lossless = 1), 0) AS lc,
-                   COALESCE(SUM(is_lossless = 0), 0) AS yc,
-                   COALESCE(SUM(is_lossless IS NULL), 0) AS uc,
-                   COALESCE(SUM(CASE WHEN is_lossless = 1 THEN file_size ELSE 0 END), 0) AS lb,
-                   COALESCE(SUM(CASE WHEN is_lossless = 0 THEN file_size ELSE 0 END), 0) AS yb,
-                   COALESCE(SUM(CASE WHEN is_lossless IS NULL THEN file_size ELSE 0 END), 0) AS ub
-            FROM tracks WHERE disabled = 0
-        """)
-        return LosslessSplit(
-            losslessCount: row?["lc"] ?? 0,
-            lossyCount: row?["yc"] ?? 0,
-            unknownCount: row?["uc"] ?? 0,
-            losslessBytes: row?["lb"] ?? 0,
-            lossyBytes: row?["yb"] ?? 0,
-            unknownBytes: row?["ub"] ?? 0
-        )
-    }
-
-    static func formatSlices(_ db: GRDB.Database) throws -> [LibraryAudioQualityReport.FormatSlice] {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT LOWER(file_format) AS fmt,
-                   COUNT(*) AS cnt,
-                   COALESCE(SUM(file_size), 0) AS bytes
-            FROM tracks WHERE disabled = 0
-            GROUP BY LOWER(file_format)
-            ORDER BY cnt DESC, fmt ASC
-        """)
-        return rows.compactMap { row in
-            guard let fmt: String = row["fmt"], !fmt.isEmpty else { return nil }
-            return LibraryAudioQualityReport.FormatSlice(
-                format: fmt,
-                count: row["cnt"] ?? 0,
-                bytes: row["bytes"] ?? 0
-            )
-        }
-    }
-
-    /// Distribution of a discrete integer column over enabled tracks.
-    /// `where` is a trusted literal from this file, never user input.
-    static func valueSlices(
-        _ db: GRDB.Database,
-        column: String,
-        where condition: String
-    ) throws -> [LibraryAudioQualityReport.ValueSlice] {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT \(column) AS v, COUNT(*) AS cnt
-            FROM tracks
-            WHERE disabled = 0 AND \(column) IS NOT NULL AND \(condition)
-            GROUP BY \(column)
-            ORDER BY cnt DESC, v DESC
-            LIMIT \(LibraryHygieneReport.maxExamples)
-        """)
-        return rows.compactMap { row in
-            guard let value: Int = row["v"] else { return nil }
-            return LibraryAudioQualityReport.ValueSlice(value: value, count: row["cnt"] ?? 0)
-        }
-    }
-
-    static func mixedFormatAlbums(
-        _ db: GRDB.Database
-    ) throws -> (total: Int, examples: [LibraryAudioQualityReport.MixedFormatAlbum]) {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT albums.id AS id,
-                   albums.title AS title,
-                   artists.name AS artist_name,
-                   COUNT(DISTINCT LOWER(tracks.file_format)) AS fmt_count,
-                   GROUP_CONCAT(DISTINCT LOWER(tracks.file_format)) AS fmts
-            FROM albums
-            JOIN tracks ON tracks.album_id = albums.id AND tracks.disabled = 0
-            LEFT JOIN artists ON artists.id = albums.album_artist_id
-            GROUP BY albums.id
-            HAVING fmt_count > 1
-            ORDER BY fmt_count DESC, albums.title ASC
-        """)
-        let examples: [LibraryAudioQualityReport.MixedFormatAlbum] = rows
-            .prefix(LibraryHygieneReport.maxExamples)
-            .compactMap { row in
-                guard let id: Int64 = row["id"] else { return nil }
-                let fmts: String = row["fmts"] ?? ""
-                return LibraryAudioQualityReport.MixedFormatAlbum(
-                    id: id,
-                    albumTitle: row["title"] ?? "",
-                    albumArtistName: row["artist_name"],
-                    formats: fmts.split(separator: ",").map(String.init).sorted()
-                )
+        @inline(__always)
+        mutating func add(_ fmtID: Int) {
+            if fmtID < 64 {
+                self.mask |= 1 << fmtID
+            } else {
+                if self.overflow == nil {
+                    self.overflow = []
+                }
+                self.overflow?.insert(fmtID)
             }
-        return (rows.count, examples)
-    }
-
-    static func truePeakOvers(
-        _ db: GRDB.Database
-    ) throws -> (total: Int, examples: [LibraryAudioQualityReport.TruePeakOverTrack]) {
-        let total = try Int.fetchOne(db, sql: """
-            SELECT COUNT(*) FROM tracks
-            WHERE disabled = 0 AND replaygain_track_peak > 1.0
-        """) ?? 0
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT tracks.id AS id,
-                   tracks.title AS title,
-                   tracks.album_id AS album_id,
-                   albums.title AS album_title,
-                   tracks.replaygain_track_peak AS peak
-            FROM tracks
-            LEFT JOIN albums ON albums.id = tracks.album_id
-            WHERE tracks.disabled = 0 AND tracks.replaygain_track_peak > 1.0
-            ORDER BY tracks.replaygain_track_peak DESC
-            LIMIT \(LibraryHygieneReport.maxExamples)
-        """)
-        let examples: [LibraryAudioQualityReport.TruePeakOverTrack] = rows.compactMap { row in
-            guard let id: Int64 = row["id"], let peak: Double = row["peak"] else { return nil }
-            return LibraryAudioQualityReport.TruePeakOverTrack(
-                id: id,
-                trackTitle: row["title"] ?? "",
-                albumID: row["album_id"],
-                albumTitle: row["album_title"],
-                truePeakLinear: peak
-            )
         }
-        return (total, examples)
+
+        @inline(__always)
+        var distinctCount: Int {
+            self.mask.nonzeroBitCount + (self.overflow?.count ?? 0)
+        }
+
+        func formatIDs() -> [Int] {
+            var out: [Int] = []
+            var remainingMask = self.mask
+            while remainingMask != 0 {
+                let bit = remainingMask.trailingZeroBitCount
+                out.append(bit)
+                remainingMask &= remainingMask &- 1
+            }
+            if let overflow {
+                out.append(contentsOf: overflow)
+            }
+            return out
+        }
     }
 
-    static func unanalysedCount(_ db: GRDB.Database) throws -> Int {
-        try Int.fetchOne(db, sql: """
-            SELECT COUNT(*) FROM tracks
-            WHERE disabled = 0 AND replaygain_track_peak IS NULL
-        """) ?? 0
+    struct PeakCandidate {
+        let id: Int64
+        let peak: Double
     }
 
-    struct ProvenanceCounts {
-        let analysed: Int
-        let unanalysed: Int
-        let suspectedTotal: Int
+    struct SuspectCandidate {
+        let id: Int64
+        let confidence: Double? // nil sorts last in DESC, matching SQLite
     }
 
-    /// Transcode-detection coverage over enabled lossless tracks (ADR-075):
-    /// only lossless files are ever analysed, so they are the denominator.
-    static func provenanceCounts(_ db: GRDB.Database) throws -> ProvenanceCounts {
-        let row = try Row.fetchOne(db, sql: """
-            SELECT COALESCE(SUM(provenance_analysed_at IS NOT NULL), 0) AS analysed,
-                   COALESCE(SUM(provenance_analysed_at IS NULL), 0) AS unanalysed,
-                   COALESCE(SUM(provenance_suspected = 1), 0) AS suspected
-            FROM tracks WHERE disabled = 0 AND is_lossless = 1
-        """)
-        return ProvenanceCounts(
-            analysed: row?["analysed"] ?? 0,
-            unanalysed: row?["unanalysed"] ?? 0,
-            suspectedTotal: row?["suspected"] ?? 0
+    private struct AudioQualityState {
+        let denseAlbumLimit: Int
+        let topLimit = LibraryHygieneReport.maxExamples
+        var albumFormatsDense: [AlbumFormatTracker]
+        var albumFormatsOverflow: [Int64: AlbumFormatTracker] = [:]
+        var interner = ASCIILowerInterner(initialBuckets: 32)
+        var formatCounts = Array(repeating: 0, count: 64)
+        var formatBytes = Array(repeating: Int64(0), count: 64)
+        var sampleRates: [Int: Int] = [:]
+        var sr44 = 0, sr48 = 0, sr88 = 0, sr96 = 0, sr192 = 0
+        var bitDepths: [Int: Int] = [:]
+        var bd16 = 0, bd24 = 0, bd32 = 0
+        var lossyBitrates: [Int: Int] = [:]
+        var fastBitrates = Array(repeating: 0, count: 513)
+        var losslessCount = 0, lossyCount = 0, unknownCount = 0
+        var losslessBytes: Int64 = 0, lossyBytes: Int64 = 0, unknownBytes: Int64 = 0
+        var truePeakOverCount = 0
+        var peakTop: [PeakCandidate] = []
+        var minPeakInTop = -Double.infinity
+        var unanalysedTrackCount = 0
+        var provenanceAnalysed = 0
+        var provenanceUnanalysed = 0
+        var suspectedTranscodeCount = 0
+        var suspectCandidates: [SuspectCandidate] = []
+    }
+
+    static func computeAudioQuality(_ db: GRDB.Database) throws -> LibraryAudioQualityReport {
+        let maxAlbumHint = try Self.maxRowID(db, table: "albums")
+        let denseLimit = min(max(maxAlbumHint + 1, 64), 500_001)
+        var state = AudioQualityState(
+            denseAlbumLimit: denseLimit,
+            albumFormatsDense: Array(repeating: AlbumFormatTracker(), count: denseLimit)
+        )
+        state.sampleRates.reserveCapacity(16)
+        state.bitDepths.reserveCapacity(8)
+        state.lossyBitrates.reserveCapacity(32)
+        state.peakTop.reserveCapacity(state.topLimit + 1)
+
+        try Self.forEachRow(
+            db,
+            sql: """
+            SELECT id, is_lossless, file_size, file_format, sample_rate, bit_depth,
+                   bitrate, album_id, replaygain_track_peak, provenance_analysed_at,
+                   provenance_suspected, provenance_confidence
+            FROM tracks WHERE disabled = 0
+            """
+        ) { stmt in
+            Self.ingestAudioQualityRow(stmt, into: &state)
+        }
+        Self.mergeFastBuckets(into: &state)
+        return try Self.finalizeAudioQuality(db, state: state)
+    }
+
+    private static func finalizeAudioQuality(
+        _ db: GRDB.Database,
+        state: AudioQualityState
+    ) throws -> LibraryAudioQualityReport {
+        var formats = (0 ..< state.interner.count).compactMap { fmtID -> LibraryAudioQualityReport.FormatSlice? in
+            state.formatCounts[fmtID] > 0
+                ? .init(format: state.interner.strings[fmtID], count: state.formatCounts[fmtID], bytes: state.formatBytes[fmtID])
+                : nil
+        }
+        formats.sort { $0.count != $1.count ? $0.count > $1.count : Self.binaryPrecedes($0.format, $1.format) }
+        let mixed = try Self.resolveMixedFormatAlbums(
+            db,
+            dense: state.albumFormatsDense,
+            overflow: state.albumFormatsOverflow,
+            interner: state.interner
+        )
+        let overs = try Self.resolveTruePeakOvers(db, candidates: state.peakTop)
+        let suspects = try Self.resolveSuspectedTranscodes(db, candidates: state.suspectCandidates)
+        return LibraryAudioQualityReport(
+            losslessCount: state.losslessCount,
+            lossyCount: state.lossyCount,
+            unknownCount: state.unknownCount,
+            losslessBytes: state.losslessBytes,
+            lossyBytes: state.lossyBytes,
+            unknownBytes: state.unknownBytes,
+            formats: formats,
+            sampleRates: Self.sortedValueSlices(state.sampleRates),
+            bitDepths: Self.sortedValueSlices(state.bitDepths),
+            lossyBitrates: Self.sortedValueSlices(state.lossyBitrates),
+            mixedFormatAlbumCount: mixed.total,
+            mixedFormatAlbums: mixed.examples,
+            truePeakOverCount: state.truePeakOverCount,
+            truePeakOvers: overs,
+            unanalysedTrackCount: state.unanalysedTrackCount,
+            provenanceAnalysedCount: state.provenanceAnalysed,
+            provenanceUnanalysedCount: state.provenanceUnanalysed,
+            suspectedTranscodeCount: state.suspectedTranscodeCount,
+            suspectedTranscodes: suspects
         )
     }
 
-    static func suspectedTranscodes(
-        _ db: GRDB.Database
-    ) throws -> [LibraryAudioQualityReport.SuspectedTranscodeTrack] {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT tracks.id AS id,
-                   tracks.title AS title,
-                   tracks.album_id AS album_id,
-                   albums.title AS album_title,
-                   tracks.provenance_confidence AS confidence,
-                   tracks.provenance_shelf_hz AS shelf_hz
-            FROM tracks
-            LEFT JOIN albums ON albums.id = tracks.album_id
-            WHERE tracks.disabled = 0 AND tracks.provenance_suspected = 1
-            ORDER BY tracks.provenance_confidence DESC, tracks.title ASC
-            LIMIT \(LibraryHygieneReport.maxExamples)
-        """)
-        return rows.compactMap { row in
-            guard let id: Int64 = row["id"] else { return nil }
-            return LibraryAudioQualityReport.SuspectedTranscodeTrack(
-                id: id,
-                trackTitle: row["title"] ?? "",
-                albumID: row["album_id"],
-                albumTitle: row["album_title"],
-                confidence: row["confidence"] ?? 0,
-                shelfFrequencyHz: row["shelf_hz"]
-            )
+    private static func ingestAudioQualityRow(_ stmt: OpaquePointer, into state: inout AudioQualityState) {
+        let id = sqlite3_column_int64(stmt, 0)
+        let fileSize = sqlite3_column_type(stmt, 2) != SQLITE_NULL ? sqlite3_column_int64(stmt, 2) : 0
+        let isLosslessFlag = Self.recordLosslessFlag(stmt, fileSize: fileSize, into: &state)
+        let fmtID = Self.recordFormat(stmt, fileSize: fileSize, into: &state)
+        Self.recordAudioSpecs(stmt, isLosslessFlag: isLosslessFlag, into: &state)
+
+        if fmtID >= 0, sqlite3_column_type(stmt, 7) != SQLITE_NULL {
+            let albumID = sqlite3_column_int64(stmt, 7)
+            if albumID >= 0, albumID < Int64(state.denseAlbumLimit) {
+                state.albumFormatsDense[Int(albumID)].add(fmtID)
+            } else {
+                state.albumFormatsOverflow[albumID, default: AlbumFormatTracker()].add(fmtID)
+            }
+        }
+        Self.recordPeak(stmt, id: id, into: &state)
+        Self.recordProvenance(stmt, id: id, isLosslessFlag: isLosslessFlag, into: &state)
+    }
+
+    private static func recordLosslessFlag(_ stmt: OpaquePointer, fileSize: Int64, into state: inout AudioQualityState) -> Int {
+        guard sqlite3_column_type(stmt, 1) != SQLITE_NULL else {
+            state.unknownCount &+= 1
+            state.unknownBytes &+= fileSize
+            return -1
+        }
+        let flag = sqlite3_column_int64(stmt, 1)
+        if flag == 1 {
+            state.losslessCount &+= 1
+            state.losslessBytes &+= fileSize
+            return 1
+        }
+        if flag == 0 {
+            state.lossyCount &+= 1
+            state.lossyBytes &+= fileSize
+            return 0
+        }
+        return -2
+    }
+
+    private static func recordFormat(_ stmt: OpaquePointer, fileSize: Int64, into state: inout AudioQualityState) -> Int {
+        guard sqlite3_column_type(stmt, 3) != SQLITE_NULL else { return -1 }
+        let len = Int(sqlite3_column_bytes(stmt, 3))
+        let fmtID = state.interner.intern(UnsafeBufferPointer(start: sqlite3_column_text(stmt, 3), count: len))
+        if fmtID >= state.formatCounts.count {
+            state.formatCounts.append(contentsOf: repeatElement(0, count: fmtID - state.formatCounts.count + 16))
+            state.formatBytes.append(contentsOf: repeatElement(0, count: fmtID - state.formatBytes.count + 16))
+        }
+        if len > 0 {
+            state.formatCounts[fmtID] &+= 1
+            state.formatBytes[fmtID] &+= fileSize
+        }
+        return fmtID
+    }
+
+    private static func recordAudioSpecs(_ stmt: OpaquePointer, isLosslessFlag: Int, into state: inout AudioQualityState) {
+        if sqlite3_column_type(stmt, 4) != SQLITE_NULL {
+            let sr = Int(sqlite3_column_int64(stmt, 4))
+            switch sr {
+            case 44100:
+                state.sr44 &+= 1
+
+            case 48000:
+                state.sr48 &+= 1
+
+            case 88200:
+                state.sr88 &+= 1
+
+            case 96000:
+                state.sr96 &+= 1
+
+            case 192_000:
+                state.sr192 &+= 1
+
+            default:
+                state.sampleRates[sr, default: 0] &+= 1
+            }
+        }
+        if sqlite3_column_type(stmt, 5) != SQLITE_NULL {
+            let bd = Int(sqlite3_column_int64(stmt, 5))
+            switch bd {
+            case 16:
+                state.bd16 &+= 1
+
+            case 24:
+                state.bd24 &+= 1
+
+            case 32:
+                state.bd32 &+= 1
+
+            default:
+                state.bitDepths[bd, default: 0] &+= 1
+            }
+        }
+        if isLosslessFlag == 0, sqlite3_column_type(stmt, 6) != SQLITE_NULL {
+            let br = Int(sqlite3_column_int64(stmt, 6))
+            if br >= 0, br <= 512 {
+                state.fastBitrates[br] &+= 1
+            } else {
+                state.lossyBitrates[br, default: 0] &+= 1
+            }
+        }
+    }
+
+    private static func recordPeak(_ stmt: OpaquePointer, id: Int64, into state: inout AudioQualityState) {
+        guard sqlite3_column_type(stmt, 8) != SQLITE_NULL else {
+            state.unanalysedTrackCount &+= 1
+            return
+        }
+        let peak = sqlite3_column_double(stmt, 8)
+        guard peak > 1.0 else { return }
+        state.truePeakOverCount &+= 1
+        guard state.peakTop.count < state.topLimit || peak > state.minPeakInTop else { return }
+        var insertAt = state.peakTop.count
+        while insertAt > 0, peak > state.peakTop[insertAt - 1].peak {
+            insertAt &-= 1
+        }
+        state.peakTop.insert(PeakCandidate(id: id, peak: peak), at: insertAt)
+        if state.peakTop.count > state.topLimit {
+            state.peakTop.removeLast()
+        }
+        if state.peakTop.count == state.topLimit {
+            state.minPeakInTop = state.peakTop[state.topLimit - 1].peak
+        }
+    }
+
+    private static func recordProvenance(_ stmt: OpaquePointer, id: Int64, isLosslessFlag: Int, into state: inout AudioQualityState) {
+        let suspected = sqlite3_column_type(stmt, 10) != SQLITE_NULL && sqlite3_column_int64(stmt, 10) == 1
+        if isLosslessFlag == 1 {
+            if sqlite3_column_type(stmt, 9) != SQLITE_NULL {
+                state.provenanceAnalysed &+= 1
+            } else {
+                state.provenanceUnanalysed &+= 1
+            }
+            if suspected {
+                state.suspectedTranscodeCount &+= 1
+            }
+        }
+        if suspected {
+            state.suspectCandidates.append(SuspectCandidate(id: id, confidence: Self.columnOptionalDouble(stmt, 11)))
+        }
+    }
+
+    private static func mergeFastBuckets(into state: inout AudioQualityState) {
+        if state.sr44 > 0 {
+            state.sampleRates[44100, default: 0] &+= state.sr44
+        }
+        if state.sr48 > 0 {
+            state.sampleRates[48000, default: 0] &+= state.sr48
+        }
+        if state.sr88 > 0 {
+            state.sampleRates[88200, default: 0] &+= state.sr88
+        }
+        if state.sr96 > 0 {
+            state.sampleRates[96000, default: 0] &+= state.sr96
+        }
+        if state.sr192 > 0 {
+            state.sampleRates[192_000, default: 0] &+= state.sr192
+        }
+        if state.bd16 > 0 {
+            state.bitDepths[16, default: 0] &+= state.bd16
+        }
+        if state.bd24 > 0 {
+            state.bitDepths[24, default: 0] &+= state.bd24
+        }
+        if state.bd32 > 0 {
+            state.bitDepths[32, default: 0] &+= state.bd32
+        }
+        for br in 0 ... 512 where state.fastBitrates[br] > 0 {
+            state.lossyBitrates[br, default: 0] &+= state.fastBitrates[br]
         }
     }
 }
