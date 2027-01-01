@@ -10,12 +10,6 @@ import Observability
 /// which `PodcastService` fills from the body `fetch(_:)` hands back (#608).
 public actor ChaptersFetcher {
     private static let cacheCap = 64
-    private static let defaultSession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.urlCache = nil
-        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: cfg)
-    }()
 
     private let http: any HTTPClient
     private let maxBytes: Int
@@ -24,8 +18,8 @@ public actor ChaptersFetcher {
 
     /// Creates a fetcher with an empty in-memory cache. `maxBytes` is the
     /// size cap for a chapters document, 1 MB by default.
-    public init(http: (any HTTPClient)? = nil, maxBytes: Int = 1024 * 1024) {
-        self.http = http ?? Self.defaultSession
+    public init(http: any HTTPClient = URLSession.shared, maxBytes: Int = 1024 * 1024) {
+        self.http = http
         self.maxBytes = maxBytes
     }
 
