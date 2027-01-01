@@ -36,25 +36,33 @@ public enum FileWalker {
             .contentModificationDateKey,
         ]
 
+        private let rootURL: URL
+        private var didStart = false
         private var stack: [FileManager.DirectoryEnumerator] = []
         private var singleFile: URL?
         private let supportedExtensions: Set<String>
         private let iCloudDownload: Bool
 
         init(rootURL: URL, supportedExtensions: Set<String>, iCloudDownload: Bool) {
+            self.rootURL = rootURL
             self.supportedExtensions = supportedExtensions
             self.iCloudDownload = iCloudDownload
+        }
+
+        private func startIfNeeded() {
+            guard !self.didStart else { return }
+            self.didStart = true
             let fm = FileManager.default
             var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: rootURL.path, isDirectory: &isDir) else { return }
+            guard fm.fileExists(atPath: self.rootURL.path, isDirectory: &isDir) else { return }
             if !isDir.boolValue {
-                if supportedExtensions.contains(rootURL.pathExtension.lowercased()) {
-                    self.singleFile = rootURL
+                if self.supportedExtensions.contains(self.rootURL.pathExtension.lowercased()) {
+                    self.singleFile = self.rootURL
                 }
                 return
             }
             if let enumerator = fm.enumerator(
-                at: rootURL,
+                at: self.rootURL,
                 includingPropertiesForKeys: Self.resourceKeys,
                 options: [.skipsSubdirectoryDescendants]
             ) {
@@ -63,6 +71,11 @@ public enum FileWalker {
         }
 
         func nextURL() -> URL? {
+            if Task.isCancelled {
+                self.stack.removeAll(keepingCapacity: false)
+                return nil
+            }
+            self.startIfNeeded()
             if let single = self.singleFile {
                 self.singleFile = nil
                 return single
