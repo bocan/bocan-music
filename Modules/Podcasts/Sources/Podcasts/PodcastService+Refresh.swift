@@ -37,8 +37,7 @@ public extension PodcastService {
         let parsed = try parser.parse(data, sourceURL: feedURL)
 
         // Count existing GUIDs to determine how many episodes are new.
-        let existingEpisodes = try await episodeRepo.fetchForPodcast(podcastID: podcastID)
-        let existingGUIDs = Set(existingEpisodes.map(\.guid))
+        let existingGUIDs = try await episodeRepo.fetchGUIDs(podcastID: podcastID)
         let newGUIDs = Set(parsed.episodes.map(\.guid)).subtracting(existingGUIDs)
 
         // Upsert channel (preserves user-owned fields via upsertByFeedURL).

@@ -48,11 +48,13 @@ public struct AutoDownloadCoordinator: Sendable {
         }
         guard podcast.autoDownload else { return }
 
-        let newGUIDs = Set(outcome.newEpisodeGUIDs)
         let episodes: [PodcastEpisode]
         do {
             // Newest first; the manager orders downloads by this list.
-            episodes = try await self.episodeRepo.fetchForPodcast(podcastID: podcastID)
+            episodes = try await self.episodeRepo.fetchByGUIDs(
+                podcastID: podcastID,
+                guids: outcome.newEpisodeGUIDs
+            )
         } catch {
             self.log.warning(
                 "autoDownload.fetchEpisodesFailed",
@@ -62,7 +64,7 @@ public struct AutoDownloadCoordinator: Sendable {
         }
 
         var enqueued = 0
-        for episode in episodes where newGUIDs.contains(episode.guid) {
+        for episode in episodes {
             if enqueued >= self.newestN {
                 break
             }
