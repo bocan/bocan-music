@@ -32,12 +32,12 @@ struct QueueCursorState: Codable, Sendable, Equatable {
     var shuffleState: ShuffleState
 
     init(
-        version: Int = QueuePersistence.currentSchemaVersion,
         queueToken: UUID?,
         currentItemID: UUID?,
         currentIndex: Int?,
         repeatMode: RepeatMode,
-        shuffleState: ShuffleState
+        shuffleState: ShuffleState,
+        version: Int = QueuePersistence.currentSchemaVersion
     ) {
         self.version = version
         self.queueToken = queueToken

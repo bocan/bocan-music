@@ -41,10 +41,10 @@ extension QueuePlayer {
                 let repeatMode = await queue.repeatMode
                 let shuffleState = await queue.shuffleState
                 await self.persistence.scheduleCursorSave(
-                    currentItemID: currentItemID,
                     currentIndex: currentIndex,
                     repeatMode: repeatMode,
-                    shuffleState: shuffleState
+                    shuffleState: shuffleState,
+                    currentItemID: currentItemID
                 )
 
             case .full:

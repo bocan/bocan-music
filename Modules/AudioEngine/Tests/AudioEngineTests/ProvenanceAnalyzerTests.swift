@@ -204,9 +204,8 @@ struct ProvenanceAnalyzerTests {
         let decoder = try DecoderFactory.make(for: url, qos: .utility)
         let outcome = try await ProvenanceAnalyzer.streamSpectrumDB(
             decoder: decoder,
-            windowSeconds: 1,
-            makeAccumulator: { _ in nil }
-        )
+            windowSeconds: 1
+        ) { _ in nil }
         await decoder.close()
         guard case .setupFailed = outcome else {
             Issue.record("expected .setupFailed, got \(outcome)")

@@ -241,19 +241,21 @@ struct NowPlayingTests {
         return url
     }
 
-    private func decodeImage(_ data: Data) throws -> (
-        type: String?,
-        width: Int,
-        height: Int,
-        alphaInfo: CGImageAlphaInfo
-    ) {
+    private struct DecodedImage {
+        let type: String?
+        let width: Int
+        let height: Int
+        let alphaInfo: CGImageAlphaInfo
+    }
+
+    private func decodeImage(_ data: Data) throws -> DecodedImage {
         let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
         let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
-        return (
-            CGImageSourceGetType(source) as String?,
-            image.width,
-            image.height,
-            image.alphaInfo
+        return DecodedImage(
+            type: CGImageSourceGetType(source) as String?,
+            width: image.width,
+            height: image.height,
+            alphaInfo: image.alphaInfo
         )
     }
 

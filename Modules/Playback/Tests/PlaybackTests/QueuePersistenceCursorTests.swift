@@ -140,10 +140,10 @@ struct QueuePersistenceCursorTests {
         )
         await persistence.awaitPendingSaveForTesting()
         await persistence.scheduleCursorSave(
-            currentItemID: currentItemID ?? items[cursorIndex].id,
             currentIndex: cursorIndex,
             repeatMode: .all,
-            shuffleState: .off
+            shuffleState: .off,
+            currentItemID: currentItemID ?? items[cursorIndex].id
         )
         await persistence.awaitPendingSaveForTesting()
 
@@ -274,10 +274,10 @@ struct QueuePersistenceCursorTests {
         )
         await persistence.awaitPendingSaveForTesting()
         await persistence.scheduleCursorSave(
-            currentItemID: items[2].id,
             currentIndex: 2,
             repeatMode: .all,
-            shuffleState: .on(seed: 3)
+            shuffleState: .on(seed: 3),
+            currentItemID: items[2].id
         )
         await persistence.awaitPendingSaveForTesting()
 
@@ -384,10 +384,10 @@ struct QueuePersistenceCursorTests {
         )
         await persistence.awaitPendingSaveForTesting()
         await persistence.scheduleCursorSave(
-            currentItemID: items[2].id,
             currentIndex: 2,
             repeatMode: .all,
-            shuffleState: .off
+            shuffleState: .off,
+            currentItemID: items[2].id
         )
         await persistence.awaitPendingSaveForTesting()
 
