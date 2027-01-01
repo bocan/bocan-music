@@ -86,13 +86,13 @@ public enum FileWalker {
 
         private func inspect(_ child: URL) -> URL? {
             let name = child.lastPathComponent
-            if name.hasPrefix(".") {
-                return nil
-            }
             if name.hasSuffix(".icloud") {
                 if self.iCloudDownload {
                     FileWalker.requestICloudDownload(ofPlaceholder: child, named: name)
                 }
+                return nil
+            }
+            if name.hasPrefix(".") {
                 return nil
             }
             let resourceValues = try? child.resourceValues(

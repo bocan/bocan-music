@@ -69,6 +69,23 @@ struct FileWalkerTests {
         #expect(found[0].lastPathComponent == "real.mp3")
     }
 
+    @Test("requests download for iCloud placeholders when enabled, then skips them")
+    func requestsICloudDownloadForPlaceholders() async throws {
+        let dir = try self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try self.write(".pending.mp3.icloud", to: dir)
+        var found: [URL] = []
+        for await url in FileWalker.walk(
+            dir,
+            supportedExtensions: ["mp3"],
+            iCloudDownload: true
+        ) {
+            found.append(url)
+        }
+        #expect(found.isEmpty)
+    }
+
     @Test("skips unsupported extensions")
     func skipsUnsupportedExtensions() async throws {
         let dir = try makeTempDir()
