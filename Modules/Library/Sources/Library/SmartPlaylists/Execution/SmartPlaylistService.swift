@@ -205,7 +205,7 @@ public actor SmartPlaylistService {
             // (8 B/row vs ~3,500 B/row = ~437× less memory for snapshot playlists).
             let trackIDs = try Int64.fetchAll(
                 db,
-                sql: "SELECT id FROM (\(compiled.selectSQL))",
+                sql: compiled.observationRegionSQL,
                 arguments: compiled.arguments
             )
             try db.execute(
