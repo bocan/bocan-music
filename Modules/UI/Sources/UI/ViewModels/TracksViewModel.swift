@@ -139,7 +139,7 @@ public final class TracksViewModel {
         self.isLoading = true
         self.log.debug("tracks.load.start", [:])
         do {
-            async let fetchedTask = self.repository.fetchAll()
+            async let fetchedTask = self.repository.fetchAllForList()
             async let lookupsTask: Void = self.refreshNameLookups()
             let fetched = try await fetchedTask
             await lookupsTask
@@ -156,7 +156,7 @@ public final class TracksViewModel {
     public func load(albumID: Int64) async {
         self.isLoading = true
         do {
-            let fetched = try await self.repository.fetchAll(albumID: albumID)
+            let fetched = try await self.repository.fetchAllForList(albumID: albumID)
             await self.ensureNameLookups(for: fetched)
             self.rebuildAllRows(from: fetched)
             // Preserve the disc/track ordering returned by the database.
@@ -171,7 +171,7 @@ public final class TracksViewModel {
     public func load(artistID: Int64) async {
         self.isLoading = true
         do {
-            let fetched = try await self.repository.fetchAll(artistID: artistID)
+            let fetched = try await self.repository.fetchAllForList(artistID: artistID)
             await self.ensureNameLookups(for: fetched)
             self.rebuildAllRows(from: fetched)
             self.applyFilter()
@@ -185,7 +185,7 @@ public final class TracksViewModel {
     public func load(genre: String) async {
         self.isLoading = true
         do {
-            let fetched = try await self.repository.fetchAll(genre: genre)
+            let fetched = try await self.repository.fetchAllForList(genre: genre)
             await self.ensureNameLookups(for: fetched)
             self.rebuildAllRows(from: fetched)
             self.applyFilter()
@@ -199,7 +199,7 @@ public final class TracksViewModel {
     public func load(composer: String) async {
         self.isLoading = true
         do {
-            let fetched = try await self.repository.fetchAll(composer: composer)
+            let fetched = try await self.repository.fetchAllForList(composer: composer)
             await self.ensureNameLookups(for: fetched)
             self.rebuildAllRows(from: fetched)
             self.applyFilter()
