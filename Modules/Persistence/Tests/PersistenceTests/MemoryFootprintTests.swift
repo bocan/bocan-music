@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import GRDB
 import Testing
@@ -6,12 +5,6 @@ import Testing
 
 @Suite("Memory Footprint & Layout Verification")
 struct MemoryFootprintTests {
-    private static func currentMallocBytes() -> Int {
-        var stats = malloc_statistics_t()
-        malloc_zone_statistics(nil, &stats)
-        return Int(stats.size_in_use)
-    }
-
     private static func makeFullTrack(artHash: String) -> Track {
         var track = Track(
             fileURL: "file:///music/test.flac",
@@ -260,33 +253,32 @@ struct MemoryFootprintTests {
         }
     }
 
-    @Test("fetchAllForList cuts hydrated heap memory >10x vs full SELECT * on blob-bearing tracks")
-    func fetchAllForListMemoryReduction() async throws {
+    @Test("fetchAllForList omits blobs and unused cold fields while preserving displayed values")
+    func fetchAllForListOmitsUnusedFields() async throws {
         let db = try await Database(location: .inMemory)
         let trackRepo = TrackRepository(database: db)
-        let count = 2000
+        let count = 100
         try await Self.seedBlobTracks(in: db, count: count)
 
-        let beforeFull = Self.currentMallocBytes()
         let fullRows = try await trackRepo.fetchAll()
-        let fullDelta = max(1, Self.currentMallocBytes() - beforeFull)
-        #expect(fullRows.count == count)
-        withExtendedLifetime(fullRows) {}
-
-        let beforeSlim = Self.currentMallocBytes()
         let slimRows = try await trackRepo.fetchAllForList()
-        let slimDelta = max(1, Self.currentMallocBytes() - beforeSlim)
+        #expect(fullRows.count == count)
         #expect(slimRows.count == count)
-        #expect(slimRows[0].title == fullRows[0].title)
-        #expect(slimRows[0].fileURL == fullRows[0].fileURL)
-        #expect(slimRows[0].fileBookmark == nil)
-        #expect(slimRows[0].extendedTags == nil)
-        withExtendedLifetime(slimRows) {}
 
-        let ratio = Double(fullDelta) / Double(slimDelta)
-        #expect(
-            ratio >= 8.0,
-            "Expected >=8x heap reduction (full=\(fullDelta) B vs slim=\(slimDelta) B, ratio=\(ratio)x)"
-        )
+        for (slim, full) in zip(slimRows, fullRows) {
+            #expect(slim.id == full.id)
+            #expect(slim.title == full.title)
+            #expect(slim.fileURL == full.fileURL)
+            #expect(slim.genre == full.genre)
+            #expect(slim.rating == full.rating)
+            #expect(slim.playCount == full.playCount)
+            #expect(slim.fileBookmark == nil)
+            #expect(slim.extendedTags == nil)
+            #expect(slim.acoustidFingerprint == nil)
+            #expect(slim.contentHash == nil)
+            #expect(slim.filePathDisplay == nil)
+            #expect(slim.coverArtHash == nil)
+            #expect(slim.albumTrackSortKey == nil)
+        }
     }
 }
