@@ -56,7 +56,8 @@ actor ArtworkLoader {
 
     private let log = AppLogger.make(.ui)
 
-    private init() {
+    /// Internal so tests can create isolated loaders; production uses ``shared``.
+    init() {
         let source = DispatchSource.makeMemoryPressureSource(
             eventMask: [.warning, .critical],
             queue: DispatchQueue.global(qos: .utility)
