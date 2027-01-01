@@ -335,6 +335,36 @@ struct QueuePersistenceCursorTests {
         #expect(QueuePlayer.persistenceAction(for: .moved(fromIndex: 0, toIndex: 1)) == .full)
     }
 
+    @Test("legacy v1 migration removes stale cursor records")
+    func legacyMigrationClearsCursorKeys() async throws {
+        let db = try await Database(location: .inMemory)
+        let repo = SettingsRepository(database: db)
+        let persistence = QueuePersistence(database: db, debounce: .milliseconds(1))
+        let legacy = LegacyEmptyQueuePayload(
+            items: [],
+            currentIndex: nil,
+            repeatMode: .off,
+            shuffleState: .off
+        )
+        try await repo.set(legacy, for: QueuePersistence.settingsKeyV1)
+        let cursor = QueueCursorState(
+            queueToken: UUID(),
+            currentItemID: nil,
+            currentIndex: nil,
+            repeatMode: .all,
+            shuffleState: .off
+        )
+        try await repo.set(cursor, for: QueuePersistence.settingsKeyCursor)
+        try await repo.set(cursor, for: QueuePersistence.legacyCursorKey)
+
+        let restored = try #require(await persistence.restore())
+        #expect(restored.items.isEmpty)
+        #expect(restored.schemaWarning == nil)
+        #expect(try await repo.get(QueueCursorState.self, for: QueuePersistence.settingsKeyCursor) == nil)
+        #expect(try await repo.get(QueueCursorState.self, for: QueuePersistence.legacyCursorKey) == nil)
+        #expect(try await repo.get(Data.self, for: QueuePersistence.settingsKeyV1) == nil)
+    }
+
     @Test("restoring an old blob strips embedded local bookmark bytes")
     func restoreStripsOldLocalBookmarkBytes() async throws {
         let db = try await Database(location: .inMemory)
@@ -401,6 +431,13 @@ struct QueuePersistenceCursorTests {
         #expect(restored.currentIndex == 1)
         #expect(restored.repeatMode == .off)
     }
+}
+
+private struct LegacyEmptyQueuePayload: Codable, Sendable {
+    let items: [CursorAnyJSON]
+    let currentIndex: Int?
+    let repeatMode: RepeatMode
+    let shuffleState: ShuffleState
 }
 
 private struct FutureQueuePayload: Codable, Sendable {
