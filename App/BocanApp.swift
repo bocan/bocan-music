@@ -388,13 +388,6 @@ struct BocanApp: App {
 
         Self.registerDefaults()
 
-        // Bound URLCache.shared explicitly so shared-session traffic (MusicBrainz,
-        // Wikipedia, feeds, streams) cannot grow unboundedly in memory.
-        URLCache.shared = URLCache(
-            memoryCapacity: 4 * 1024 * 1024,
-            diskCapacity: 32 * 1024 * 1024
-        )
-
         // "scrobble.showRecentSheet" is a transient menu-to-strip signal
         // (BocanCommands sets it, NowPlayingStrip presents the sheet on it).
         // Clear any value persisted by a previous session so the sheet does
