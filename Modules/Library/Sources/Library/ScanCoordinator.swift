@@ -63,7 +63,10 @@ actor ScanCoordinator {
         emit(.started(rootCount: roots.count))
         self.log.debug("scan.start", ["roots": roots.count, "mode": "\(mode)"])
 
-        guard await self.seedChangeDetector(roots: roots, start: start, emit: emit) else { return }
+        guard await self.seedChangeDetector(roots: roots, start: start, emit: emit) else {
+            await self.database.releaseMemory()
+            return
+        }
 
         let supported = TagReader.supportedExtensions
         let concurrency = min(ProcessInfo.processInfo.activeProcessorCount, 4)
@@ -77,7 +80,10 @@ actor ScanCoordinator {
         await self.relinker.endScan()
 
         self.log.debug("scan.walk.end", ["results": results.count])
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else {
+            await self.database.releaseMemory()
+            return
+        }
 
         for result in results {
             counts.add(result)
@@ -100,6 +106,7 @@ actor ScanCoordinator {
             errors: counts.errors,
             duration: elapsed
         )))
+        await self.database.releaseMemory()
     }
 
     struct PreparedTrack: Sendable {

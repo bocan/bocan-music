@@ -8,6 +8,7 @@ import Persistence
 public struct ListeningHistoryImporter: Sendable {
     // MARK: - Properties
 
+    private let database: Database
     private let repository: ListenImportRepository
     private let log = AppLogger.make(.library)
 
@@ -19,6 +20,7 @@ public struct ListeningHistoryImporter: Sendable {
 
     /// Creates an importer writing through `database`.
     public init(database: Database) {
+        self.database = database
         self.repository = ListenImportRepository(database: database)
     }
 
@@ -100,6 +102,7 @@ public struct ListeningHistoryImporter: Sendable {
             "overlapRemoved": summary.overlapRemoved,
             "ms": -start.timeIntervalSinceNow * 1000,
         ])
+        await self.database.releaseMemory()
         return summary
     }
 }
