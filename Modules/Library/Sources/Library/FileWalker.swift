@@ -159,118 +159,6 @@ public enum FileWalker {
 
     private static let log = AppLogger.make(.library)
 
-    private static func enumerate(
-        _ url: URL,
-        extensions supportedExtensions: Set<String>,
-        iCloudDownload: Bool,
-        yield: (URL) -> Void
-    ) {
-        // Cooperative cancellation: the owning scan can be cancelled mid-walk
-        // (app backgrounded, library re-pointed). Bail before doing more work.
-        if Task.isCancelled {
-            return
-        }
-
-        let fm = FileManager.default
-
-        // If the root itself is a supported audio file, yield it directly.
-        var isDir: ObjCBool = false
-        let exists = fm.fileExists(atPath: url.path, isDirectory: &isDir)
-        guard exists else { return }
-
-        if !isDir.boolValue {
-            let ext = url.pathExtension.lowercased()
-            if supportedExtensions.contains(ext) {
-                yield(url)
-            }
-            return
-        }
-
-        guard let enumerator = fm.enumerator(
-            at: url,
-            includingPropertiesForKeys: [
-                .isDirectoryKey,
-                .isHiddenKey,
-                .isSymbolicLinkKey,
-                .isPackageKey,
-                .fileSizeKey,
-                // Prefetched so ScanCoordinator.importOne can read size + mtime
-                // straight from the URL cache instead of a second stat(2). #278.
-                .contentModificationDateKey,
-            ],
-            options: [.skipsSubdirectoryDescendants]
-        ) else { return }
-
-        for case let child as URL in enumerator {
-            // Cooperative cancellation inside the per-child loop: a single
-            // directory can hold thousands of entries, so check every iteration.
-            if Task.isCancelled {
-                return
-            }
-
-            self.visit(child, extensions: supportedExtensions, iCloudDownload: iCloudDownload, yield: yield)
-        }
-    }
-
-    /// Handles one entry of a directory: skips it, recurses into it, or
-    /// yields it when it is a supported audio file.
-    private static func visit(
-        _ child: URL,
-        extensions supportedExtensions: Set<String>,
-        iCloudDownload: Bool,
-        yield: (URL) -> Void
-    ) {
-        let name = child.lastPathComponent
-        // Skip hidden
-        if name.hasPrefix(".") {
-            return
-        }
-        // iCloud placeholder: optionally request download, then skip.
-        if name.hasSuffix(".icloud") {
-            if iCloudDownload {
-                self.requestICloudDownload(ofPlaceholder: child, named: name)
-            }
-            return
-        }
-
-        let resourceValues = try? child.resourceValues(
-            forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey, .isHiddenKey]
-        )
-        let isDirectory = resourceValues?.isDirectory ?? false
-        let isPackage = resourceValues?.isPackage ?? false
-        let isSymlink = resourceValues?.isSymbolicLink ?? false
-        let isHidden = resourceValues?.isHidden ?? false
-
-        if isHidden {
-            return
-        }
-
-        // Skip broken symlinks (resolve to target; skip if target doesn't exist)
-        if isSymlink {
-            let target = child.resolvingSymlinksInPath()
-            guard FileManager.default.fileExists(atPath: target.path) else { return }
-        }
-
-        if isDirectory {
-            if isPackage {
-                return
-            } // skip .app etc.
-            // Recurse
-            self.enumerate(
-                child,
-                extensions: supportedExtensions,
-                iCloudDownload: iCloudDownload,
-                yield: yield
-            )
-            return
-        }
-
-        // File: check extension
-        let ext = child.pathExtension.lowercased()
-        guard supportedExtensions.contains(ext) else { return }
-        yield(child)
-    }
-
     /// Asks iCloud to download the file behind the placeholder `child`.
     private static func requestICloudDownload(ofPlaceholder child: URL, named name: String) {
         let fm = FileManager.default
@@ -289,14 +177,20 @@ public enum FileWalker {
         }
     }
 
-    /// Test hook: runs the recursive enumeration synchronously in the current
-    /// task context (no detached task) and returns the URLs it yields. Lets the
-    /// cancellation regression test observe `enumerate`'s cooperative bail
-    /// directly, without the `AsyncStream` consumer's own cancellation masking
-    /// it. See #265.
+    /// Test hook: drains the production cursor synchronously in the current
+    /// task context. Lets the cancellation regression test observe the cursor's
+    /// cooperative bail directly, without the `AsyncStream` consumer's own
+    /// cancellation masking it. See #265.
     static func collectForTesting(_ url: URL, extensions: Set<String>) -> [URL] {
+        let cursor = DirectoryCursor(
+            rootURL: url,
+            supportedExtensions: extensions,
+            iCloudDownload: false
+        )
         var out: [URL] = []
-        self.enumerate(url, extensions: extensions, iCloudDownload: false) { out.append($0) }
+        while let next = cursor.nextURL() {
+            out.append(next)
+        }
         return out
     }
 }

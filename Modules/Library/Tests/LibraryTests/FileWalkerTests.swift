@@ -119,6 +119,86 @@ struct FileWalkerTests {
         #expect(found.count == 2)
     }
 
+    @Test("skips hidden directories")
+    func skipsHiddenDirectories() async throws {
+        let dir = try self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let hidden = dir.appendingPathComponent(".hidden", isDirectory: true)
+        try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: true)
+        try self.write("inside.mp3", to: hidden)
+        try self.write("visible.mp3", to: dir)
+
+        var found: [URL] = []
+        for await url in FileWalker.walk(dir, supportedExtensions: ["mp3"]) {
+            found.append(url)
+        }
+        #expect(found.map(\.lastPathComponent) == ["visible.mp3"])
+    }
+
+    @Test("skips package directories")
+    func skipsPackages() async throws {
+        let dir = try self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let bundle = dir.appendingPathComponent("Fake.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try self.write("inside.mp3", to: bundle)
+        try self.write("visible.mp3", to: dir)
+
+        var found: [URL] = []
+        for await url in FileWalker.walk(dir, supportedExtensions: ["mp3"]) {
+            found.append(url)
+        }
+        #expect(found.map(\.lastPathComponent) == ["visible.mp3"])
+    }
+
+    @Test("yields valid symlinks to supported audio files")
+    func yieldsValidFileSymlinks() async throws {
+        let dir = try self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let target = dir.appendingPathComponent("real.flac")
+        try Data("audio".utf8).write(to: target)
+        let link = dir.appendingPathComponent("linked.mp3")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        var found: [URL] = []
+        for await url in FileWalker.walk(dir, supportedExtensions: ["mp3", "flac"]) {
+            found.append(url)
+        }
+        #expect(found.contains { $0.lastPathComponent == "linked.mp3" })
+        #expect(found.contains { $0.lastPathComponent == "real.flac" })
+    }
+
+    @Test("walks nested folders without duplicates and stops at a consumer break")
+    func nestedWalkAndEarlyBreak() async throws {
+        let dir = try self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        for name in ["a", "b"] {
+            let sub = dir.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+            try self.write("\(name)-1.mp3", to: sub)
+            try self.write("\(name)-2.mp3", to: sub)
+        }
+        try self.write("root.mp3", to: dir)
+
+        var found: [URL] = []
+        for await url in FileWalker.walk(dir, supportedExtensions: ["mp3"]) {
+            found.append(url)
+        }
+        #expect(found.count == 5)
+        #expect(Set(found.map(\.lastPathComponent)).count == 5)
+
+        var firstOnly: [URL] = []
+        for await url in FileWalker.walk(dir, supportedExtensions: ["mp3"]) {
+            firstOnly.append(url)
+            break
+        }
+        #expect(firstOnly.count == 1)
+    }
+
     @Test("skips broken symlinks")
     func skipsBrokenSymlinks() async throws {
         let dir = try makeTempDir()
