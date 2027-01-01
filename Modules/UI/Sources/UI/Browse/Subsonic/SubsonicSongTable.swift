@@ -193,19 +193,7 @@ struct SubsonicSongTable: NSViewRepresentable {
         Self.buildHeaderMenu(for: tableView, coordinator: context.coordinator)
 
         let coordinator = context.coordinator
-        let dataSource = SubsonicSongDiffableDataSource(tableView: tableView) { [weak coordinator] tv, col, _, id in
-            coordinator?.cellView(for: col, songID: id, in: tv) ?? NSTableCellView()
-        }
-        // A diffable data source ignores the delegate's tableView(_:rowViewForRow:)
-        // and uses rowViewProvider instead (docs/GOTCHAS.md).
-        dataSource.rowViewProvider = { [weak coordinator] tableView, row, id in
-            TableAppearance.makeRowView(
-                in: tableView,
-                row: row,
-                isNowPlaying: (id as? String) == coordinator?.parent.nowPlayingRowID
-            )
-        }
-        dataSource.coordinator = coordinator
+        let dataSource = Self.makeDataSource(tableView: tableView, coordinator: coordinator)
         tableView.dataSource = dataSource
         tableView.delegate = coordinator
         // Allow streamed rows to be dragged out (e.g. into the Up Next queue) (#332).
@@ -236,17 +224,23 @@ struct SubsonicSongTable: NSViewRepresentable {
         return scrollView
     }
 
-    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: SubsonicSongTableCoordinator) {
-        NotificationCenter.default.removeObserver(coordinator)
-        coordinator.tableView?.delegate = nil
-        coordinator.tableView?.dataSource = nil
-        coordinator.tableView?.menu?.delegate = nil
-        coordinator.dataSource?.coordinator = nil
-        coordinator.dataSource = nil
-        coordinator.tableView = nil
-        coordinator.rows = []
-        coordinator.rowIndexByID = [:]
-        coordinator.applied = SubsonicSongTableUpdatePlan.Applied()
+    private static func makeDataSource(
+        tableView: NSTableView,
+        coordinator: SubsonicSongTableCoordinator
+    ) -> SubsonicSongDiffableDataSource {
+        let dataSource = SubsonicSongDiffableDataSource(tableView: tableView) { [weak coordinator] tv, col, _, id in
+            coordinator?.cellView(for: col, songID: id, in: tv) ?? NSTableCellView()
+        }
+        // A diffable data source uses rowViewProvider, not rowViewForRow (docs/GOTCHAS.md).
+        dataSource.rowViewProvider = { [weak coordinator] tableView, row, id in
+            TableAppearance.makeRowView(
+                in: tableView,
+                row: row,
+                isNowPlaying: (id as? String) == coordinator?.parent.nowPlayingRowID
+            )
+        }
+        dataSource.coordinator = coordinator
+        return dataSource
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {

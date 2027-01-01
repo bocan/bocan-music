@@ -73,19 +73,7 @@ struct JellyfinSongTable: NSViewRepresentable {
         Self.buildHeaderMenu(for: tableView, coordinator: context.coordinator)
 
         let coordinator = context.coordinator
-        let dataSource = JellyfinSongDiffableDataSource(tableView: tableView) { [weak coordinator] tv, col, _, id in
-            coordinator?.cellView(for: col, songID: id, in: tv) ?? NSTableCellView()
-        }
-        // A diffable data source ignores the delegate's tableView(_:rowViewForRow:)
-        // and uses rowViewProvider instead (docs/GOTCHAS.md).
-        dataSource.rowViewProvider = { [weak coordinator] tableView, row, id in
-            TableAppearance.makeRowView(
-                in: tableView,
-                row: row,
-                isNowPlaying: (id as? String) == coordinator?.parent.nowPlayingRowID
-            )
-        }
-        dataSource.coordinator = coordinator
+        let dataSource = Self.makeDataSource(tableView: tableView, coordinator: coordinator)
         tableView.dataSource = dataSource
         tableView.delegate = coordinator
         // Streamed rows can be dragged out, into the Up Next queue.
@@ -113,6 +101,25 @@ struct JellyfinSongTable: NSViewRepresentable {
         )
 
         return scrollView
+    }
+
+    private static func makeDataSource(
+        tableView: NSTableView,
+        coordinator: JellyfinSongTableCoordinator
+    ) -> JellyfinSongDiffableDataSource {
+        let dataSource = JellyfinSongDiffableDataSource(tableView: tableView) { [weak coordinator] tv, col, _, id in
+            coordinator?.cellView(for: col, songID: id, in: tv) ?? NSTableCellView()
+        }
+        // A diffable data source uses rowViewProvider, not rowViewForRow (docs/GOTCHAS.md).
+        dataSource.rowViewProvider = { [weak coordinator] tableView, row, id in
+            TableAppearance.makeRowView(
+                in: tableView,
+                row: row,
+                isNowPlaying: (id as? String) == coordinator?.parent.nowPlayingRowID
+            )
+        }
+        dataSource.coordinator = coordinator
+        return dataSource
     }
 
     static func dismantleNSView(_ scrollView: NSScrollView, coordinator: JellyfinSongTableCoordinator) {
