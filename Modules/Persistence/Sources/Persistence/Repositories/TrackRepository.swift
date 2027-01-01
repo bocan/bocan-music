@@ -248,7 +248,7 @@ public struct TrackRepository: Sendable {
                 sql: """
                 SELECT \(Self.tableColumnsSQL) FROM tracks
                 WHERE artist_id = ? AND disabled = 0
-                ORDER BY added_at DESC
+                ORDER BY album_track_sort_key, title
                 """,
                 arguments: [artistID]
             )
@@ -263,7 +263,7 @@ public struct TrackRepository: Sendable {
                 sql: """
                 SELECT \(Self.tableColumnsSQL) FROM tracks
                 WHERE genre = ? AND disabled = 0
-                ORDER BY added_at DESC
+                ORDER BY title
                 """,
                 arguments: [genre]
             )
@@ -278,7 +278,7 @@ public struct TrackRepository: Sendable {
                 sql: """
                 SELECT \(Self.tableColumnsSQL) FROM tracks
                 WHERE composer = ? AND disabled = 0
-                ORDER BY added_at DESC
+                ORDER BY title
                 """,
                 arguments: [composer]
             )

@@ -94,6 +94,54 @@ struct TrackRepositoryTests {
         #expect(all.first?.title == "New")
     }
 
+    @Test("fetchAllForList keeps the full-query ordering for artist, genre, and composer")
+    func fetchAllForListMatchesFullOrdering() async throws {
+        let db = try await makeDatabase()
+        let repo = TrackRepository(database: db)
+        let artist = try await ArtistRepository(database: db).findOrCreate(name: "Artist")
+        let artistID = try #require(artist.id)
+        let album = try await AlbumRepository(database: db).findOrCreate(
+            title: "Album",
+            albumArtistID: artistID
+        )
+        let now: Int64 = 1_700_000_000
+
+        var secondTrack = self.makeTrack(fileURL: "file:///tmp/zulu.flac", title: "Zulu")
+        secondTrack.artistID = artistID
+        secondTrack.albumID = album.id
+        secondTrack.trackNumber = 2
+        secondTrack.genre = "Rock"
+        secondTrack.composer = "Shared"
+        secondTrack.addedAt = now + 10
+        secondTrack.updatedAt = now + 10
+        let secondID = try await repo.insert(secondTrack)
+
+        var firstTrack = self.makeTrack(fileURL: "file:///tmp/alpha.flac", title: "Alpha")
+        firstTrack.artistID = artistID
+        firstTrack.albumID = album.id
+        firstTrack.trackNumber = 1
+        firstTrack.genre = "Rock"
+        firstTrack.composer = "Shared"
+        firstTrack.addedAt = now
+        firstTrack.updatedAt = now
+        let firstID = try await repo.insert(firstTrack)
+
+        let fullArtist = try await repo.fetchAll(artistID: artistID).compactMap(\.id)
+        let listArtist = try await repo.fetchAllForList(artistID: artistID).compactMap(\.id)
+        #expect(listArtist == fullArtist)
+        #expect(listArtist == [firstID, secondID])
+
+        let fullGenre = try await repo.fetchAll(genre: "Rock").compactMap(\.id)
+        let listGenre = try await repo.fetchAllForList(genre: "Rock").compactMap(\.id)
+        #expect(listGenre == fullGenre)
+        #expect(listGenre == [firstID, secondID])
+
+        let fullComposer = try await repo.fetchAll(composer: "Shared").compactMap(\.id)
+        let listComposer = try await repo.fetchAllForList(composer: "Shared").compactMap(\.id)
+        #expect(listComposer == fullComposer)
+        #expect(listComposer == [firstID, secondID])
+    }
+
     @Test("fetchOne(fileURL:) normalises APFS path")
     func fetchOneNormalisesFileURL() async throws {
         let db = try await makeDatabase()
