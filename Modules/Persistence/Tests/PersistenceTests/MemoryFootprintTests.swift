@@ -143,6 +143,41 @@ struct MemoryFootprintTests {
         #expect(customFmt.fileFormat == "flac")
     }
 
+    @Test("Track JSON omits nil optional keys")
+    func jsonOmitsNilOptionalKeys() throws {
+        let track = Track(fileURL: "file:///music/plain.flac", addedAt: 10, updatedAt: 10)
+        let data = try JSONEncoder().encode(track)
+        let json = try #require(String(data: data, encoding: .utf8))
+        #expect(!json.contains("\"file_bookmark\""))
+        #expect(!json.contains("\"year_text\""))
+        #expect(!json.contains("\"provenance_suspected\""))
+        #expect(json.contains("\"file_url\""))
+    }
+
+    @Test("Updating a Track clears optional columns set to nil")
+    func updateClearsOptionalColumns() async throws {
+        let db = try await Database(location: .inMemory)
+        let repo = TrackRepository(database: db)
+        var track = Track(
+            fileURL: "file:///music/clear.flac",
+            yearText: "1997",
+            composer: "Radiohead",
+            contentHash: "abc123",
+            addedAt: 1,
+            updatedAt: 1
+        )
+        let id = try await repo.insert(track)
+        track.id = id
+        track.yearText = nil
+        track.composer = nil
+        track.contentHash = nil
+        try await repo.update(track)
+        let fetched = try await repo.fetch(id: id)
+        #expect(fetched.yearText == nil)
+        #expect(fetched.composer == nil)
+        #expect(fetched.contentHash == nil)
+    }
+
     @Test("SQLite cache_size PRAGMA is explicitly bounded on writer (-2048 KiB)")
     func sqliteCacheSizeBounded() async throws {
         let db = try await Database(location: .inMemory)
