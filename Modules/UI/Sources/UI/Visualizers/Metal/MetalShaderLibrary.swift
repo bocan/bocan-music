@@ -99,17 +99,32 @@ enum MetalShaderLibrary {
 
     /// Builds a render pipeline state backed by the per-device on-disk
     /// `MTLBinaryArchive`. On a cache miss the pipeline is compiled and persisted;
-    /// warm hits skip both the archive mutation and the disk write.
+    /// warm hits skip both the archive mutation and the disk write. If a loaded
+    /// archive makes pipeline creation fail, the archive is discarded and the
+    /// pipeline is retried without it.
     static func makePipelineState(
         device: MTLDevice,
         descriptor: MTLRenderPipelineDescriptor
     ) throws -> MTLRenderPipelineState {
-        let archiveRecord = self.binaryArchive(for: device)
+        var archiveRecord = self.binaryArchive(for: device)
         if let archive = archiveRecord?.archive {
             descriptor.binaryArchives = [archive]
         }
         let pipelineKey = Self.pipelineCacheKey(for: descriptor)
-        let pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+        let pipeline: MTLRenderPipelineState
+        do {
+            pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+        } catch {
+            guard let failedRecord = archiveRecord else { throw error }
+            self.log.warning("visualizer.metal.archive.pipelineFailed", [
+                "error": String(reflecting: error),
+            ])
+            self.discardBinaryArchive(for: device, entry: failedRecord)
+            archiveRecord = nil
+            descriptor.binaryArchives = []
+            pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+        }
+
         if let archiveRecord, !archiveRecord.persistedKeys.contains(pipelineKey) {
             do {
                 try archiveRecord.archive.addRenderPipelineFunctions(descriptor: descriptor)
@@ -124,6 +139,14 @@ enum MetalShaderLibrary {
             }
         }
         return pipeline
+    }
+
+    private static func discardBinaryArchive(for device: MTLDevice, entry: ArchiveEntry) {
+        if self.binaryArchives[device.registryID] === entry {
+            self.binaryArchives[device.registryID] = nil
+        }
+        self.removeFileIfPresent(entry.url)
+        self.removeFileIfPresent(entry.manifestURL)
     }
 
     // MARK: - Binary archive cache
