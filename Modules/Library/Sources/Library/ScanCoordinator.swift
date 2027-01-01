@@ -109,13 +109,6 @@ actor ScanCoordinator {
         await self.database.releaseMemory()
     }
 
-    struct PreparedTrack: Sendable {
-        let file: ScannedFile
-        let tags: TrackTags
-        let existingTrack: Track?
-        let bookmark: Data?
-    }
-
     /// Reads the opt-in iCloud download setting; a failed read counts as off.
     private func readICloudDownloadSetting() async -> Bool {
         // ADR-004 audit H7: opt-in iCloud download for placeholder files.

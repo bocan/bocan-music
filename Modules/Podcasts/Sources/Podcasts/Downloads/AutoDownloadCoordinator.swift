@@ -35,18 +35,7 @@ public struct AutoDownloadCoordinator: Sendable {
     /// the refresh added nothing.
     public func handleRefresh(podcastID: Int64, outcome: RefreshOutcome) async {
         guard !outcome.newEpisodeGUIDs.isEmpty, self.newestN > 0 else { return }
-
-        let podcast: Podcast
-        do {
-            podcast = try await self.podcastRepo.fetch(id: podcastID)
-        } catch {
-            self.log.warning(
-                "autoDownload.fetchPodcastFailed",
-                ["podcastID": podcastID, "error": String(reflecting: error)]
-            )
-            return
-        }
-        guard podcast.autoDownload else { return }
+        guard await self.isAutoDownloadEnabled(podcastID: podcastID) else { return }
 
         let episodes: [PodcastEpisode]
         do {
@@ -96,5 +85,17 @@ public struct AutoDownloadCoordinator: Sendable {
             }
         }
         self.log.debug("autoDownload.enqueued", ["podcastID": podcastID, "count": enqueued])
+    }
+
+    private func isAutoDownloadEnabled(podcastID: Int64) async -> Bool {
+        do {
+            return try await self.podcastRepo.fetch(id: podcastID).autoDownload
+        } catch {
+            self.log.warning(
+                "autoDownload.fetchPodcastFailed",
+                ["podcastID": podcastID, "error": String(reflecting: error)]
+            )
+            return false
+        }
     }
 }
