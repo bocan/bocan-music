@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Refreshed the app interface for macOS Liquid Glass, including translucent song and browse lists, clearer table typography and four-digit years, a floating playback bar, floating Lyrics and Visualizer panels, updated Mini Player and menu bar controls, and translucent headers and banners.
 
-- Metal visualizers start up faster after first launch and use less GPU power on Apple Silicon Macs.
+- Metal visualizers can start faster after first launch on Apple Silicon Macs.
 
 - The playing song's title now stays readable when its row is selected, instead of turning blue on the blue selection background.
 
