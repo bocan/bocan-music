@@ -59,6 +59,7 @@ final class CoverArtTableCell: NSTableCellView {
     private let placeholderImageView = NSImageView()
     private let artImageView = NSImageView()
     private var loadTask: Task<Void, Never>?
+    private var currentArtKey: String?
 
     /// The image the cell shows now; nil while a load runs or without art.
     var shownImage: NSImage? {
@@ -132,24 +133,49 @@ final class CoverArtTableCell: NSTableCellView {
         fatalError("unavailable")
     }
 
-    /// Clears the cell, sets its VoiceOver label, and starts `load` if given.
+    /// Clears the cell (unless already showing the same `artKey` or given a
+    /// `cachedImage`), sets its VoiceOver label, and starts `load` if given.
     ///
     /// - Parameters:
     ///   - title: the row's title, spoken as "<title> artwork".
     ///   - hasArt: whether the row names a cover. It decides the label, even
     ///     when there is no `load` to fetch the cover with.
-    ///   - load: fetches the image; nil leaves the cell empty.
-    func configure(title: String, hasArt: Bool, load: Load?) {
+    ///   - artKey: stable identifier for the cover currently being displayed.
+    ///     When a row is reloaded for a non-art change (such as the now-playing
+    ///     highlight or a play-count bump), matching `artKey` preserves the
+    ///     already-rendered image without flashing the placeholder.
+    ///   - cachedImage: synchronously fetched in-memory image, if available.
+    ///   - load: fetches the image; nil leaves the cell empty (unless satisfied
+    ///     by `cachedImage` or a matching `artKey`).
+    func configure(
+        title: String,
+        hasArt: Bool,
+        artKey: String? = nil,
+        cachedImage: NSImage? = nil,
+        load: Load? = nil
+    ) {
         self.loadTask?.cancel()
+        self.loadTask = nil
+        setAccessibilityLabel(hasArt ? L10n.string("\(title) artwork") : L10n.string("No artwork"))
+        if hasArt, let cachedImage {
+            self.currentArtKey = artKey
+            self.artImageView.image = cachedImage
+            self.placeholderImageView.isHidden = true
+            return
+        }
+        if hasArt, let artKey, artKey == self.currentArtKey, self.artImageView.image != nil {
+            self.placeholderImageView.isHidden = true
+            return
+        }
+        self.currentArtKey = artKey
         self.artImageView.image = nil
         self.placeholderImageView.isHidden = false
-        setAccessibilityLabel(hasArt ? L10n.string("\(title) artwork") : L10n.string("No artwork"))
         guard let load else { return }
         self.loadTask = Task { @MainActor [weak self] in
             let image = await load()
-            guard !Task.isCancelled else { return }
-            self?.artImageView.image = image
-            self?.placeholderImageView.isHidden = image != nil
+            guard !Task.isCancelled, let self, self.currentArtKey == artKey else { return }
+            self.artImageView.image = image
+            self.placeholderImageView.isHidden = image != nil
         }
     }
 }
