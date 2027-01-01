@@ -51,13 +51,14 @@ private struct PersistedQueueItemV2: Codable {
         // also caused 450 MB–1.2 GB spikes on every track change). Remote
         // sources (`.subsonic`, `.jellyfin`, `.podcast`, `.internetRadio`) are
         // preserved verbatim.
-        switch item.playableSource {
-        case .localBookmark:
-            self.playableSource = .localBookmark(Data())
+        self.playableSource = Self.strippedLocalBookmark(item.playableSource)
+    }
 
-        default:
-            self.playableSource = item.playableSource
+    private static func strippedLocalBookmark(_ source: PlayableSource) -> PlayableSource {
+        if case .localBookmark = source {
+            return .localBookmark(Data())
         }
+        return source
     }
 
     func toQueueItem() -> QueueItem {
@@ -78,7 +79,7 @@ private struct PersistedQueueItemV2: Codable {
             lastPlayedAt: self.lastPlayedAt,
             albumID: self.albumID,
             artistID: self.artistID,
-            playableSource: self.playableSource
+            playableSource: Self.strippedLocalBookmark(self.playableSource)
         )
     }
 }

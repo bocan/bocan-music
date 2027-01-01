@@ -325,6 +325,40 @@ struct QueuePersistenceCursorTests {
         #expect(try await repo.get(QueueCursorState.self, for: QueuePersistence.legacyCursorKey) == nil)
     }
 
+    @Test("restoring an old blob strips embedded local bookmark bytes")
+    func restoreStripsOldLocalBookmarkBytes() async throws {
+        let db = try await Database(location: .inMemory)
+        let persistence = QueuePersistence(database: db, debounce: .milliseconds(1))
+        let repo = SettingsRepository(database: db)
+        let items = self.makeItems(count: 2)
+
+        await persistence.scheduleSave(
+            items: items,
+            currentIndex: 0,
+            repeatMode: .off,
+            shuffleState: .off
+        )
+        await persistence.awaitPendingSaveForTesting()
+
+        let saved = try #require(try await repo.get(CursorAnyJSON.self, for: QueuePersistence.settingsKeyV2))
+        guard case var .object(payload) = saved, case var .array(rows) = payload["items"] else {
+            throw CursorTestError.unexpectedShape
+        }
+        guard case var .object(first) = rows[0], case var .object(source) = first["playableSource"] else {
+            throw CursorTestError.unexpectedShape
+        }
+        source["bookmark"] = .string(Data([0x01, 0x02, 0x03]).base64EncodedString())
+        first["playableSource"] = .object(source)
+        rows[0] = .object(first)
+        payload["items"] = .array(rows)
+        try await repo.set(CursorAnyJSON.object(payload), for: QueuePersistence.settingsKeyV2)
+
+        let restored = try #require(await persistence.restore())
+        #expect(restored.items.count == 2)
+        #expect(restored.items[0].playableSource == .localBookmark(Data()))
+        #expect(restored.items[0].bookmark == nil)
+    }
+
     @Test("an old v2 payload without a queue token ignores a cursor")
     func oldPayloadIgnoresCursor() async throws {
         let db = try await Database(location: .inMemory)
