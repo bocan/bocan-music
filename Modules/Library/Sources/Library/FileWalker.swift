@@ -73,8 +73,11 @@ public enum FileWalker {
                     return nil
                 }
                 let current = self.stack[self.stack.count - 1]
-                guard let child = current.nextObject() as? URL else {
+                guard let item = current.nextObject() else {
                     self.stack.removeLast()
+                    continue
+                }
+                guard let child = item as? URL else {
                     continue
                 }
                 if let matched = self.inspect(child) {
