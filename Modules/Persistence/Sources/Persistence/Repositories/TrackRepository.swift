@@ -286,12 +286,13 @@ public struct TrackRepository: Sendable {
     }
 
     /// Fetches full `Track` records for a specific set of IDs (chunked safely
-    /// below SQLite's bound-parameter limit).
+    /// below SQLite's bound-parameter limit). Returns matching rows in the
+    /// order of `ids`; IDs not found are skipped.
     public func fetchByIDs(_ ids: [Int64]) async throws -> [Track] {
         guard !ids.isEmpty else { return [] }
         return try await self.database.read { db in
-            var result: [Track] = []
-            result.reserveCapacity(ids.count)
+            var rowsByID: [Int64: Track] = [:]
+            rowsByID.reserveCapacity(ids.count)
             for start in stride(from: 0, to: ids.count, by: 500) {
                 let chunk = Array(ids[start ..< min(start + 500, ids.count)])
                 let marks = Array(repeating: "?", count: chunk.count).joined(separator: ",")
@@ -300,9 +301,13 @@ public struct TrackRepository: Sendable {
                     sql: "SELECT * FROM tracks WHERE id IN (\(marks))",
                     arguments: StatementArguments(chunk)
                 )
-                result.append(contentsOf: rows)
+                for row in rows {
+                    if let id = row.id {
+                        rowsByID[id] = row
+                    }
+                }
             }
-            return result
+            return ids.compactMap { rowsByID[$0] }
         }
     }
 

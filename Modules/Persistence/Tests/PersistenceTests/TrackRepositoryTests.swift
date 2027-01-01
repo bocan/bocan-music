@@ -142,6 +142,20 @@ struct TrackRepositoryTests {
         #expect(listComposer == [firstID, secondID])
     }
 
+    @Test("fetchByIDs preserves requested order and skips missing IDs")
+    func fetchByIDsPreservesOrder() async throws {
+        let db = try await makeDatabase()
+        let repo = TrackRepository(database: db)
+        let firstID = try await repo.insert(self.makeTrack(fileURL: "file:///tmp/a.flac", title: "A"))
+        let secondID = try await repo.insert(self.makeTrack(fileURL: "file:///tmp/b.flac", title: "B"))
+        let thirdID = try await repo.insert(self.makeTrack(fileURL: "file:///tmp/c.flac", title: "C"))
+
+        let fetched = try await repo.fetchByIDs([thirdID, 999_999, firstID])
+        #expect(fetched.map { $0.id } == [thirdID, firstID])
+        #expect(Set(fetched.map { $0.id }) == Set([firstID, thirdID]))
+        #expect(!fetched.contains { $0.id == secondID })
+    }
+
     @Test("fetchOne(fileURL:) normalises APFS path")
     func fetchOneNormalisesFileURL() async throws {
         let db = try await makeDatabase()
