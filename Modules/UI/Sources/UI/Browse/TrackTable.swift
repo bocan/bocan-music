@@ -161,9 +161,9 @@ public struct TrackTable: NSViewRepresentable {
         }
         // A diffable data source ignores the delegate's tableView(_:rowViewForRow:)
         // and uses rowViewProvider instead (docs/GOTCHAS.md).
-        dataSource.rowViewProvider = { tableView, row, itemID in
+        dataSource.rowViewProvider = { [weak coordinator] tableView, row, itemID in
             MainActor.assumeIsolated {
-                let nowPlayingID: Int64? = cellCoord.parent.nowPlayingTrackID.flatMap(\.self)
+                let nowPlayingID: Int64? = coordinator?.parent.nowPlayingTrackID.flatMap(\.self)
                 return TableAppearance.makeRowView(
                     in: tableView,
                     row: row,
