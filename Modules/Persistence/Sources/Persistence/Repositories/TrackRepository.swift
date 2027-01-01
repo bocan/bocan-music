@@ -311,17 +311,6 @@ public struct TrackRepository: Sendable {
         }
     }
 
-    /// Fetches only the security-scoped bookmark blob for one track.
-    public func fetchBookmark(id: Int64) async throws -> Data? {
-        try await self.database.read { db in
-            try Data.fetchOne(
-                db,
-                sql: "SELECT file_bookmark FROM tracks WHERE id = ?",
-                arguments: [id]
-            )
-        }
-    }
-
     /// Minimal projection for `ContentHashService` backfill.
     public struct ContentHashTarget: Sendable, Equatable {
         public let id: Int64
