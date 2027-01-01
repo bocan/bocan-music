@@ -1297,6 +1297,18 @@ public final class LibraryViewModel: ObservableObject { // swiftlint:disable:thi
         if self.tracks.rows.isEmpty {
             await self.loadCurrentDestination()
         }
+        // Genres and Composers list views load their rows directly and leave
+        // the shared track list empty; Play from an empty queue still starts
+        // the whole library from those destinations.
+        if self.tracks.rows.isEmpty {
+            switch self.selectedDestination {
+            case .genres, .composers:
+                await self.tracks.load()
+
+            default:
+                break
+            }
+        }
         guard !self.tracks.rows.isEmpty else { return }
         await self.play(tracks: self.tracks.tracks, startingAt: 0)
     }
