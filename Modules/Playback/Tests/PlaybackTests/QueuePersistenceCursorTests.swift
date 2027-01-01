@@ -325,6 +325,16 @@ struct QueuePersistenceCursorTests {
         #expect(try await repo.get(QueueCursorState.self, for: QueuePersistence.legacyCursorKey) == nil)
     }
 
+    @Test("queue changes route to cursor, full, or ignored persistence")
+    func changeRouting() {
+        #expect(QueuePlayer.persistenceAction(for: .currentChanged(newIndex: 1, previousIndex: 0)) == .cursor)
+        #expect(QueuePlayer.persistenceAction(for: .repeatChanged(.all)) == .cursor)
+        #expect(QueuePlayer.persistenceAction(for: .stopAfterCurrentChanged(true)) == .ignore)
+        #expect(QueuePlayer.persistenceAction(for: .shuffleChanged(.off)) == .full)
+        #expect(QueuePlayer.persistenceAction(for: .cleared) == .full)
+        #expect(QueuePlayer.persistenceAction(for: .moved(fromIndex: 0, toIndex: 1)) == .full)
+    }
+
     @Test("restoring an old blob strips embedded local bookmark bytes")
     func restoreStripsOldLocalBookmarkBytes() async throws {
         let db = try await Database(location: .inMemory)

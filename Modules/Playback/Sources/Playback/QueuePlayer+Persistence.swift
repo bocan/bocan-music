@@ -3,15 +3,39 @@ import Foundation
 import Observability
 import Persistence
 
+// MARK: - Queue persistence action
+
+enum QueuePersistenceAction: Equatable {
+    case ignore
+    case cursor
+    case full
+}
+
 // MARK: - QueuePlayer + Queue persistence
 
 extension QueuePlayer {
+    static func persistenceAction(for change: QueueChange) -> QueuePersistenceAction {
+        switch change {
+        case .currentChanged, .repeatChanged:
+            .cursor
+
+        case .stopAfterCurrentChanged:
+            .ignore
+
+        default:
+            .full
+        }
+    }
+
     // MARK: Queue change subscription (for persistence)
 
     func subscribeToQueueChanges(stream: AsyncStream<QueueChange>) async {
         for await change in stream {
-            switch change {
-            case .currentChanged, .repeatChanged, .stopAfterCurrentChanged:
+            switch Self.persistenceAction(for: change) {
+            case .ignore:
+                continue
+
+            case .cursor:
                 let currentItemID = await queue.currentItem?.id
                 let currentIndex = await queue.currentIndex
                 let repeatMode = await queue.repeatMode
@@ -23,7 +47,7 @@ extension QueuePlayer {
                     shuffleState: shuffleState
                 )
 
-            default:
+            case .full:
                 let items = await queue.items
                 let currentIndex = await queue.currentIndex
                 let repeatMode = await queue.repeatMode
