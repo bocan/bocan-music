@@ -107,6 +107,23 @@ struct MemoryFootprintTests {
         #expect(try ObjectIdentifier(#require(track.coldStorage)) == originalIdentity)
     }
 
+    @Test("Track clamps out-of-range integer fields and treats sentinel values as nil")
+    func scalarBoundsContract() {
+        var track = Track(fileURL: "file:///music/bounds.flac", addedAt: 1, updatedAt: 1)
+        track.playCount = Int.max
+        #expect(track.playCount == Int(Int32.max))
+        track.year = Int(Int32.max) + 1
+        #expect(track.year == Int(Int32.max))
+        track.year = Int(Int32.min)
+        #expect(track.year == nil)
+        track.sampleRate = Int(Int32.min)
+        #expect(track.sampleRate == nil)
+        track.id = Int64.min
+        #expect(track.id == nil)
+        track.lastPlayedAt = Int64.min
+        #expect(track.lastPlayedAt == nil)
+    }
+
     @Test("Track equality with NaN does not depend on shared cold storage")
     func trackNaNAffectsEquality() {
         var track = Track(fileURL: "file:///music/nan.flac", addedAt: 1, updatedAt: 1)

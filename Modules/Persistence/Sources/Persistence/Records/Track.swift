@@ -24,6 +24,9 @@ public struct Track: Codable, Equatable, FetchableRecord, MutablePersistableReco
 
     // MARK: - Internal compact storage
 
+    // Scalar fields are compactly stored as Int32 and clamped on write.
+    // Optional Int fields use Int32.min as nil; optional Int64 fields use
+    // Int64.min as nil. Values outside those ranges are not lossless.
     static let nilInt64 = Int64.min
     static let nilInt32 = Int32.min
 
