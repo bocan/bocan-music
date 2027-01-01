@@ -339,7 +339,7 @@ public struct TrackRepository: Sendable {
                 sql: """
                 SELECT id, file_url, file_bookmark FROM tracks
                 WHERE disabled = 0
-                  AND file_url LIKE 'file://%'
+                  AND file_bookmark IS NOT NULL
                   AND content_hash IS NULL
                   AND id > ?
                 ORDER BY id

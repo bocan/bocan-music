@@ -127,6 +127,34 @@ struct ContentHashServiceTests {
         #expect(hash == expected)
     }
 
+    @Test("backfillOnce ignores bookmarkless rows and drains the missing count")
+    func bookmarklessRowsIgnored() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try await makeDB()
+        let repo = TrackRepository(database: db)
+
+        let bookmarkless = Track(
+            fileURL: "file:///tmp/no-bookmark.flac",
+            fileFormat: "flac",
+            duration: 1,
+            addedAt: 1,
+            updatedAt: 1
+        )
+        let bookmarklessID = try await repo.insert(bookmarkless)
+
+        let (valid, expectedHash) = try makeFileTrack(in: dir, name: "valid.flac", bytes: Data("payload".utf8))
+        let validID = try await repo.insert(valid)
+        #expect(try await repo.countMissingContentHash() == 1)
+
+        let service = ContentHashService(tracks: repo)
+        await service.backfillOnce()
+
+        #expect(try await repo.fetch(id: validID).contentHash == expectedHash)
+        #expect(try await repo.fetch(id: bookmarklessID).contentHash == nil)
+        #expect(try await repo.countMissingContentHash() == 0)
+    }
+
     @Test("backfillOnce paginates past a full batch of failures")
     func cursorPaginatesPastFailures() async throws {
         let dir = try makeTempDir()

@@ -223,6 +223,43 @@ struct TrackRepositoryTests {
         #expect(limited.map(\.id) == [missingId])
     }
 
+    @Test("fetchMissingContentHashTargets matches the count and progress predicate")
+    func fetchMissingContentHashTargetsMatchesPredicate() async throws {
+        let db = try await makeDatabase()
+        let repo = TrackRepository(database: db)
+
+        var missing = self.makeTrack(fileURL: "file:///tmp/missing.flac")
+        missing.fileBookmark = Data([1])
+        let missingID = try await repo.insert(missing)
+
+        var nonFile = self.makeTrack(fileURL: "https://example.test/stream.mp3")
+        nonFile.fileBookmark = Data([2])
+        let nonFileID = try await repo.insert(nonFile)
+
+        var hashed = self.makeTrack(fileURL: "file:///tmp/hashed.flac")
+        hashed.fileBookmark = Data([3])
+        hashed.contentHash = "deadbeef"
+        _ = try await repo.insert(hashed)
+
+        var disabled = self.makeTrack(fileURL: "file:///tmp/disabled.flac")
+        disabled.fileBookmark = Data([4])
+        disabled.disabled = true
+        _ = try await repo.insert(disabled)
+
+        // No bookmark: the service cannot read it, so it is not a candidate.
+        _ = try await repo.insert(self.makeTrack(fileURL: "file:///tmp/nobookmark.flac"))
+
+        let targets = try await repo.fetchMissingContentHashTargets(limit: 10)
+        #expect(targets.map(\.id) == [missingID, nonFileID])
+        #expect(try await repo.countMissingContentHash() == targets.count)
+        let stream = await repo.observeMissingContentHashCount()
+        var iterator = stream.makeAsyncIterator()
+        #expect(try await iterator.next() == targets.count)
+
+        let limited = try await repo.fetchMissingContentHashTargets(limit: 1)
+        #expect(limited.map(\.id) == [missingID])
+    }
+
     @Test("countMissingContentHash reaches zero as hashes land")
     func countMissingContentHashDrains() async throws {
         let db = try await makeDatabase()
