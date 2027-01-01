@@ -192,47 +192,55 @@ struct SubsonicSongTable: NSViewRepresentable {
         tableView.autosaveName = autosaveName
         Self.buildHeaderMenu(for: tableView, coordinator: context.coordinator)
 
-        let dataSource = SubsonicSongDiffableDataSource(tableView: tableView) { tv, col, _, id in
-            context.coordinator.cellView(for: col, songID: id, in: tv) ?? NSTableCellView()
-        }
-        // A diffable data source ignores the delegate's tableView(_:rowViewForRow:)
-        // and uses rowViewProvider instead (docs/GOTCHAS.md).
-        dataSource.rowViewProvider = { tableView, row, id in
-            TableAppearance.makeRowView(
-                in: tableView,
-                row: row,
-                isNowPlaying: (id as? String) == context.coordinator.parent.nowPlayingRowID
-            )
-        }
-        dataSource.coordinator = context.coordinator
+        let coordinator = context.coordinator
+        let dataSource = Self.makeDataSource(tableView: tableView, coordinator: coordinator)
         tableView.dataSource = dataSource
-        tableView.delegate = context.coordinator
+        tableView.delegate = coordinator
         // Allow streamed rows to be dragged out (e.g. into the Up Next queue) (#332).
         tableView.setDraggingSourceOperationMask(.copy, forLocal: true)
 
-        tableView.target = context.coordinator
+        tableView.target = coordinator
         tableView.doubleAction = #selector(SubsonicSongTableCoordinator.doubleClickAction(_:))
 
         // Build context menu
         let contextMenu = NSMenu()
-        contextMenu.delegate = context.coordinator
+        contextMenu.delegate = coordinator
         tableView.menu = contextMenu
 
         scrollView.documentView = tableView
         TableAppearance.configure(scrollView: scrollView, tableView: tableView)
-        context.coordinator.tableView = tableView
-        context.coordinator.dataSource = dataSource
+        coordinator.tableView = tableView
+        coordinator.dataSource = dataSource
 
         // Observe scroll position to trigger pagination.
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(
-            context.coordinator,
+            coordinator,
             selector: #selector(SubsonicSongTableCoordinator.scrollViewBoundsChanged(_:)),
             name: NSView.boundsDidChangeNotification,
             object: scrollView.contentView
         )
 
         return scrollView
+    }
+
+    private static func makeDataSource(
+        tableView: NSTableView,
+        coordinator: SubsonicSongTableCoordinator
+    ) -> SubsonicSongDiffableDataSource {
+        let dataSource = SubsonicSongDiffableDataSource(tableView: tableView) { [weak coordinator] tv, col, _, id in
+            coordinator?.cellView(for: col, songID: id, in: tv) ?? NSTableCellView()
+        }
+        // A diffable data source uses rowViewProvider, not rowViewForRow (docs/GOTCHAS.md).
+        dataSource.rowViewProvider = { [weak coordinator] tableView, row, id in
+            TableAppearance.makeRowView(
+                in: tableView,
+                row: row,
+                isNowPlaying: (id as? String) == coordinator?.parent.nowPlayingRowID
+            )
+        }
+        dataSource.coordinator = coordinator
+        return dataSource
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
@@ -261,25 +269,30 @@ struct SubsonicSongTable: NSViewRepresentable {
 
         case .reconfigure:
             // Same rows, new content (a star or rating moved): refresh the
-            // cell-lookup dictionary that the star and text cells read from,
+            // cell-lookup index that the star and text cells read from,
             // then reload the rows whose rendered values actually moved. The
             // star cell repaints itself on click, but the Rating cell is plain
             // text and used to keep the old value until it was scrolled out
             // and back (#476).
-            let changed = Self.changedRowIDs(from: coordinator.rowsByID, to: self.rows)
+            let changed = Self.changedRowIDs(
+                from: coordinator.rows,
+                index: coordinator.rowIndexByID,
+                to: self.rows
+            )
             coordinator.updateRows(self.rows)
             Self.reload(rows: changed, dataSource: dataSource, tableView: coordinator.tableView)
 
         case .structural:
-            coordinator.updateRows(self.rows)
             // Preserve the existing order for already-loaded songs; append
-            // new songs at the end. Only apply a snapshot when that changed
-            // the list, so a same-set update after a sort costs no apply.
+            // new songs at the end. Keep the coordinator's rows in that same
+            // order so rowIndexByID matches the snapshot after a sort.
             let newIDSet = Set(plan.ids ?? [])
             let currentIDSet = Set(coordinator.applied.ids)
             let keepIDs = coordinator.applied.ids.filter { newIDSet.contains($0) }
             let addIDs = self.rows.filter { !currentIDSet.contains($0.id) }.map(\.id)
             let orderedIDs = keepIDs + addIDs
+            let rowsByID = Dictionary(self.rows.map { ($0.id, $0) }) { _, new in new }
+            coordinator.updateRows(orderedIDs.compactMap { rowsByID[$0] })
             if orderedIDs != coordinator.applied.ids {
                 var snap = NSDiffableDataSourceSnapshot<Int, String>()
                 snap.appendSections([0])
@@ -302,6 +315,18 @@ struct SubsonicSongTable: NSViewRepresentable {
     /// IDs of the rows whose rendered values differ from the ones the
     /// coordinator is still holding. A row the coordinator does not know is
     /// not a content change: the structural path owns new rows.
+    static func changedRowIDs(
+        from oldRows: [SubsonicSongTableRow],
+        index oldIndexByID: [String: Int32],
+        to rows: [SubsonicSongTableRow]
+    ) -> [String] {
+        rows.compactMap { row in
+            guard let idx = oldIndexByID[row.id], Int(idx) < oldRows.count,
+                  !oldRows[Int(idx)].hasSameContent(as: row) else { return nil }
+            return row.id
+        }
+    }
+
     static func changedRowIDs(
         from oldRowsByID: [String: SubsonicSongTableRow],
         to rows: [SubsonicSongTableRow]

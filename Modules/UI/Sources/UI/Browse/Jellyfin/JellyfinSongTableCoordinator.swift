@@ -40,7 +40,7 @@ final class JellyfinSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
 
     // Row data
     var rows: [JellyfinSongTableRow] = []
-    var rowsByID: [String: JellyfinSongTableRow] = [:]
+    var rowIndexByID: [String: Int32] = [:]
 
     /// What the last `updateNSView` applied: rows version and the ID list in the
     /// table's own order, which a header-click sort rewrites (#455).
@@ -61,7 +61,18 @@ final class JellyfinSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
 
     func updateRows(_ newRows: [JellyfinSongTableRow]) {
         self.rows = newRows
-        self.rowsByID = Dictionary(newRows.map { ($0.id, $0) }) { _, new in new }
+        var index: [String: Int32] = [:]
+        index.reserveCapacity(newRows.count)
+        for (i, row) in newRows.enumerated() {
+            index[row.id] = Int32(i)
+        }
+        self.rowIndexByID = index
+    }
+
+    @inline(__always)
+    func row(forID id: String) -> JellyfinSongTableRow? {
+        guard let idx = self.rowIndexByID[id], Int(idx) < self.rows.count else { return nil }
+        return self.rows[Int(idx)]
     }
 
     /// Moves the selection onto the now-playing row, only when the now-playing
@@ -83,14 +94,14 @@ final class JellyfinSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
 
     /// Drag payload for a row, used to drag a streamed song into the queue.
     func dragPayload(forID id: String) -> JellyfinSongDragPayload? {
-        guard let row = self.rowsByID[id] else { return nil }
+        guard let row = self.row(forID: id) else { return nil }
         return JellyfinSongDragPayload(song: row.song, serverID: row.serverID)
     }
 
     // MARK: Cell population
 
     func cellView(for column: NSTableColumn, songID: String, in tableView: NSTableView) -> NSView? {
-        guard let row = self.rowsByID[songID] else { return nil }
+        guard let row = self.row(forID: songID) else { return nil }
         let colID = column.identifier.rawValue
 
         if colID == "jcol.art" {
@@ -177,7 +188,7 @@ final class JellyfinSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
     }
 
     private func toggleStar(rowID: String) {
-        guard let row = self.rowsByID[rowID] else { return }
+        guard let row = self.row(forID: rowID) else { return }
         self.parent.actions.toggleStar(row)
     }
 
@@ -269,6 +280,7 @@ final class JellyfinSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
             return
         }
 
+        self.updateRows(self.rows)
         let newIDs = self.rows.map(\.id)
         self.applied.ids = newIDs
         var snap = NSDiffableDataSourceSnapshot<Int, String>()

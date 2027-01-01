@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - You can now show what you are listening to in Discord via Settings, General. Bòcan sends the track, artist, album, and playback state to the local Discord desktop app on your Mac. If you turn on Show album art, Bòcan sends artist, album, and title to MusicBrainz and iTunes Search to find a cover URL.
 
+- Browsing songs, albums, and streaming libraries now uses much less memory, fixing retained table data when switching views and capping artwork caches.
+
 - Album covers in the Songs list no longer briefly flash a placeholder icon when you skip to another song, and large libraries keep far more small row thumbnails ready in memory.
 
 - You can now hide individual sections of the sidebar, such as Local Library, Sources, Recents, Queue, or Playlists. Right-click any section header to hide it or bring hidden sections back, or toggle each section under Settings, Appearance.

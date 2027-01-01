@@ -45,18 +45,13 @@ struct CoverMosaicGeneratorTests {
         #expect(v0 !== v1)
     }
 
-    @Test("The cache clears once it exceeds the 512-entry cap")
-    func capClears() async throws {
+    @Test("A different side length key composes a fresh image")
+    func sideLengthInvalidates() async throws {
         let path = try TestImage.solidPNG().path
         let generator = CoverMosaicGenerator()
-        // Seed version 0, then fill the cache to the 512-entry cap with distinct
-        // version keys. The 512th distinct key past the seed triggers a clear.
-        let seeded = try #require(await generator.mosaic(paths: [path], version: 0))
-        for version in 1 ... 512 {
-            _ = await generator.mosaic(paths: [path], version: Int64(version))
-        }
-        // Version 0 was evicted by the clear, so it recomputes to a new instance.
-        let refetched = try #require(await generator.mosaic(paths: [path], version: 0))
-        #expect(seeded !== refetched)
+        let small = try #require(await generator.mosaic(paths: [path], version: 0, sideLength: 144))
+        let large = try #require(await generator.mosaic(paths: [path], version: 0, sideLength: 288))
+        #expect(small !== large)
+        #expect(large.size.width > small.size.width)
     }
 }

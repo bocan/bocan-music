@@ -178,7 +178,13 @@ public final class TagEditorViewModel: ObservableObject {
         var tagsByID: [Int64: TrackTags] = [:]
         for id in self.trackIDs {
             do {
-                let tags = try await self.service.readTags(trackID: id)
+                var tags = try await self.service.readTags(trackID: id)
+                // Only the first track's embedded cover art is displayed in the
+                // editor; stripping raw image Data from tracks 2..N prevents a
+                // 1,000-track selection from pinning ~1 GB+ of duplicate art bytes.
+                if !allTags.isEmpty, !tags.coverArt.isEmpty {
+                    tags.coverArt = []
+                }
                 allTags.append(tags)
                 tagsByID[id] = tags
             } catch {

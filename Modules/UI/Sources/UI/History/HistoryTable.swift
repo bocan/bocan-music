@@ -74,39 +74,53 @@ struct HistoryTable: NSViewRepresentable {
         tableView.autosaveName = autosaveName
         Self.buildHeaderMenu(for: tableView, coordinator: context.coordinator)
 
-        let dataSource = HistoryDiffableDataSource(tableView: tableView) { tv, col, _, key in
-            context.coordinator.cellView(for: col, key: key, in: tv) ?? NSTableCellView()
+        let coordinator = context.coordinator
+        let dataSource = HistoryDiffableDataSource(tableView: tableView) { [weak coordinator] tv, col, _, key in
+            coordinator?.cellView(for: col, key: key, in: tv) ?? NSTableCellView()
         }
         // A diffable data source ignores the delegate's tableView(_:rowViewForRow:)
         // and uses rowViewProvider instead (docs/GOTCHAS.md).
         dataSource.rowViewProvider = { tableView, row, _ in
             TableAppearance.makeRowView(in: tableView, row: row)
         }
-        dataSource.coordinator = context.coordinator
+        dataSource.coordinator = coordinator
         tableView.dataSource = dataSource
-        tableView.delegate = context.coordinator
+        tableView.delegate = coordinator
 
-        tableView.target = context.coordinator
+        tableView.target = coordinator
         tableView.doubleAction = #selector(HistoryTableCoordinator.doubleClickAction(_:))
 
         let contextMenu = NSMenu()
-        contextMenu.delegate = context.coordinator
+        contextMenu.delegate = coordinator
         tableView.menu = contextMenu
 
         scrollView.documentView = tableView
         TableAppearance.configure(scrollView: scrollView, tableView: tableView)
-        context.coordinator.tableView = tableView
-        context.coordinator.dataSource = dataSource
+        coordinator.tableView = tableView
+        coordinator.dataSource = dataSource
 
         // Widen the window as the user nears the end of it.
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(
-            context.coordinator,
+            coordinator,
             selector: #selector(HistoryTableCoordinator.scrollViewBoundsChanged(_:)),
             name: NSView.boundsDidChangeNotification,
             object: scrollView.contentView
         )
         return scrollView
+    }
+
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: HistoryTableCoordinator) {
+        NotificationCenter.default.removeObserver(coordinator)
+        coordinator.tableView?.delegate = nil
+        coordinator.tableView?.dataSource = nil
+        coordinator.tableView?.menu?.delegate = nil
+        coordinator.dataSource?.coordinator = nil
+        coordinator.dataSource = nil
+        coordinator.tableView = nil
+        coordinator.rows = []
+        coordinator.rowIndexByID = [:]
+        coordinator.applied = HistoryTableUpdatePlan.Applied()
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
@@ -131,8 +145,12 @@ struct HistoryTable: NSViewRepresentable {
 
         case .reconfigure:
             // Same listens, new text (a title edited elsewhere): refresh the
-            // dictionary the cells read from, then reload only what moved.
-            let changed = Self.changedRowIDs(from: coordinator.rowsByID, to: self.rows)
+            // index the cells read from, then reload only what moved.
+            let changed = Self.changedRowIDs(
+                from: coordinator.rows,
+                index: coordinator.rowIndexByID,
+                to: self.rows
+            )
             coordinator.updateRows(self.rows)
             Self.reload(rows: changed, dataSource: dataSource, tableView: coordinator.tableView)
 
@@ -159,6 +177,18 @@ struct HistoryTable: NSViewRepresentable {
     /// Keys of the rows whose values differ from what the coordinator holds.
     /// A row the coordinator does not know is not a content change: the
     /// structural path owns new rows.
+    static func changedRowIDs(
+        from oldRows: [PlayHistoryRow],
+        index oldIndexByID: [PlayHistoryRow.Key: Int32],
+        to rows: [PlayHistoryRow]
+    ) -> [PlayHistoryRow.Key] {
+        rows.compactMap { row in
+            guard let idx = oldIndexByID[row.id], Int(idx) < oldRows.count,
+                  oldRows[Int(idx)] != row else { return nil }
+            return row.id
+        }
+    }
+
     static func changedRowIDs(
         from oldRowsByID: [PlayHistoryRow.Key: PlayHistoryRow],
         to rows: [PlayHistoryRow]

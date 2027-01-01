@@ -18,7 +18,10 @@ extension LibraryViewModel {
             await self.loadArtistsDestination(query: query)
 
         case .genres, .composers:
-            await self.tracks.load()
+            // GenresView and ComposersView query TrackRepository / AlbumRepository
+            // directly and never read `library.tracks`; avoid loading the entire
+            // library into `TracksViewModel`.
+            break
 
         case .recentlyAdded:
             await self.loadSmartFolder { try await $0.recentlyAdded() }
