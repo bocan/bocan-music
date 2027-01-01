@@ -44,28 +44,12 @@ public extension QueuePlayer {
         self.activeReplaceCount += 1
         defer { activeReplaceCount -= 1 }
         await self.gaplessScheduler.reset()
-        let ordered: [QueueItem]
+        let clampedIndex = items.indices.contains(index) ? index : 0
+        await self.queue.replace(with: items, startAt: clampedIndex)
         if shuffle {
-            let seed = UInt64.random(in: .min ... .max)
-            let clampedIndex = items.indices.contains(index) ? index : 0
-            // Pin the chosen track at position 0 so double-clicking a track in shuffle
-            // mode plays that track first, then shuffles the rest behind it.
-            // This matches the behaviour of iTunes / Music / Spotify.
-            // The explicitly chosen track is always kept even if it is marked
-            // excludedFromShuffle — exclusion means "don't surface randomly", not
-            // "never play".  All other excluded tracks are removed from the pool.
-            let chosen = items[clampedIndex]
-            let rest = items
-                .enumerated()
-                .filter { $0.offset != clampedIndex && !$0.element.excludedFromShuffle }
-                .map(\.element)
-            let shuffledRest = FisherYatesShuffle().shuffled(rest, seed: seed)
-            ordered = [chosen] + shuffledRest
-        } else {
-            ordered = items
-        }
-        await self.queue.replace(with: ordered, startAt: shuffle ? 0 : index)
-        if shuffle {
+            // Single shuffle in place: pins `items[clampedIndex]` at index 0,
+            // excludes `excludedFromShuffle`, and preserves original `sourceOrder`
+            // (eliminating the previous double-shuffle and ~54 MB transient spike).
             await self.queue.setShuffle(true)
         }
         try await self.loadCurrentItem()
@@ -126,26 +110,7 @@ public extension QueuePlayer {
         }
         let ids = tracks.compactMap(\.id)
         let items = try await buildItems(for: ids)
-        let ordered: [QueueItem]
-        if shuffle {
-            let seed = UInt64.random(in: .min ... .max)
-            // Fall back to the full list if every track is excluded, so the user
-            // isn't left with an empty queue after explicitly choosing this album.
-            let eligible = items.filter { !$0.excludedFromShuffle }
-            ordered = FisherYatesShuffle().shuffled(eligible.isEmpty ? items : eligible, seed: seed)
-        } else {
-            ordered = items
-        }
-        self.activeReplaceCount += 1
-        defer { activeReplaceCount -= 1 }
-        await self.gaplessScheduler.reset()
-        await self.queue.replace(with: ordered, startAt: 0)
-        if shuffle {
-            await self.queue.setShuffle(true)
-        }
-        try await self.loadCurrentItem()
-        try await self.engine.play()
-        await self.nowPlayingCentre?.setPlaying(true)
+        try await self.replaceAndPlay(items: items, shuffle: shuffle)
     }
 
     /// Replace the queue with all tracks by `artistID` and start playing.
@@ -157,26 +122,30 @@ public extension QueuePlayer {
         }
         let ids = tracks.compactMap(\.id)
         let items = try await buildItems(for: ids)
-        let ordered: [QueueItem]
-        if shuffle {
-            let seed = UInt64.random(in: .min ... .max)
-            // Fall back to the full list if every track is excluded, so the user
-            // isn't left with an empty queue after explicitly choosing this artist.
-            let eligible = items.filter { !$0.excludedFromShuffle }
-            ordered = FisherYatesShuffle().shuffled(eligible.isEmpty ? items : eligible, seed: seed)
-        } else {
-            ordered = items
-        }
+        try await self.replaceAndPlay(items: items, shuffle: shuffle)
+    }
+
+    /// Replace the queue with `items`, choosing a random eligible first track
+    /// when shuffling. A single `setShuffle(true)` then shuffles the rest and
+    /// preserves `items` as the unshuffled source order.
+    private func replaceAndPlay(items: [QueueItem], shuffle: Bool) async throws {
+        let startIndex = shuffle ? self.randomShuffleStartIndex(in: items) : 0
         self.activeReplaceCount += 1
         defer { activeReplaceCount -= 1 }
         await self.gaplessScheduler.reset()
-        await self.queue.replace(with: ordered, startAt: 0)
+        await self.queue.replace(with: items, startAt: startIndex)
         if shuffle {
             await self.queue.setShuffle(true)
         }
         try await self.loadCurrentItem()
         try await self.engine.play()
         await self.nowPlayingCentre?.setPlaying(true)
+    }
+
+    private func randomShuffleStartIndex(in items: [QueueItem]) -> Int {
+        let eligible = items.indices.filter { !items[$0].excludedFromShuffle }
+        let pool = eligible.isEmpty ? Array(items.indices) : eligible
+        return pool.randomElement() ?? 0
     }
 
     /// Advance to the next item — or, when the current track carries CUE

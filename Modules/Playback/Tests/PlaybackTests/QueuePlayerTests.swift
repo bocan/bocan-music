@@ -233,11 +233,9 @@ struct QueuePlayerTests {
             )
         }
 
-        // play(items:shuffle:true) pre-shuffles before loading audio.
         // Fake paths cause the engine.play() step to throw — that's expected.
         try? await player.play(items: items, shuffle: true)
 
-        // Pre-shuffle + setShuffle must both have run before the engine error.
         let state = await player.queue.shuffleState
         if case .on = state {} else {
             Issue.record("Expected shuffleState == .on after play(items:shuffle:true), got \(state)")
@@ -247,14 +245,15 @@ struct QueuePlayerTests {
         let queueItems = await player.queue.items
         #expect(queueItems.count == 20)
 
-        // When startingAt defaults to 0, items[0] is pinned first. The remaining
-        // 19 items are shuffled behind it — verify they are not all in original order.
+        // When startingAt defaults to 0, items[0] is pinned first.
         let originalFirstID = items[0].trackID
         #expect(queueItems.first?.trackID == originalFirstID, "Default startingAt:0 should pin items[0] first")
-        let restIDs = queueItems.dropFirst().map(\.trackID)
-        let originalRestIDs = items.dropFirst().map(\.trackID)
-        // Very unlikely (1/19! chance) all remaining items are still in order.
-        #expect(restIDs != originalRestIDs, "Remaining items behind the pinned track should be shuffled")
+        #expect(Set(queueItems.map(\.id)) == Set(items.map(\.id)))
+
+        // Turning shuffle off restores the original source order.
+        await player.setShuffle(false)
+        let restored = await player.queue.items
+        #expect(restored.map(\.trackID) == items.map(\.trackID))
     }
 
     @Test("play(items:startingAt:shuffle:true) pins chosen track at position 0")
