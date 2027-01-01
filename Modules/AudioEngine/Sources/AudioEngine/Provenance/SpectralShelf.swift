@@ -56,8 +56,8 @@ enum SpectralShelf {
 
     /// Streams decoded mono chunks into the exact same 8192-point non-overlapping
     /// Hann-windowed per-segment power averaging as `averagedSpectrumDB(segments:)`,
-    /// using O(fftSize) ≈ 112 KiB of RAM instead of materializing 30 s of PCM
-    /// (5.3–23 MB).
+    /// using O(fftSize), about 176 KiB of fixed buffers, instead of
+    /// materializing 30 s of PCM (5.3–23 MB).
     final class StreamingAccumulator {
         private let sampleRate: Double
         private let setup: FFTSetup
