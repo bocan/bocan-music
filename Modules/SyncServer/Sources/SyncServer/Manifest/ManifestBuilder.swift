@@ -62,7 +62,7 @@ public struct ManifestBuilder: Sendable {
         generatedAt: Date,
         transcode: TranscodeSettings = .original
     ) async throws -> Manifest {
-        let allTracks = try await self.trackRepository.fetchAllIncludingDisabled()
+        let allTracks = try await self.trackRepository.fetchAllIncludingDisabledForList()
         let albumTitle = try await self.albumRepository.fetchTitleAndCoverArtMap().titles
         let artistName = try await self.albumRepository.fetchArtistNameMap()
         let playlists = try await self.playlistRepository.fetchAll()
@@ -412,7 +412,7 @@ public extension ManifestBuilder {
     }
 
     private func estimateCandidates(profile: SyncProfile) async throws -> [Track] {
-        let allTracks = try await self.trackRepository.fetchAllIncludingDisabled()
+        let allTracks = try await self.trackRepository.fetchAllIncludingDisabledForList()
         let playlists = try await self.playlistRepository.fetchAll()
         let profileTrackIds = try await self.inProfileTrackIds(profile: profile, allTracks: allTracks, playlists: playlists)
         return allTracks
