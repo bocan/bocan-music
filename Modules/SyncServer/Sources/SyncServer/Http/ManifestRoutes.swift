@@ -40,15 +40,20 @@ enum ManifestRoutes {
                     let document = await Self.loadDocument(profileRepository)
                     let serverId = try await syncMeta.serverId()
                     let generation = try await syncMeta.generation()
-                    let manifest = try await builder.build(
-                        profile: document.profile,
-                        serverId: serverId,
-                        serverName: serverName(),
-                        generation: generation,
-                        generatedAt: now(),
-                        transcode: document.transcode
-                    )
-                    let data = try JSONEncoder().encode(manifest)
+                    // Scope `manifest` so its DTO tree (~7–40 MB) is freed BEFORE
+                    // Gzip compression runs on the serialized JSON bytes.
+                    let data: Data
+                    do {
+                        let manifest = try await builder.build(
+                            profile: document.profile,
+                            serverId: serverId,
+                            serverName: serverName(),
+                            generation: generation,
+                            generatedAt: now(),
+                            transcode: document.transcode
+                        )
+                        data = try JSONEncoder().encode(manifest)
+                    }
                     // Gzip the manifest when the client asks for it (protocol s7).
                     if request.header("accept-encoding")?.lowercased().contains("gzip") == true,
                        let gzipped = Gzip.compress(data) {

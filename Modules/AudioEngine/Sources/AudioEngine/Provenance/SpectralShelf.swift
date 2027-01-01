@@ -52,6 +52,169 @@ enum SpectralShelf {
     /// Floor added before log conversion so digital silence stays finite.
     private static let powerFloor: Float = 1e-20
 
+    // MARK: - Streaming accumulator
+
+    /// Streams decoded mono chunks into the exact same 8192-point non-overlapping
+    /// Hann-windowed per-segment power averaging as `averagedSpectrumDB(segments:)`,
+    /// using O(fftSize), about 176 KiB of fixed buffers, instead of
+    /// materializing 30 s of PCM (5.3–23 MB).
+    final class StreamingAccumulator {
+        private let sampleRate: Double
+        private let setup: FFTSetup
+        private let window: [Float]
+        private var windowed: [Float]
+        private var realp: [Float]
+        private var imagp: [Float]
+        private var magnitudes: [Float]
+        private var carry: [Float]
+        private var carryCount = 0
+        private var segmentAccum: [Float]
+        private var segmentFrames = 0
+        private var totalMean: [Float]
+        private var completedSegments = 0
+
+        convenience init?(sampleRate: Double) {
+            guard sampleRate > 0 else { return nil }
+            self.init(
+                sampleRate: sampleRate,
+                setup: vDSP_create_fftsetup(SpectralShelf.log2n, FFTRadix(FFT_RADIX2))
+            )
+        }
+
+        init?(sampleRate: Double, setup: FFTSetup?) {
+            guard sampleRate > 0, let setup else { return nil }
+            self.sampleRate = sampleRate
+            self.setup = setup
+            self.window = vDSP.window(
+                ofType: Float.self,
+                usingSequence: .hanningDenormalized,
+                count: SpectralShelf.fftSize,
+                isHalfWindow: false
+            )
+            self.windowed = [Float](repeating: 0, count: SpectralShelf.fftSize)
+            self.realp = [Float](repeating: 0, count: SpectralShelf.binCount)
+            self.imagp = [Float](repeating: 0, count: SpectralShelf.binCount)
+            self.magnitudes = [Float](repeating: 0, count: SpectralShelf.binCount)
+            self.carry = [Float](repeating: 0, count: SpectralShelf.fftSize)
+            self.segmentAccum = [Float](repeating: 0, count: SpectralShelf.binCount)
+            self.totalMean = [Float](repeating: 0, count: SpectralShelf.binCount)
+        }
+
+        deinit {
+            vDSP_destroy_fftsetup(self.setup)
+        }
+
+        var hasUsableData: Bool {
+            self.completedSegments > 0
+        }
+
+        func appendMono(_ samples: UnsafeBufferPointer<Float>) {
+            guard let base = samples.baseAddress, !samples.isEmpty else { return }
+            let fftSize = SpectralShelf.fftSize
+            var offset = 0
+            let total = samples.count
+
+            if self.carryCount > 0 {
+                let need = fftSize - self.carryCount
+                let take = min(need, total)
+                self.carry.withUnsafeMutableBufferPointer { cBuf in
+                    guard let carryBase = cBuf.baseAddress else { return }
+                    carryBase.advanced(by: self.carryCount).update(from: base, count: take)
+                }
+                self.carryCount += take
+                offset += take
+                if self.carryCount == fftSize {
+                    self.carry.withUnsafeBufferPointer { cBuf in
+                        guard let carryBase = cBuf.baseAddress else { return }
+                        self.processFrame(carryBase)
+                    }
+                    self.carryCount = 0
+                }
+            }
+
+            while offset + fftSize <= total {
+                self.processFrame(base + offset)
+                offset += fftSize
+            }
+
+            let rem = total - offset
+            if rem > 0 {
+                self.carry.withUnsafeMutableBufferPointer { cBuf in
+                    guard let carryBase = cBuf.baseAddress else { return }
+                    carryBase.update(from: base + offset, count: rem)
+                }
+                self.carryCount = rem
+            }
+        }
+
+        func finishSegment() {
+            if self.segmentFrames > 0 {
+                var frameScale = 1.0 / Float(self.segmentFrames)
+                vDSP_vsmul(
+                    self.segmentAccum,
+                    1,
+                    &frameScale,
+                    &self.segmentAccum,
+                    1,
+                    vDSP_Length(SpectralShelf.binCount)
+                )
+                vDSP_vadd(
+                    self.totalMean,
+                    1,
+                    self.segmentAccum,
+                    1,
+                    &self.totalMean,
+                    1,
+                    vDSP_Length(SpectralShelf.binCount)
+                )
+                self.completedSegments += 1
+            }
+            self.carryCount = 0
+            self.segmentFrames = 0
+            self.segmentAccum.withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) }
+        }
+
+        func finalizeSpectrumDB() -> [Float]? {
+            guard self.completedSegments > 0 else { return nil }
+            var mean = self.totalMean
+            var segmentScale = 1.0 / Float(self.completedSegments)
+            vDSP_vsmul(mean, 1, &segmentScale, &mean, 1, vDSP_Length(SpectralShelf.binCount))
+            let decibels = SpectralShelf.powerToDecibels(mean)
+            let freqPerBin = self.sampleRate / Double(SpectralShelf.fftSize)
+            return SpectralShelf.smoothed(decibels, radius: max(1, Int(SpectralShelf.smoothingHalfWidthHz / freqPerBin)))
+        }
+
+        private func processFrame(_ framePtr: UnsafePointer<Float>) {
+            vDSP_vmul(framePtr, 1, self.window, 1, &self.windowed, 1, vDSP_Length(SpectralShelf.fftSize))
+            self.realp.withUnsafeMutableBufferPointer { realBuffer in
+                self.imagp.withUnsafeMutableBufferPointer { imagBuffer in
+                    guard let realBase = realBuffer.baseAddress, let imagBase = imagBuffer.baseAddress else {
+                        return
+                    }
+                    var split = DSPSplitComplex(realp: realBase, imagp: imagBase)
+                    self.windowed.withUnsafeBytes { rawBytes in
+                        rawBytes.withMemoryRebound(to: DSPComplex.self) { complexSpan in
+                            guard let complexBase = complexSpan.baseAddress else { return }
+                            vDSP_ctoz(complexBase, 2, &split, 1, vDSP_Length(SpectralShelf.binCount))
+                        }
+                    }
+                    vDSP_fft_zrip(self.setup, &split, 1, SpectralShelf.log2n, FFTDirection(FFT_FORWARD))
+                    vDSP_zvmags(&split, 1, &self.magnitudes, 1, vDSP_Length(SpectralShelf.binCount))
+                }
+            }
+            vDSP_vadd(
+                self.segmentAccum,
+                1,
+                self.magnitudes,
+                1,
+                &self.segmentAccum,
+                1,
+                vDSP_Length(SpectralShelf.binCount)
+            )
+            self.segmentFrames += 1
+        }
+    }
+
     // MARK: - Spectrum
 
     /// Averaged, smoothed power spectrum in dB over all usable segments.
@@ -79,9 +242,22 @@ enum SpectralShelf {
         var segmentScale = 1.0 / Float(segmentSpectra.count)
         vDSP_vsmul(mean, 1, &segmentScale, &mean, 1, vDSP_Length(self.binCount))
 
-        let decibels = mean.map { 10 * log10(max($0, self.powerFloor)) }
+        let decibels = Self.powerToDecibels(mean)
         let freqPerBin = sampleRate / Double(self.fftSize)
         return self.smoothed(decibels, radius: max(1, Int(self.smoothingHalfWidthHz / freqPerBin)))
+    }
+
+    /// Vectorized power-to-dB conversion: `10 * log10(max(x, powerFloor))` via
+    /// Accelerate (`vDSP_vthr` + `vDSP_vdbcon`), avoiding scalar Swift `log10`.
+    private static func powerToDecibels(_ power: [Float]) -> [Float] {
+        var clamped = [Float](repeating: 0, count: power.count)
+        var floor = self.powerFloor
+        vDSP_vthr(power, 1, &floor, &clamped, 1, vDSP_Length(power.count))
+        var decibels = [Float](repeating: 0, count: power.count)
+        var ref: Float = 1.0
+        // flag = 0 => power (10 * log10(x / ref)).
+        vDSP_vdbcon(clamped, 1, &ref, &decibels, 1, vDSP_Length(power.count), 0)
+        return decibels
     }
 
     /// Mean power spectrum of one segment over consecutive non-overlapping

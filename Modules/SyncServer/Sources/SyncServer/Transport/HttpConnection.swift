@@ -147,7 +147,14 @@ actor HttpConnection {
             await self.sendStreamed(response, stream: stream)
         } else {
             do {
-                try await self.rawSend(response.serialized())
+                if response.body.isEmpty {
+                    try await self.rawSend(response.headerBlock(contentLength: 0))
+                } else {
+                    // Send header block and body separately to avoid copying a
+                    // multi-megabyte manifest or artwork body into a second buffer.
+                    try await self.rawSend(response.headerBlock(contentLength: response.body.count))
+                    try await self.rawSend(response.body)
+                }
             } catch {
                 // Usually the phone closed the connection first, which is
                 // ordinary, so this is debug: enough to explain a reply the

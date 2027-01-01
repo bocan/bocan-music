@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 
 // MARK: - CoverMosaicGenerator
 
@@ -6,28 +7,22 @@ import AppKit
 /// 2×2 mosaic. Shared by the playlist header hero and the collection cards
 /// (Artists / Genres / Composers grids).
 ///
-/// Results are cached by the union of source paths plus a `version` key. Callers
-/// that have a natural version signal (a playlist's `updated_at` epoch) pass it
-/// so the cache invalidates when membership changes; callers whose paths are
-/// content-addressed (collection cards, whose cover paths come from
-/// `CoverArtCache` hashes) pass `version: 0`, since any art or membership change
-/// already changes the path list and therefore the key.
+/// Results are cached in a memory-pressure-evictable `NSCache` keyed by paths,
+/// version, and `sideLength`. Source tiles are downsampled directly at decode
+/// time via `CGImageSource` to the target tile pixel size instead of decoding
+/// full-resolution covers (cutting 4×4K decode peaks from ~256 MB to ~100 KB).
 actor CoverMosaicGenerator {
     static let shared = CoverMosaicGenerator()
 
-    /// Cache entries above this count trigger a full clear. Playlists never
-    /// reach it; a large artist grid could. A simple clear is intentional — no
-    /// LRU bookkeeping.
-    private static let cacheCap = 512
-
     // MARK: - Cache
 
-    private struct CacheKey: Hashable {
-        let paths: [String]
-        let version: Int64
-    }
-
-    private var cache: [CacheKey: NSImage] = [:]
+    private let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 256
+        // ~8 MB ceiling (~100 mosaics at 144×144×4 = 83 KB each), evictable under pressure.
+        c.totalCostLimit = 8 * 1024 * 1024
+        return c
+    }()
 
     // MARK: - Public
 
@@ -43,26 +38,37 @@ actor CoverMosaicGenerator {
         let pathList = Array(uniquePaths)
         guard !pathList.isEmpty else { return nil }
 
-        let key = CacheKey(paths: pathList, version: version)
-        if let cached = cache[key] {
+        let key = "\(version)|\(sideLength)|\(pathList.joined(separator: "\0"))" as NSString
+        if let cached = self.cache.object(forKey: key) {
             return cached
         }
 
+        // Each quadrant needs at most half the mosaic side length (or full side for 1 cover).
+        let tilePixels = max(32, pathList.count > 1 ? (sideLength + 1) / 2 : sideLength)
         let cgImages: [CGImage] = pathList.compactMap { path in
-            guard let img = NSImage(contentsOfFile: path) else { return nil }
-            var rect = NSRect(origin: .zero, size: img.size)
-            return img.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+            Self.downsampledTile(at: path, maxPixels: tilePixels)
         }
         guard !cgImages.isEmpty else { return nil }
 
         guard let result = Self.compose(images: cgImages, sideLength: sideLength) else { return nil }
-        // Bounded cache: clear wholesale once it grows past the cap so a large
-        // grid can't leak unbounded NSImages.
-        if self.cache.count >= Self.cacheCap {
-            self.cache.removeAll()
-        }
-        self.cache[key] = result
+        self.cache.setObject(result, forKey: key, cost: sideLength * sideLength * 4)
         return result
+    }
+
+    private static func downsampledTile(at path: String, maxPixels: Int) -> CGImage? {
+        let url = URL(fileURLWithPath: path) as CFURL
+        guard let source = CGImageSourceCreateWithURL(
+            url, [kCGImageSourceShouldCache: false] as CFDictionary
+        ) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
     // MARK: - Composition

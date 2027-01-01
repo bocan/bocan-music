@@ -168,6 +168,7 @@ struct QuietRecoveryUIConventionTests {
             "self.service.ping(",
             "provider.coverArtURL(",
             "URLSession.shared.data(",
+            "self.session.data(",
             "UNNotificationAttachment(",
         ]
         let enumerator = try #require(

@@ -47,55 +47,60 @@ public struct TagReader: Sendable {
     /// Runs on the calling thread; wrap in a `Task` or `withCheckedThrowingContinuation`
     /// when calling from the main actor.
     public func read(from url: URL) throws -> TrackTags {
-        let path = url.path(percentEncoded: false)
-        let raw: BOCTags
-        do {
-            raw = try BOCTagLibBridge.readTags(fromPath: path)
-        } catch {
-            let tagLibError = MetadataError.unreadableFile(url, error.localizedDescription)
-            guard Self.avFoundationFallbackExtensions.contains(url.pathExtension.lowercased()) else {
-                throw tagLibError
+        // Drain ObjC++ TagLib bridge autoreleased NSData/NSString/NSDictionary
+        // buffers per file so cooperative thread pools during batch library
+        // scans never accumulate hundreds of megabytes of autoreleased cover art.
+        try autoreleasepool {
+            let path = url.path(percentEncoded: false)
+            let raw: BOCTags
+            do {
+                raw = try BOCTagLibBridge.readTags(fromPath: path)
+            } catch {
+                let tagLibError = MetadataError.unreadableFile(url, error.localizedDescription)
+                guard Self.avFoundationFallbackExtensions.contains(url.pathExtension.lowercased()) else {
+                    throw tagLibError
+                }
+                return try self.readWithAVFoundation(from: url, tagLibError: tagLibError)
             }
-            return try self.readWithAVFoundation(from: url, tagLibError: tagLibError)
+
+            self.log.debug("taglib.read", ["path": url.lastPathComponent])
+
+            // Cover art
+            let rawArts: [RawCoverArt] = raw.coverArt.map {
+                RawCoverArt(data: $0.data, mimeType: $0.mimeType, pictureType: Int($0.pictureType))
+            }
+            let extracted = CoverArtExtractor.extract(from: rawArts)
+
+            let rg = ReplayGain(
+                trackGainRaw: raw.replaygainTrackGain,
+                trackPeakRaw: raw.replaygainTrackPeak,
+                albumGainRaw: raw.replaygainAlbumGain,
+                albumPeakRaw: raw.replaygainAlbumPeak,
+                r128TrackGainRaw: raw.r128TrackGain,
+                r128AlbumGainRaw: raw.r128AlbumGain
+            )
+
+            var tags = Self.textTags(from: raw)
+            tags.replayGain = rg
+            tags.coverArt = extracted
+            tags.extendedTags = Self.extendedTags(from: raw)
+
+            // Release type needs the full multi-valued list, so it is derived
+            // after extendedTags: prefer a known MusicBrainz type anywhere in the
+            // list over a junk first value (see TrackTags.primaryReleaseType).
+            let releaseTypeValues = tags.extendedTags["RELEASETYPE"] ?? tags.extendedTags["MUSICBRAINZ_ALBUMTYPE"]
+                ?? raw.releaseType.map { [String($0)] } ?? []
+            tags.releaseType = TrackTags.primaryReleaseType(from: releaseTypeValues)
+            tags.duration = raw.duration
+            tags.sampleRate = raw.sampleRate > 0 ? Int(raw.sampleRate) : nil
+            tags.bitrate = raw.bitrate > 0 ? Int(raw.bitrate) : nil
+            tags.channels = raw.channels > 0 ? Int(raw.channels) : nil
+            tags.bitDepth = raw.bitDepth > 0 ? Int(raw.bitDepth) : nil
+            if let codec = raw.mp4Codec, Self.dolbyMP4Codecs.contains(codec) {
+                self.applyDolbyLayout(to: &tags, url: url, codec: codec)
+            }
+            return tags
         }
-
-        self.log.debug("taglib.read", ["path": url.lastPathComponent])
-
-        // Cover art
-        let rawArts: [RawCoverArt] = raw.coverArt.map {
-            RawCoverArt(data: $0.data, mimeType: $0.mimeType, pictureType: Int($0.pictureType))
-        }
-        let extracted = CoverArtExtractor.extract(from: rawArts)
-
-        let rg = ReplayGain(
-            trackGainRaw: raw.replaygainTrackGain,
-            trackPeakRaw: raw.replaygainTrackPeak,
-            albumGainRaw: raw.replaygainAlbumGain,
-            albumPeakRaw: raw.replaygainAlbumPeak,
-            r128TrackGainRaw: raw.r128TrackGain,
-            r128AlbumGainRaw: raw.r128AlbumGain
-        )
-
-        var tags = Self.textTags(from: raw)
-        tags.replayGain = rg
-        tags.coverArt = extracted
-        tags.extendedTags = Self.extendedTags(from: raw)
-
-        // Release type needs the full multi-valued list, so it is derived
-        // after extendedTags: prefer a known MusicBrainz type anywhere in the
-        // list over a junk first value (see TrackTags.primaryReleaseType).
-        let releaseTypeValues = tags.extendedTags["RELEASETYPE"] ?? tags.extendedTags["MUSICBRAINZ_ALBUMTYPE"]
-            ?? raw.releaseType.map { [String($0)] } ?? []
-        tags.releaseType = TrackTags.primaryReleaseType(from: releaseTypeValues)
-        tags.duration = raw.duration
-        tags.sampleRate = raw.sampleRate > 0 ? Int(raw.sampleRate) : nil
-        tags.bitrate = raw.bitrate > 0 ? Int(raw.bitrate) : nil
-        tags.channels = raw.channels > 0 ? Int(raw.channels) : nil
-        tags.bitDepth = raw.bitDepth > 0 ? Int(raw.bitDepth) : nil
-        if let codec = raw.mp4Codec, Self.dolbyMP4Codecs.contains(codec) {
-            self.applyDolbyLayout(to: &tags, url: url, codec: codec)
-        }
-        return tags
     }
 
     /// The text, number and identifier fields of `raw`: everything `read(from:)`

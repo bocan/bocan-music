@@ -12,9 +12,9 @@ import SwiftUI
 ///
 /// Covers are **downsampled at decode time** via `CGImageSource` rather than
 /// decoded at full resolution: a 4096px cover bound for a 36px cell wastes both
-/// CPU and ~64 MB of RAM. The cache is bounded by both a count limit and a
-/// `totalCostLimit` (approximate decoded bytes), and macOS evicts under memory
-/// pressure on top of that.
+/// CPU and ~64 MB of RAM. Two `NSCache` tiers split compact thumbnails from
+/// larger covers; both have count and decoded-byte limits and evict on memory
+/// pressure.
 actor ArtworkLoader {
     static let shared = ArtworkLoader()
 
@@ -28,15 +28,65 @@ actor ArtworkLoader {
     /// Floor so tiny cells still get a usable (and cacheable) thumbnail.
     private static let minThumbnailPixels = 64
 
-    private let cache: NSCache<NSString, NSImage> = {
+    /// Pixel cutoff separating compact table thumbnails (<=128px, <=64 KB each)
+    /// from larger album-grid and hero covers (>128px). Splitting into two tier
+    /// caches keeps up to 1,000 table thumbnails synchronously hit-resident
+    /// (~24 MB ceiling) while capping large covers at 32 MB, for a 56 MB total
+    /// across these two ArtworkLoader caches.
+    private static let thumbnailPixelCutoff = 128
+
+    // nonisolated(unsafe): NSCache is documented thread-safe for concurrent reads
+    // and writes; marking it nonisolated(unsafe) enables synchronous cache hits
+    // from @MainActor cell configuration without hopping onto the actor.
+    private nonisolated(unsafe) let thumbnailCache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
-        c.countLimit = 200
-        // ~256 MB ceiling so a gridful of covers can't balloon unbounded.
-        c.totalCostLimit = 256 * 1024 * 1024
+        c.countLimit = 1000
+        c.totalCostLimit = 24 * 1024 * 1024
         return c
     }()
 
+    private nonisolated(unsafe) let largeCache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 48
+        c.totalCostLimit = 32 * 1024 * 1024
+        return c
+    }()
+
+    private let memoryPressureSource: DispatchSourceMemoryPressure
+
     private let log = AppLogger.make(.ui)
+
+    /// Internal so tests can create isolated loaders; production uses ``shared``.
+    init() {
+        let source = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.warning, .critical],
+            queue: DispatchQueue.global(qos: .utility)
+        )
+        let large = self.largeCache
+        let thumb = self.thumbnailCache
+        source.setEventHandler { [weak source] in
+            large.removeAllObjects()
+            if source?.data.contains(.critical) == true {
+                thumb.removeAllObjects()
+            }
+        }
+        source.resume()
+        self.memoryPressureSource = source
+    }
+
+    @inline(__always)
+    private nonisolated func cache(forMaxPixels maxPixels: Int) -> NSCache<NSString, NSImage> {
+        maxPixels <= Self.thumbnailPixelCutoff ? self.thumbnailCache : self.largeCache
+    }
+
+    /// Synchronous in-memory cache lookup. Safe to call from `@MainActor`
+    /// (such as `NSTableView` cell configuration) without hopping to the actor
+    /// and flashing a placeholder while awaiting an already-cached cover.
+    nonisolated func cachedImage(at path: String, maxDimensionPoints: CGFloat = 512) -> NSImage? {
+        let maxPixels = Self.pixelTarget(forPoints: maxDimensionPoints)
+        let key = "\(path)@\(maxPixels)" as NSString
+        return self.cache(forMaxPixels: maxPixels).object(forKey: key)
+    }
 
     /// Returns a decoded `NSImage` for `path`, downsampled so its longest edge is
     /// at most `maxDimensionPoints` (converted to pixels and capped). Loads from
@@ -48,7 +98,8 @@ actor ArtworkLoader {
     func image(at path: String, maxDimensionPoints: CGFloat = 512) -> NSImage? {
         let maxPixels = Self.pixelTarget(forPoints: maxDimensionPoints)
         let key = "\(path)@\(maxPixels)" as NSString
-        if let cached = cache.object(forKey: key) {
+        let targetCache = self.cache(forMaxPixels: maxPixels)
+        if let cached = targetCache.object(forKey: key) {
             return cached
         }
         guard let cg = Self.downsampledCGImage(at: path, maxPixels: maxPixels) else {
@@ -57,7 +108,7 @@ actor ArtworkLoader {
         }
         let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         // Cost ≈ decoded bytes (8-bit RGBA) so totalCostLimit reflects real memory.
-        self.cache.setObject(img, forKey: key, cost: cg.width * cg.height * 4)
+        targetCache.setObject(img, forKey: key, cost: cg.width * cg.height * 4)
         return img
     }
 
@@ -111,11 +162,19 @@ public struct Artwork: View {
     }
 
     @State private var loadedImage: NSImage?
+    @State private var loadedPath: String?
     @State private var isLoaded = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public var body: some View {
+        let cachedImage = self.artPath.flatMap {
+            ArtworkLoader.shared.cachedImage(at: $0, maxDimensionPoints: self.size)
+        }
+        let stateImage = self.loadedPath == self.artPath ? self.loadedImage : nil
+        let shownImage = cachedImage ?? stateImage
+        let shownLoaded = cachedImage != nil || (self.loadedPath == self.artPath && self.isLoaded)
+
         // Layout is driven by a fixed-aspect base shape; the image and the
         // placeholder sit in overlays so the container's size is not affected
         // by the image's native aspect ratio (some embedded covers are far
@@ -125,26 +184,39 @@ public struct Artwork: View {
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 GradientPlaceholder(seed: self.seed)
-                    .opacity(self.loadedImage == nil ? 1 : 0)
+                    .opacity(shownImage == nil ? 1 : 0)
             }
             .overlay {
-                if let image = loadedImage {
+                if let image = shownImage {
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFill()
-                        .opacity(self.isLoaded ? 1 : 0)
-                        .animation(self.reduceMotion ? .none : Theme.animationNormal, value: self.isLoaded)
+                        .opacity(shownLoaded ? 1 : 0)
+                        .animation(self.reduceMotion ? .none : Theme.animationNormal, value: shownLoaded)
                 }
             }
             .clipShape(
                 RoundedRectangle(cornerRadius: self.size > 60 ? Theme.cornerRadiusMedium : Theme.cornerRadiusSmall)
             )
             .task(id: self.artPath) {
+                guard !Task.isCancelled else { return }
+                guard let path = artPath else {
+                    self.loadedPath = nil
+                    self.isLoaded = false
+                    self.loadedImage = nil
+                    return
+                }
+                if let cached = ArtworkLoader.shared.cachedImage(at: path, maxDimensionPoints: self.size) {
+                    self.loadedPath = path
+                    self.loadedImage = cached
+                    self.isLoaded = true
+                    return
+                }
+                self.loadedPath = path
                 self.isLoaded = false
                 self.loadedImage = nil
-                guard let path = artPath else { return }
                 let img = await ArtworkLoader.shared.image(at: path, maxDimensionPoints: self.size)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.loadedPath == path else { return }
                 self.loadedImage = img
                 self.isLoaded = img != nil
             }

@@ -1,4 +1,4 @@
-import Accelerate
+import AudioEngineKernels
 
 // @preconcurrency: AVAudioTime / AVAudioPCMBuffer lack Sendable.
 // Remove once AVFoundation adopts Sendable annotations (FB13119463).
@@ -109,6 +109,9 @@ public final class AudioTap: @unchecked Sendable {
 
             let count = min(frameCount, capacity)
 
+            var rms: Float = 0
+            var peak: Float = 0
+
             // Copy L channel into scratch — pointer copy, no Array allocation.
             scratchLeft.withUnsafeMutableBufferPointer { dst in
                 guard let base = dst.baseAddress else { return }
@@ -120,12 +123,13 @@ public final class AudioTap: @unchecked Sendable {
                     guard let base = dst.baseAddress else { return }
                     base.initialize(from: data[1], count: count)
                 }
-                // mono = (L + R) × 0.5 — vDSP, no allocation.
-                vDSP_vadd(scratchLeft, 1, scratchRight, 1, &scratchMono, 1, vDSP_Length(count))
-                var half: Float = 0.5
-                vDSP_vsmul(scratchMono, 1, &half, &scratchMono, 1, vDSP_Length(count))
+                // Fused single-pass NEON: mono = 0.5*(L+R), RMS, and peak in one L1 sweep.
+                scratchMono.withUnsafeMutableBufferPointer { monoDst in
+                    guard let monoBase = monoDst.baseAddress else { return }
+                    BocanTapAnalyzeStereoF32(data[0], data[1], monoBase, UInt32(count), &rms, &peak)
+                }
             } else {
-                // Mono source: duplicate into right and mono scratch.
+                // Mono source: duplicate into right and mono scratch, then compute RMS/peak in one pass.
                 scratchRight.withUnsafeMutableBufferPointer { dst in
                     guard let base = dst.baseAddress else { return }
                     base.initialize(from: data[0], count: count)
@@ -134,13 +138,8 @@ public final class AudioTap: @unchecked Sendable {
                     guard let base = dst.baseAddress else { return }
                     base.initialize(from: data[0], count: count)
                 }
+                BocanTapAnalyzeMonoF32(data[0], UInt32(count), &rms, &peak)
             }
-
-            // RMS and peak via vDSP — zero allocation.
-            var rms: Float = 0
-            vDSP_rmsqv(scratchMono, 1, &rms, vDSP_Length(count))
-            var peak: Float = 0
-            vDSP_maxmgv(scratchMono, 1, &peak, vDSP_Length(count))
 
             // Produce the snapshot. The Array(slice) copies each channel once —
             // unavoidable when handing off a Sendable value to the async consumer.

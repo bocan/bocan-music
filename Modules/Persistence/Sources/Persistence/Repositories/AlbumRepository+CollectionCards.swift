@@ -47,7 +47,7 @@ public extension AlbumRepository {
         try await self.database.read { db in
             // One row per (artist, album): GROUP BY collapses the many tracks an
             // artist may have on one album down to that album's single cover.
-            let rows = try Row.fetchAll(db, sql: """
+            let cursor = try Row.fetchCursor(db, sql: """
                 SELECT t.artist_id AS artist_id, al.cover_art_path AS cover_art_path
                 FROM tracks t
                 JOIN albums al ON al.id = t.album_id
@@ -58,9 +58,9 @@ public extension AlbumRepository {
                 ORDER BY al.year DESC, al.title
             """)
             var result: [Int64: [String]] = [:]
-            for row in rows {
-                guard let artistID: Int64 = row["artist_id"],
-                      let path: String = row["cover_art_path"] else { continue }
+            while let row = try cursor.next() {
+                guard let artistID: Int64 = row[0],
+                      let path: String = row[1] else { continue }
                 // The rows arrive pre-ordered; dedupe shared cover paths and keep
                 // only the first `maxPerArtist` per artist to bound the mosaic.
                 var paths = result[artistID, default: []]
@@ -139,7 +139,7 @@ private extension AlbumRepository {
             GROUP BY \(col)
         """)
         // Covers: one row per (value, album) with art, newest album first.
-        let coverRows = try Row.fetchAll(db, sql: """
+        let coverCursor = try Row.fetchCursor(db, sql: """
             SELECT t.\(col) AS name, al.cover_art_path AS cover_art_path
             FROM tracks t
             JOIN albums al ON al.id = t.album_id
@@ -148,8 +148,8 @@ private extension AlbumRepository {
             ORDER BY al.year DESC, al.title
         """)
         var covers: [String: [String]] = [:]
-        for row in coverRows {
-            guard let name: String = row["name"], let path: String = row["cover_art_path"] else { continue }
+        while let row = try coverCursor.next() {
+            guard let name: String = row[0], let path: String = row[1] else { continue }
             var paths = covers[name, default: []]
             guard paths.count < maxCovers, !paths.contains(path) else { continue }
             paths.append(path)

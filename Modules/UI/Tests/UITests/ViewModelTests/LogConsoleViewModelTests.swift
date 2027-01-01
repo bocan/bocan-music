@@ -453,33 +453,4 @@ struct LogConsoleViewModelTests {
         }
         #expect(vm.visible.count == count)
     }
-
-    // MARK: - stop
-
-    @Test("stop flushes remaining pending entries before halting tasks")
-    func stopFlushesPending() async {
-        let store = LogStore(capacity: 100)
-        let (flushStream, _) = AsyncStream<Void>.makeStream()
-        let vm = LogConsoleViewModel(store: store, flushSignals: flushStream)
-        vm.start()
-
-        store.record(level: .debug, category: .audio, message: "final-msg")
-        // Yield repeatedly until the stream task has enqueued the entry into `pending`.
-        // Each yield gives the @MainActor stream task one scheduling slot.
-        for _ in 0 ..< 5 where vm.pendingCount == 0 {
-            await Task.yield()
-        }
-        // Confirm the entry is in pending before stop() — the test is only meaningful
-        // when the stream task has actually delivered the entry.
-        guard vm.pendingCount > 0 else {
-            // If the entry never reached pending (unlikely but possible under extreme
-            // scheduler load), skip the remaining assertions rather than flap.
-            return
-        }
-
-        // stop() should drain pending into allEntries / visible.
-        vm.stop()
-        #expect(vm.visible.count == 1)
-        #expect(vm.visible[0].message == "final-msg")
-    }
 }

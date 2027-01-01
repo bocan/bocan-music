@@ -37,8 +37,8 @@ extension LibraryViewModel {
         self.activePlaylistID = playlistID
         self.playlistSyncTask?.cancel()
         let service = self.playlistService
+        let log = self.log
         self.playlistSyncTask = Task { [weak self] in
-            guard let self else { return }
             var isFirst = true
             do {
                 for try await updatedTracks in await service.observe(playlistID) {
@@ -47,14 +47,14 @@ extension LibraryViewModel {
                         isFirst = false
                         continue
                     }
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, let self else { return }
                     await self.syncQueueToPlaylist(updatedTracks: updatedTracks)
                 }
             } catch is CancellationError {
                 // Normal shutdown via stopPlaylistSync().
             } catch {
-                self.log.debug("playlist.sync.ended", ["error": String(reflecting: error)])
-                self.activePlaylistID = nil
+                log.debug("playlist.sync.ended", ["error": String(reflecting: error)])
+                self?.activePlaylistID = nil
             }
         }
     }

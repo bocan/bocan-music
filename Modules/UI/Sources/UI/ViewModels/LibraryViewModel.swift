@@ -1092,17 +1092,17 @@ public final class LibraryViewModel: ObservableObject { // swiftlint:disable:thi
 
     /// Opens the identify-track sheet for the first track in the current selection.
     public func showIdentifyTrackForCurrentSelection() {
-        guard let track = self.tracks.tracks.first(where: { self.tracks.selection.contains($0.id) }) else {
+        guard let row = self.tracks.rows.first(where: { self.tracks.selection.contains($0.id) }) else {
             return
         }
-        self.identifyTrack = track
+        self.identifyTrack = row.track
     }
 
     /// Reveals all selected tracks in Finder.
     public func revealSelectedInFinder() {
-        let urls = self.tracks.tracks
+        let urls = self.tracks.rows
             .filter { self.tracks.selection.contains($0.id) }
-            .compactMap { URL(string: $0.fileURL) }
+            .compactMap { URL(string: $0.track.fileURL) }
         guard !urls.isEmpty else { return }
         NSWorkspace.shared.activateFileViewerSelecting(urls)
     }
@@ -1225,22 +1225,27 @@ public final class LibraryViewModel: ObservableObject { // swiftlint:disable:thi
         defer { endPlay() }
         self.stopPlaylistSync()
         // Ensure the track list is populated.
-        if self.tracks.tracks.isEmpty {
+        if self.tracks.rows.isEmpty {
             await self.loadCurrentDestination()
         }
-        // Build the full context list.  Fall back to just this track if context is empty.
-        let contextTracks = self.tracks.tracks.isEmpty ? [track] : self.tracks.tracks
-        let startIndex = contextTracks.firstIndex { $0.id == track.id } ?? 0
+        // Build the full context list directly from rows (no redundant [Track] copy).
+        let rows = self.tracks.rows
         if let qp = engine as? QueuePlayer {
             do {
-                // Build items in-memory from the already-loaded Track objects and
-                // artistNames dictionary.  This avoids the per-track DB round-trips
-                // inside QueuePlayer.buildItems (32k queries for a 16k library) which
-                // otherwise cause a multi-second stall before playback begins.
-                let names = self.tracks.artistNames
-                let items: [QueueItem] = contextTracks.map { t in
-                    let name = t.artistID.flatMap { names[$0] }
-                    return QueueItem.make(from: t, artistName: name)
+                let startIndex: Int
+                let items: [QueueItem]
+                if rows.isEmpty {
+                    startIndex = 0
+                    let name = track.artistID.flatMap { self.tracks.artistNames[$0] }
+                    items = [QueueItem.make(from: track, artistName: name)]
+                } else {
+                    startIndex = rows.firstIndex { $0.id == track.id } ?? 0
+                    items = rows.map { row in
+                        QueueItem.make(
+                            from: row.track,
+                            artistName: row.artistName.isEmpty ? nil : row.artistName
+                        )
+                    }
                 }
                 try await qp.play(items: items, startingAt: startIndex, shuffle: self.nowPlaying.shuffleOn)
             } catch {
@@ -1265,8 +1270,8 @@ public final class LibraryViewModel: ObservableObject { // swiftlint:disable:thi
 
     /// Plays `tracks` starting at `index`, replacing the queue.
     ///
-    /// Pass `shuffle: true` to pre-shuffle before playback so the very first
-    /// track heard is randomly selected (not `tracks[0]`).
+    /// Pass `shuffle: true` to pin the selected track first and shuffle the rest
+    /// behind it, excluding tracks marked excluded from shuffle.
     public func play(tracks: [Track], startingAt index: Int = 0, shuffle: Bool = false) async {
         self.stopPlaylistSync()
         guard let qp = engine as? QueuePlayer else { return }
@@ -1289,10 +1294,22 @@ public final class LibraryViewModel: ObservableObject { // swiftlint:disable:thi
     public func playCurrentLibrary() async {
         // Ensure the track list is populated — it may be empty on fast startup
         // if the view's .task hasn't completed before the play button is pressed.
-        if self.tracks.tracks.isEmpty {
+        if self.tracks.rows.isEmpty {
             await self.loadCurrentDestination()
         }
-        guard !self.tracks.tracks.isEmpty else { return }
+        // Genres and Composers list views load their rows directly and leave
+        // the shared track list empty; Play from an empty queue still starts
+        // the whole library from those destinations.
+        if self.tracks.rows.isEmpty {
+            switch self.selectedDestination {
+            case .genres, .composers:
+                await self.tracks.load()
+
+            default:
+                break
+            }
+        }
+        guard !self.tracks.rows.isEmpty else { return }
         await self.play(tracks: self.tracks.tracks, startingAt: 0)
     }
 
@@ -1341,40 +1358,40 @@ public final class LibraryViewModel: ObservableObject { // swiftlint:disable:thi
 
     /// Plays the first selected track now, with full browse-context (same as double-click).
     public func playNowForCurrentSelection() {
-        guard let track = self.tracks.tracks.first(where: { self.tracks.selection.contains($0.id) }) else {
+        guard let row = self.tracks.rows.first(where: { self.tracks.selection.contains($0.id) }) else {
             return
         }
-        Task { await self.play(track: track) }
+        Task { await self.play(track: row.track) }
     }
 
     /// Inserts all selected tracks immediately after the current item.
     public func playNextForCurrentSelection() {
-        let selected = self.tracks.tracks.filter { self.tracks.selection.contains($0.id) }
+        let selected = self.tracks.rows.compactMap { self.tracks.selection.contains($0.id) ? $0.track : nil }
         guard !selected.isEmpty else { return }
         Task { await self.playNext(tracks: selected) }
     }
 
     /// Appends all selected tracks to the end of the queue.
     public func addToQueueForCurrentSelection() {
-        let selected = self.tracks.tracks.filter { self.tracks.selection.contains($0.id) }
+        let selected = self.tracks.rows.compactMap { self.tracks.selection.contains($0.id) ? $0.track : nil }
         guard !selected.isEmpty else { return }
         Task { await self.addToQueue(tracks: selected) }
     }
 
     /// Plays the album of the first selected track, replacing the queue.
     public func playAlbumForCurrentSelection(shuffle: Bool = false) {
-        guard let track = self.tracks.tracks.first(where: { self.tracks.selection.contains($0.id) }) else {
+        guard let row = self.tracks.rows.first(where: { self.tracks.selection.contains($0.id) }) else {
             return
         }
-        Task { await self.playAlbum(track: track, shuffle: shuffle) }
+        Task { await self.playAlbum(track: row.track, shuffle: shuffle) }
     }
 
     /// Plays all tracks by the artist of the first selected track, replacing the queue.
     public func playArtistForCurrentSelection() {
-        guard let track = self.tracks.tracks.first(where: { self.tracks.selection.contains($0.id) }) else {
+        guard let row = self.tracks.rows.first(where: { self.tracks.selection.contains($0.id) }) else {
             return
         }
-        Task { await self.playArtist(track: track) }
+        Task { await self.playArtist(track: row.track) }
     }
 
     // Plays all tracks from the album of `track`.

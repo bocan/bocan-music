@@ -11,8 +11,10 @@ public final class TrackTableCoordinator: NSObject, NSTableViewDelegate {
     var parent: TrackTable
 
     // Row data — kept in sync with the diffable snapshot.
+    // Maps ID -> index in `rows` (4 B value vs ~768 B TrackRow copy, cutting
+    // dictionary RAM by ~67× on large libraries).
     var rows: [TrackRow] = []
-    var rowsByID: [Int64: TrackRow] = [:]
+    var rowIndexByID: [Int64: Int32] = [:]
 
     /// What the last `updateNSView` applied: rows version, IDs, highlight,
     /// selection. `TrackTableUpdatePlan` diffs the next inputs against it (#450).
@@ -42,17 +44,25 @@ public final class TrackTableCoordinator: NSObject, NSTableViewDelegate {
         self.rows = newRows
         // The same track can repeat in a playlist; keep one entry per ID
         // (last-writer-wins) for cell rendering.
-        self.rowsByID = Dictionary(
-            newRows.compactMap { row -> (Int64, TrackRow)? in
-                guard let id = row.id else { return nil }
-                return (id, row)
+        var index: [Int64: Int32] = [:]
+        index.reserveCapacity(newRows.count)
+        for (i, row) in newRows.enumerated() {
+            if let id = row.id {
+                index[id] = Int32(i)
             }
-        ) { _, new in new }
+        }
+        self.rowIndexByID = index
+    }
+
+    @inline(__always)
+    func row(forID id: Int64) -> TrackRow? {
+        guard let idx = self.rowIndexByID[id], Int(idx) < self.rows.count else { return nil }
+        return self.rows[Int(idx)]
     }
 
     /// On-disk file URL for a local track row, to support dragging out to Finder (#311); nil for streamed sources.
     func fileURL(forTrackID id: Int64) -> URL? {
-        guard let row = self.rowsByID[id],
+        guard let row = self.row(forID: id),
               let url = URL(string: row.track.fileURL),
               url.isFileURL else { return nil }
         return url
@@ -65,7 +75,7 @@ public final class TrackTableCoordinator: NSObject, NSTableViewDelegate {
         trackID: Int64,
         in tableView: NSTableView
     ) -> NSView? {
-        guard let row = self.rowsByID[trackID] else { return nil }
+        guard let row = self.row(forID: trackID) else { return nil }
         let isNowPlaying = self.parent.nowPlayingTrackID == row.id
 
         if column.identifier == .albumArt {
@@ -87,7 +97,7 @@ public final class TrackTableCoordinator: NSObject, NSTableViewDelegate {
         // preferredFont(forTextStyle:) scales with macOS text size settings.
         let baseFont = NSFont.preferredFont(forTextStyle: .body)
         TableAppearance.styleTextCell(
-            cell.textField,
+            cell,
             baseFont: baseFont,
             role: TrackTable.textRole(for: column.identifier),
             alignment: TrackTable.textAlignment(for: column.identifier),
@@ -139,13 +149,23 @@ public final class TrackTableCoordinator: NSObject, NSTableViewDelegate {
 
     private func coverArtCell(for row: TrackRow, in tableView: NSTableView) -> NSView {
         let cell = TableCells.coverArt(NSUserInterfaceItemIdentifier("artCell.albumArt"), in: tableView)
+        let path = row.coverArtPath
+        // Track rows show art at roughly row height (~36 pt); request a
+        // matching thumbnail rather than decoding the full-resolution cover.
+        // Check the in-memory cache synchronously first so row reloads (e.g.
+        // skipping tracks / now-playing highlight) never flash the placeholder.
+        let cached = path.flatMap { ArtworkLoader.shared.cachedImage(at: $0, maxDimensionPoints: 40) }
         var load: CoverArtTableCell.Load?
-        if let path = row.coverArtPath {
-            // Track rows show art at roughly row height (~36 pt); request a
-            // matching thumbnail rather than decoding the full-resolution cover.
+        if cached == nil, let path {
             load = { await ArtworkLoader.shared.image(at: path, maxDimensionPoints: 40) }
         }
-        cell.configure(title: row.title, hasArt: row.coverArtPath != nil, load: load)
+        cell.configure(
+            title: row.title,
+            hasArt: path != nil,
+            artKey: path,
+            cachedImage: cached,
+            load: load
+        )
         return cell
     }
 
@@ -230,7 +250,7 @@ public final class TrackTableCoordinator: NSObject, NSTableViewDelegate {
     @objc func doubleClickAction(_ sender: NSTableView) {
         let row = sender.clickedRow
         guard row >= 0, let id = dataSource?.itemIdentifier(forRow: row),
-              let trackRow = rowsByID[id] else { return }
+              let trackRow = self.row(forID: id) else { return }
         // Option-double-click plays just this track; plain double-click replays
         // the surrounding browse-view context.
         if NSApp.currentEvent?.modifierFlags.contains(.option) == true {

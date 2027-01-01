@@ -132,13 +132,18 @@ public final class LogConsoleViewModel {
         // start() (window reopened, or the view re-appearing) does not leak tasks
         // or attach a second consumer to an already-iterated flush stream.
         self.cancelTasks()
+        self.pending.removeAll(keepingCapacity: false)
+        self.allEntries.removeAll(keepingCapacity: false)
+        self.visible.removeAll(keepingCapacity: false)
 
         let (backfill, live) = self.store.backfillAndSubscribe()
 
         // Ingest the backfill synchronously so `visible` is populated before the
-        // view appears, with no async round-trip.
+        // view appears, with no async round-trip. Show that snapshot even while
+        // paused; only live entries are held back until unpausing.
         if !backfill.isEmpty {
             self.applyBatch(backfill)
+            self.refilter()
         }
 
         // Consume the live stream: just enqueue into `pending` (cheap, main-actor,
@@ -190,16 +195,14 @@ public final class LogConsoleViewModel {
         self.flushTask = nil
     }
 
-    /// Stop streaming and flush any remaining pending entries.
-    ///
-    /// Call from the view's `onDisappear` so a closed window does not keep draining.
+    /// Stop streaming and release cached log rows so a closed console window
+    /// does not retain duplicate `LogEntry` copies on `AppGraph`.
+    /// Re-opening calls `start()`, which re-backfills from `LogStore`.
     public func stop() {
         self.cancelTasks()
-        // Drain any entries that arrived before the tasks were cancelled.
-        if !self.pending.isEmpty {
-            self.applyBatch(self.pending)
-            self.pending.removeAll()
-        }
+        self.pending.removeAll(keepingCapacity: false)
+        self.allEntries.removeAll(keepingCapacity: false)
+        self.visible.removeAll(keepingCapacity: false)
     }
 
     // MARK: - Actions
@@ -287,15 +290,7 @@ public final class LogConsoleViewModel {
 
     /// Render one `LogEntry` as a single flat line.
     private static func formatLine(_ entry: LogEntry) -> String {
-        let ts = self.timestampFormatter.string(from: entry.timestamp)
+        let ts = LogConsoleRow.format(entry.timestamp)
         return "\(ts)  \(entry.level.label)  \(entry.category.rawValue)  \(entry.message)"
     }
-
-    /// `DateFormatter` is reusable and thread-safe for format operations.
-    private static let timestampFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss.SSS"
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        return formatter
-    }()
 }

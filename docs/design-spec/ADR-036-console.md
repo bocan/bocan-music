@@ -219,7 +219,7 @@ A process-wide, bounded ring buffer plus a live broadcast to N subscribers.
 ```swift
 public final class LogStore: Sendable {
     /// App-wide singleton the `AppLogger` facade tees into.
-    public static let shared = LogStore(capacity: 5_000)
+    public static let shared = LogStore(capacity: 1_000)
 
     public init(capacity: Int)
 

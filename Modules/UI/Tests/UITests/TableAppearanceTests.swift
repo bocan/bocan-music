@@ -86,29 +86,53 @@ struct TableAppearanceTests {
     }
 
     @Test("TableAppearance.styleTextCell applies role colours and alignment")
-    func styleTextCellRoles() {
+    func styleTextCellRoles() throws {
         let baseFont = NSFont.preferredFont(forTextStyle: .body)
-        let field = NSTextField(labelWithString: "Sample")
+        let cell = TableCells.text(NSUserInterfaceItemIdentifier("test.style"), in: NSTableView())
+        let field = try #require(cell.textField)
 
-        TableAppearance.styleTextCell(field, baseFont: baseFont, role: .primary, alignment: .left, isNowPlaying: false)
+        TableAppearance.styleTextCell(cell, baseFont: baseFont, role: .primary, alignment: .left, isNowPlaying: false)
         #expect(field.textColor == .labelColor)
         #expect(field.alignment == .left)
 
-        TableAppearance.styleTextCell(field, baseFont: baseFont, role: .primary, alignment: .left, isNowPlaying: true)
+        TableAppearance.styleTextCell(cell, baseFont: baseFont, role: .primary, alignment: .left, isNowPlaying: true)
         #expect(field.textColor == .controlAccentColor)
 
-        TableAppearance.styleTextCell(field, baseFont: baseFont, role: .secondary, alignment: .left, isNowPlaying: false)
+        cell.backgroundStyle = .emphasized
+        #expect(field.textColor == .alternateSelectedControlTextColor)
+        cell.backgroundStyle = .normal
+        #expect(field.textColor == .controlAccentColor)
+
+        TableAppearance.styleTextCell(cell, baseFont: baseFont, role: .secondary, alignment: .left, isNowPlaying: false)
         #expect(field.textColor == .secondaryLabelColor)
 
-        TableAppearance.styleTextCell(field, baseFont: baseFont, role: .numeric, alignment: .right, isNowPlaying: false)
+        TableAppearance.styleTextCell(cell, baseFont: baseFont, role: .numeric, alignment: .right, isNowPlaying: false)
         #expect(field.textColor == .secondaryLabelColor)
         #expect(field.alignment == .right)
 
-        TableAppearance.styleTextCell(field, baseFont: baseFont, role: .rating, alignment: .left, isNowPlaying: false)
+        TableAppearance.styleTextCell(cell, baseFont: baseFont, role: .rating, alignment: .left, isNowPlaying: false)
         #expect(field.textColor == NSColor(Color.ratingFill))
 
-        TableAppearance.styleTextCell(field, baseFont: baseFont, role: .muted, alignment: .left, isNowPlaying: false)
+        TableAppearance.styleTextCell(cell, baseFont: baseFont, role: .muted, alignment: .left, isNowPlaying: false)
         #expect(field.textColor == .tertiaryLabelColor)
+    }
+
+    @Test("the now-playing title switches to selected text colour on an emphasized row")
+    func nowPlayingTitleOnSelectedRow() throws {
+        let cell = TableCells.text(NSUserInterfaceItemIdentifier("test.selected"), in: NSTableView())
+        let field = try #require(cell.textField)
+
+        TableAppearance.styleTextCell(
+            cell,
+            baseFont: NSFont.preferredFont(forTextStyle: .body),
+            role: .primary,
+            isNowPlaying: true
+        )
+        cell.backgroundStyle = .emphasized
+        #expect(field.textColor == .alternateSelectedControlTextColor)
+
+        cell.backgroundStyle = .normal
+        #expect(field.textColor == .controlAccentColor)
     }
 
     @Test("All four song tables configure TableAppearance and install a diffable row view provider")

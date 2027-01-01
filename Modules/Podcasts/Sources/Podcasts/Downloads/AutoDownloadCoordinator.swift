@@ -35,24 +35,15 @@ public struct AutoDownloadCoordinator: Sendable {
     /// the refresh added nothing.
     public func handleRefresh(podcastID: Int64, outcome: RefreshOutcome) async {
         guard !outcome.newEpisodeGUIDs.isEmpty, self.newestN > 0 else { return }
+        guard await self.isAutoDownloadEnabled(podcastID: podcastID) else { return }
 
-        let podcast: Podcast
-        do {
-            podcast = try await self.podcastRepo.fetch(id: podcastID)
-        } catch {
-            self.log.warning(
-                "autoDownload.fetchPodcastFailed",
-                ["podcastID": podcastID, "error": String(reflecting: error)]
-            )
-            return
-        }
-        guard podcast.autoDownload else { return }
-
-        let newGUIDs = Set(outcome.newEpisodeGUIDs)
         let episodes: [PodcastEpisode]
         do {
             // Newest first; the manager orders downloads by this list.
-            episodes = try await self.episodeRepo.fetchForPodcast(podcastID: podcastID)
+            episodes = try await self.episodeRepo.fetchByGUIDs(
+                podcastID: podcastID,
+                guids: outcome.newEpisodeGUIDs
+            )
         } catch {
             self.log.warning(
                 "autoDownload.fetchEpisodesFailed",
@@ -62,7 +53,7 @@ public struct AutoDownloadCoordinator: Sendable {
         }
 
         var enqueued = 0
-        for episode in episodes where newGUIDs.contains(episode.guid) {
+        for episode in episodes {
             if enqueued >= self.newestN {
                 break
             }
@@ -94,5 +85,17 @@ public struct AutoDownloadCoordinator: Sendable {
             }
         }
         self.log.debug("autoDownload.enqueued", ["podcastID": podcastID, "count": enqueued])
+    }
+
+    private func isAutoDownloadEnabled(podcastID: Int64) async -> Bool {
+        do {
+            return try await self.podcastRepo.fetch(id: podcastID).autoDownload
+        } catch {
+            self.log.warning(
+                "autoDownload.fetchPodcastFailed",
+                ["podcastID": podcastID, "error": String(reflecting: error)]
+            )
+            return false
+        }
     }
 }

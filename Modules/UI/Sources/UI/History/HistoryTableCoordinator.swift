@@ -11,7 +11,7 @@ final class HistoryTableCoordinator: NSObject, NSTableViewDelegate, NSMenuDelega
 
     // Row data
     var rows: [PlayHistoryRow] = []
-    var rowsByID: [PlayHistoryRow.Key: PlayHistoryRow] = [:]
+    var rowIndexByID: [PlayHistoryRow.Key: Int32] = [:]
 
     // Snapshot-tracking
     /// What the last `updateNSView` applied: rows version and the key list in
@@ -33,7 +33,18 @@ final class HistoryTableCoordinator: NSObject, NSTableViewDelegate, NSMenuDelega
 
     func updateRows(_ newRows: [PlayHistoryRow]) {
         self.rows = newRows
-        self.rowsByID = Dictionary(newRows.map { ($0.id, $0) }) { _, new in new }
+        var index: [PlayHistoryRow.Key: Int32] = [:]
+        index.reserveCapacity(newRows.count)
+        for (i, row) in newRows.enumerated() {
+            index[row.id] = Int32(i)
+        }
+        self.rowIndexByID = index
+    }
+
+    @inline(__always)
+    func row(forKey key: PlayHistoryRow.Key) -> PlayHistoryRow? {
+        guard let idx = self.rowIndexByID[key], Int(idx) < self.rows.count else { return nil }
+        return self.rows[Int(idx)]
     }
 
     /// The row keys in display order: the view model's newest-first order,
@@ -50,7 +61,7 @@ final class HistoryTableCoordinator: NSObject, NSTableViewDelegate, NSMenuDelega
         key: PlayHistoryRow.Key,
         in tableView: NSTableView
     ) -> NSView? {
-        guard let row = self.rowsByID[key] else { return nil }
+        guard let row = self.row(forKey: key) else { return nil }
         let colID = column.identifier.rawValue
         let cellID = NSUserInterfaceItemIdentifier("hTextCell.\(colID)")
         let cell = TableCells.text(cellID, in: tableView)
@@ -68,7 +79,7 @@ final class HistoryTableCoordinator: NSObject, NSTableViewDelegate, NSMenuDelega
             .secondary
         }
         TableAppearance.styleTextCell(
-            cell.textField,
+            cell,
             baseFont: NSFont.preferredFont(forTextStyle: .body),
             role: role
         )
@@ -161,7 +172,7 @@ final class HistoryTableCoordinator: NSObject, NSTableViewDelegate, NSMenuDelega
     @objc func doubleClickAction(_ sender: NSTableView) {
         let row = sender.clickedRow
         guard row >= 0, let key = self.dataSource?.itemIdentifier(forRow: row),
-              self.rowsByID[key]?.isMissing == false else { return }
+              self.row(forKey: key)?.isMissing == false else { return }
         self.parent.actions.playNow(key)
     }
 
@@ -204,7 +215,7 @@ final class HistoryTableCoordinator: NSObject, NSTableViewDelegate, NSMenuDelega
 
         let selected = tv.selectedRowIndexes
             .compactMap { dataSource.itemIdentifier(forRow: $0) }
-            .compactMap { self.rowsByID[$0] }
+            .compactMap { self.row(forKey: $0) }
             .filter { $0.title != nil }
         guard let first = selected.first else { return }
         let keys = selected.map(\.id)

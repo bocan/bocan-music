@@ -36,8 +36,12 @@ public extension TrackRepository {
     /// loading whole rows.
     func enabledFileURLs() async throws -> [Int64: String] {
         try await self.database.read { db in
-            let rows = try Row.fetchAll(db, sql: "SELECT id, file_url FROM tracks WHERE disabled = 0")
-            return Dictionary(uniqueKeysWithValues: rows.map { ($0["id"] as Int64, $0["file_url"] as String) })
+            let cursor = try Row.fetchCursor(db, sql: "SELECT id, file_url FROM tracks WHERE disabled = 0")
+            var result: [Int64: String] = [:]
+            while let row = try cursor.next() {
+                result[row[0] as Int64] = row[1] as String
+            }
+            return result
         }
     }
 

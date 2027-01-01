@@ -72,4 +72,18 @@ struct ArtworkLoaderTests {
         let img = await loader.image(at: "/nonexistent/\(UUID().uuidString).png")
         #expect(img == nil)
     }
+
+    @Test("cachedImage returns a stored thumbnail synchronously for the same target size")
+    func cachedImageIsSynchronous() async throws {
+        let url = try TestImage.solidPNG(width: 512, height: 512)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let loader = ArtworkLoader()
+        #expect(loader.cachedImage(at: url.path, maxDimensionPoints: 40) == nil)
+        let img = try #require(await loader.image(at: url.path, maxDimensionPoints: 40))
+        let cached = try #require(loader.cachedImage(at: url.path, maxDimensionPoints: 40))
+        #expect(cached === img)
+        #expect(loader.cachedImage(at: url.path, maxDimensionPoints: 41) == nil)
+        #expect(loader.cachedImage(at: url.path, maxDimensionPoints: 512) == nil)
+    }
 }

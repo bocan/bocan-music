@@ -90,4 +90,88 @@ struct SafeHTMLRendererTests {
         #expect(SafeHTMLRenderer.render("").characters.isEmpty)
         #expect(SafeHTMLRenderer.render("   \n  ").characters.isEmpty)
     }
+
+    @Test("Emoji and non-ASCII text keep span offsets aligned")
+    func unicodeSpanOffsets() {
+        let out = SafeHTMLRenderer.render("<b>🎵 café</b> plain &mdash; fin")
+        #expect(String(out.characters) == "🎵 café plain \u{2014} fin")
+        let bold = out.runs.first { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
+        #expect(bold.map { String(out[$0.range].characters) } == "🎵 café")
+    }
+
+    @Test("Non-BMP numeric entities produce correct offsets and styling")
+    func nonBMPEntities() {
+        let out = SafeHTMLRenderer.render("<b>&#x1F3B5; note</b>")
+        #expect(String(out.characters) == "🎵 note")
+        let bold = out.runs.first { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
+        #expect(bold.map { String(out[$0.range].characters) } == "🎵 note")
+    }
+
+    @Test("Nested entity-escaped inline tags compose")
+    func escapedInlineTagsNest() {
+        let out = SafeHTMLRenderer.render("&lt;b&gt;Bold &lt;i&gt;both&lt;/i&gt;&lt;/b&gt;")
+        #expect(String(out.characters) == "Bold both")
+        let both = out.runs.first {
+            $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true &&
+                $0.inlinePresentationIntent?.contains(.emphasized) == true
+        }
+        #expect(both.map { String(out[$0.range].characters) } == "both")
+    }
+
+    @Test("Headings apply a font and support non-ASCII text")
+    func headings() {
+        let out = SafeHTMLRenderer.render("<H2>🎵 Heading</H2><p>Body</p>")
+        #expect(String(out.characters) == "🎵 Heading\n\nBody")
+        #expect(out.runs.contains {
+            $0.font != nil && String(out[$0.range].characters) == "🎵 Heading"
+        })
+    }
+
+    @Test("Nested lists indent without losing items")
+    func nestedLists() {
+        let out = SafeHTMLRenderer.render("<ul><li>one<ul><li>inner</li></ul></li><li>two</li></ul>")
+        let plain = String(out.characters)
+        #expect(plain.contains("•  one"))
+        #expect(plain.contains("    •  inner"))
+        #expect(plain.contains("•  two"))
+    }
+
+    @Test("Raw-text elements drop their bodies case-insensitively")
+    func rawTextBodiesDropped() {
+        let out = SafeHTMLRenderer.render(
+            "<p>a<SCRIPT>evil()</SCRIPT>b</p><style>.x{}</style><title>t</title><noscript>n</noscript><head>h</head>"
+        )
+        #expect(String(out.characters) == "ab")
+    }
+
+    @Test("Malformed markup and stray brackets degrade to text")
+    func malformedMarkup() {
+        let out = SafeHTMLRenderer.render("1 < 2 && 3 > 2 <b>bold")
+        #expect(String(out.characters) == "1 < 2 && 3 > 2 bold")
+    }
+
+    @Test("Entity-escaped markup with attributes stays literal text")
+    func escapedMarkupWithAttributesStaysText() {
+        let out = SafeHTMLRenderer.render(#"&lt;a href="https://example.com"&gt;click&lt;/a&gt;"#)
+        #expect(String(out.characters) == #"<a href="https://example.com">click</a>"#)
+        #expect(!out.runs.contains { $0.link != nil })
+    }
+
+    @Test("Links decode entities and only allow http and https")
+    func linkSchemesAndEntities() {
+        let allowed = SafeHTMLRenderer.render(#"<a HREF = 'https://example.com/?a=1&amp;b=2'>go</a>"#)
+        #expect(allowed.runs.contains { $0.link == URL(string: "https://example.com/?a=1&b=2") })
+
+        let blocked = SafeHTMLRenderer.render(
+            #"<a href="JaVaScRiPt:alert(1)">one</a><a href="data:text/html,x">two</a><a href="//example.com/x">three</a>"#
+        )
+        #expect(String(blocked.characters) == "onetwothree")
+        #expect(!blocked.runs.contains { $0.link != nil })
+    }
+
+    @Test("Whitespace collapses and unknown or invalid entities stay literal")
+    func whitespaceAndUnknownEntities() {
+        let out = SafeHTMLRenderer.render("<p>A \n\t B&nbsp;&nbsp;C &unknown; &#x110000;</p>")
+        #expect(String(out.characters) == "A B C &unknown; &#x110000;")
+    }
 }
