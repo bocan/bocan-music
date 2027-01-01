@@ -193,6 +193,26 @@ struct ProvenanceAnalyzerTests {
 
     // MARK: - File driver
 
+    @Test("FFT setup failure reports setupFailed instead of no data")
+    func streamSetupFailureOutcome() async throws {
+        let samples = [Float](repeating: 0.1, count: 44100)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provenance-fft-\(UUID().uuidString).wav")
+        try Self.writeWAV(samples: samples, sampleRate: 44100, to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let decoder = try DecoderFactory.make(for: url, qos: .utility)
+        let outcome = try await ProvenanceAnalyzer.streamSpectrumDB(
+            decoder: decoder,
+            windowSeconds: 1
+        ) { _ in nil }
+        await decoder.close()
+        guard case .setupFailed = outcome else {
+            Issue.record("expected .setupFailed, got \(outcome)")
+            return
+        }
+    }
+
     @Test("The file driver reaches the same suspicion on a synthesized WAV")
     func fileDriverOnBrickWalledWAV() async throws {
         // ~6 s of 16 kHz brick-limited noise; 1 s windows keep the test quick

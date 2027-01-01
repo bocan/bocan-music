@@ -105,9 +105,7 @@ struct UISnapshotTests {
             let vizVM = self.makeVisualizerVM()
             let size = CGSize(width: 900, height: Theme.nowPlayingStripHeight)
             let view = NowPlayingStrip(vm: vm)
-                .environmentObject(vizVM)
-                .environmentObject(libraryVM)
-                .environment(DSPViewModel(engine: AudioEngine()))
+                .nowPlayingStripSnapshotEnvironment(vizVM: vizVM, libraryVM: libraryVM)
                 .frame(width: size.width, height: size.height)
             assertSnapshot(of: host(view, size: size), as: .image(precision: 0.98, perceptualPrecision: 0.98), named: "strip-idle-light")
         }
@@ -119,9 +117,7 @@ struct UISnapshotTests {
             let vizVM = self.makeVisualizerVM()
             let size = CGSize(width: 900, height: Theme.nowPlayingStripHeight)
             let view = NowPlayingStrip(vm: vm)
-                .environmentObject(vizVM)
-                .environmentObject(libraryVM)
-                .environment(DSPViewModel(engine: AudioEngine()))
+                .nowPlayingStripSnapshotEnvironment(vizVM: vizVM, libraryVM: libraryVM)
                 .frame(width: size.width, height: size.height)
                 .colorScheme(.dark)
             assertSnapshot(of: host(view, size: size), as: .image(precision: 0.98, perceptualPrecision: 0.98), named: "strip-idle-dark")
@@ -148,9 +144,7 @@ struct UISnapshotTests {
             vm.setCurrentTrack(track)
             let size = CGSize(width: 900, height: Theme.nowPlayingStripHeight)
             let view = NowPlayingStrip(vm: vm)
-                .environmentObject(vizVM)
-                .environmentObject(libraryVM)
-                .environment(DSPViewModel(engine: AudioEngine()))
+                .nowPlayingStripSnapshotEnvironment(vizVM: vizVM, libraryVM: libraryVM)
                 .frame(width: size.width, height: size.height)
             assertSnapshot(
                 of: host(view, size: size),

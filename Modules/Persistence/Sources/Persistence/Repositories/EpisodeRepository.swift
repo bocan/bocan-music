@@ -104,6 +104,65 @@ public struct EpisodeRepository: Sendable {
         }
     }
 
+    /// Fetches only the GUID set for a podcast without hydrating episode rows or
+    /// `description_html` payloads.
+    public func fetchGUIDs(podcastID: Int64) async throws -> Set<String> {
+        try await self.database.read { db in
+            let cursor = try String.fetchCursor(
+                db,
+                sql: "SELECT guid FROM podcast_episodes WHERE podcast_id = ?",
+                arguments: [podcastID]
+            )
+            var guids: Set<String> = []
+            while let guid = try cursor.next() {
+                guids.insert(guid)
+            }
+            return guids
+        }
+    }
+
+    /// Fetches only the requested episodes for a podcast by GUID (chunked safely
+    /// below SQLite's bound-parameter limit), avoiding loading full show history.
+    public func fetchByGUIDs(podcastID: Int64, guids: [String]) async throws -> [PodcastEpisode] {
+        guard !guids.isEmpty else { return [] }
+        return try await self.database.read { db in
+            var result: [PodcastEpisode] = []
+            result.reserveCapacity(guids.count)
+            for start in stride(from: 0, to: guids.count, by: 500) {
+                let chunk = Array(guids[start ..< min(start + 500, guids.count)])
+                let marks = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                var args: [any DatabaseValueConvertible] = [podcastID]
+                args.append(contentsOf: chunk)
+                let rows = try PodcastEpisode.fetchAll(
+                    db,
+                    sql: """
+                    SELECT * FROM podcast_episodes
+                    WHERE podcast_id = ? AND guid IN (\(marks))
+                    ORDER BY published_at DESC
+                    """,
+                    arguments: StatementArguments(args)
+                )
+                result.append(contentsOf: rows)
+            }
+            result.sort { lhs, rhs in
+                switch (lhs.publishedAt, rhs.publishedAt) {
+                case let (l?, r?):
+                    l > r
+
+                case (_?, nil):
+                    true
+
+                case (nil, _?):
+                    false
+
+                case (nil, nil):
+                    false
+                }
+            }
+            return result
+        }
+    }
+
     // MARK: - Joined read model
 
     /// Fetches `EpisodeListItem` rows for a podcast in the requested `order`.

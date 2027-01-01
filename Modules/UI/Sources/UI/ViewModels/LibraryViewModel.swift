@@ -1270,8 +1270,8 @@ public final class LibraryViewModel: ObservableObject { // swiftlint:disable:thi
 
     /// Plays `tracks` starting at `index`, replacing the queue.
     ///
-    /// Pass `shuffle: true` to pre-shuffle before playback so the very first
-    /// track heard is randomly selected (not `tracks[0]`).
+    /// Pass `shuffle: true` to pin the selected track first and shuffle the rest
+    /// behind it, excluding tracks marked excluded from shuffle.
     public func play(tracks: [Track], startingAt index: Int = 0, shuffle: Bool = false) async {
         self.stopPlaylistSync()
         guard let qp = engine as? QueuePlayer else { return }

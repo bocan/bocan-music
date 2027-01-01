@@ -2,7 +2,6 @@ import AudioEngine
 import Crypto
 import Foundation
 import Library
-import Metadata
 import Observability
 import Persistence
 import Podcasts
@@ -26,14 +25,13 @@ import Podcasts
 public struct ManifestBuilder: Sendable {
     private let trackRepository: TrackRepository
     private let albumRepository: AlbumRepository
-    private let artistRepository: ArtistRepository
     private let playlistRepository: PlaylistRepository
     private let rootRepository: LibraryRootRepository
     private let podcastRepository: PodcastRepository
     private let episodeRepository: EpisodeRepository
     private let episodeStateRepository: EpisodeStateRepository
     private let chaptersRepository: ChaptersRepository
-    private let lyricsService: LyricsService
+    private let lyricsRepository: LyricsRepository
     private let smartService: SmartPlaylistService
     private let downloadStore: DownloadStore
     private let transcodeLedger: SyncTranscodeRepository
@@ -44,14 +42,13 @@ public struct ManifestBuilder: Sendable {
     public init(database: Database, downloadRoot: URL? = nil) {
         self.trackRepository = TrackRepository(database: database)
         self.albumRepository = AlbumRepository(database: database)
-        self.artistRepository = ArtistRepository(database: database)
         self.playlistRepository = PlaylistRepository(database: database)
         self.rootRepository = LibraryRootRepository(database: database)
         self.podcastRepository = PodcastRepository(database: database)
         self.episodeRepository = EpisodeRepository(database: database)
         self.episodeStateRepository = EpisodeStateRepository(database: database)
         self.chaptersRepository = ChaptersRepository(database: database)
-        self.lyricsService = LyricsService(database: database, fetcher: nil)
+        self.lyricsRepository = LyricsRepository(database: database)
         self.smartService = SmartPlaylistService(database: database)
         self.downloadStore = DownloadStore(root: downloadRoot)
         self.transcodeLedger = SyncTranscodeRepository(database: database)
@@ -65,44 +62,40 @@ public struct ManifestBuilder: Sendable {
         generatedAt: Date,
         transcode: TranscodeSettings = .original
     ) async throws -> Manifest {
-        let allTracks = try await self.trackRepository.fetchAllIncludingDisabled()
-        let albums = try await self.albumRepository.fetchAll()
-        let artists = try await self.artistRepository.fetchAll()
+        let allTracks = try await self.trackRepository.fetchAllIncludingDisabledForList()
+        let albumTitle = try await self.albumRepository.fetchTitleAndCoverArtMap().titles
+        let artistName = try await self.albumRepository.fetchArtistNameMap()
         let playlists = try await self.playlistRepository.fetchAll()
         let roots = try await self.rootRepository.fetchAll()
-
-        let artistName = Dictionary(uniqueKeysWithValues: artists.compactMap { artist in artist.id.map { ($0, artist.name) } })
-        let albumTitle = Dictionary(uniqueKeysWithValues: albums.compactMap { album in album.id.map { ($0, album.title) } })
-
-        let profileTrackIds = try await self.inProfileTrackIds(profile: profile, allTracks: allTracks, playlists: playlists)
-
-        // ADR-088: under a transcode preset the manifest describes prepared
-        // artifacts. One bulk ledger read; no file I/O on this path.
-        var ledgerRows: [Int64: SyncTranscode] = [:]
-        if let preset = transcode.preset {
-            for row in try await self.transcodeLedger.allValid(preset: preset.rawValue) {
-                ledgerRows[row.trackID] = row
-            }
-        }
-
-        var manifestTracks = self.buildTracks(
+        let manualTrackIDsByPlaylist = try await self.loadManualTrackIDs(playlists: playlists)
+        let profileTrackIds = try await self.inProfileTrackIds(
+            profile: profile,
+            allTracks: allTracks,
+            playlists: playlists,
+            manualTrackIDsByPlaylist: manualTrackIDsByPlaylist
+        )
+        let ledgerRows = try await self.loadTranscodeLedger(preset: transcode.preset)
+        let preparedRoots = roots.map(PreparedRoot.init)
+        let builtTracks = self.buildTracksWithPaths(
             allTracks: allTracks,
             profileTrackIds: profileTrackIds,
             lookups: TrackLookups(roots: roots, artistName: artistName, albumTitle: albumTitle),
-            preset: transcode.preset,
-            ledger: ledgerRows
+            preparedRoots: preparedRoots,
+            transcode: TranscodeContext(preset: transcode.preset, ledger: ledgerRows)
         )
-
-        // Lyrics hashes are assembled outside the record fetch (best effort; a
-        // mid-build change is the next generation's problem, per the spec).
+        var manifestTracks = builtTracks.tracks
+        try await self.attachLyricsHashes(
+            in: &manifestTracks,
+            filePaths: builtTracks.filePaths,
+            preparedRoots: preparedRoots
+        )
         let includedIds = Set(manifestTracks.map(\.id))
-        for index in manifestTracks.indices {
-            manifestTracks[index].lyricsHash = try await self.lyricsHash(trackId: manifestTracks[index].id)
-        }
-
-        let manifestPlaylists = try await self.buildPlaylists(playlists: playlists, includedTrackIds: includedIds)
+        let manifestPlaylists = try await self.buildPlaylists(
+            playlists: playlists,
+            includedTrackIds: includedIds,
+            manualTrackIDsByPlaylist: manualTrackIDsByPlaylist
+        )
         let podcasts = try await self.buildPodcasts(profile: profile)
-
         return Manifest(
             protocolVersion: 1,
             serverId: serverId,
@@ -113,6 +106,47 @@ public struct ManifestBuilder: Sendable {
             playlists: manifestPlaylists,
             podcasts: podcasts.shows,
             episodes: podcasts.episodes
+        )
+    }
+
+    private func loadManualTrackIDs(playlists: [Playlist]) async throws -> [Int64: [Int64]] {
+        guard playlists.contains(where: { $0.kind == .manual }) else { return [:] }
+        return try await self.playlistRepository.fetchAllTrackIDsByPlaylist()
+    }
+
+    private func loadTranscodeLedger(preset: TranscodePreset?) async throws -> [Int64: SyncTranscode] {
+        guard let preset else { return [:] }
+        let validRows = try await self.transcodeLedger.allValid(preset: preset.rawValue)
+        var ledgerRows: [Int64: SyncTranscode] = [:]
+        ledgerRows.reserveCapacity(validRows.count)
+        for row in validRows {
+            ledgerRows[row.trackID] = row
+        }
+        return ledgerRows
+    }
+
+    private func attachLyricsHashes(
+        in manifestTracks: inout [ManifestTrack],
+        filePaths: [String],
+        preparedRoots: [PreparedRoot]
+    ) async throws {
+        // Bulk-load all lyrics in one query instead of an N+1 per-track loop.
+        let allLyrics = try await self.lyricsRepository.fetchAll()
+        var lyricsByTrackID: [Int64: Lyrics] = [:]
+        lyricsByTrackID.reserveCapacity(allLyrics.count)
+        for row in allLyrics {
+            lyricsByTrackID[row.trackID] = row
+        }
+        let priority = LyricsSourcePriority(
+            rawValue: UserDefaults.standard.string(forKey: "lyrics.sourcePriority") ?? ""
+        ) ?? .preferSynced
+        Self.populateLyricsHashes(
+            in: &manifestTracks,
+            filePaths: filePaths,
+            lyricsByTrackID: lyricsByTrackID,
+            priority: priority,
+            preparedRoots: preparedRoots,
+            log: self.log
         )
     }
 
@@ -127,29 +161,17 @@ public struct ManifestBuilder: Sendable {
 
         var shows: [ManifestPodcast] = []
         var episodes: [ManifestEpisode] = []
+        episodes.reserveCapacity(downloaded.count)
 
         for podcast in try await self.podcastRepository.fetchAllSubscribed() {
             guard let podcastId = podcast.id, let states = statesByPodcast[podcastId] else { continue }
-            let contentByGUID = try await Dictionary(
-                self.episodeRepository.fetchForPodcast(podcastID: podcastId).map { ($0.guid, $0) }
-            ) { first, _ in first }
-            // `hasChapters` promises that `/v1/chapters` has a document to
-            // serve, so it follows the cache, not the feed's chapters URL (#608).
-            let withChapters = try await self.chaptersRepository.guidsWithCurrentChapters(podcastID: podcastId)
-
-            var addedAny = false
-            for state in states {
-                guard let content = contentByGUID[state.guid] else { continue }
-                guard let episode = self.makeEpisode(
-                    content: content,
-                    state: state,
-                    podcastId: podcastId,
-                    hasChapters: withChapters.contains(state.guid)
-                ) else { continue }
-                episodes.append(episode)
-                addedAny = true
-            }
-            if addedAny {
+            let added = try await self.appendPodcastEpisodes(
+                for: podcast,
+                podcastId: podcastId,
+                states: states,
+                into: &episodes
+            )
+            if added {
                 shows.append(ManifestPodcast(
                     id: podcastId,
                     title: podcast.title,
@@ -164,26 +186,62 @@ public struct ManifestBuilder: Sendable {
         return (shows.sorted { $0.id < $1.id }, episodes.sorted { $0.id < $1.id })
     }
 
+    private func appendPodcastEpisodes(
+        for _: Podcast,
+        podcastId: Int64,
+        states: [PodcastEpisodeState],
+        into episodes: inout [ManifestEpisode]
+    ) async throws -> Bool {
+        let fetchedEpisodes = try await self.episodeRepository.fetchForPodcast(podcastID: podcastId)
+        var contentByGUID: [String: PodcastEpisode] = [:]
+        contentByGUID.reserveCapacity(fetchedEpisodes.count)
+        for episode in fetchedEpisodes where contentByGUID[episode.guid] == nil {
+            contentByGUID[episode.guid] = episode
+        }
+        // `hasChapters` promises that `/v1/chapters` has a document to serve (#608).
+        let withChapters = try await self.chaptersRepository.guidsWithCurrentChapters(podcastID: podcastId)
+
+        var addedAny = false
+        for state in states {
+            guard let content = contentByGUID[state.guid],
+                  let episode = self.makeEpisode(
+                      content: content,
+                      state: state,
+                      podcastId: podcastId,
+                      hasChapters: withChapters.contains(state.guid)
+                  ) else { continue }
+            episodes.append(episode)
+            addedAny = true
+        }
+        return addedAny
+    }
+
     private func makeEpisode(
         content: PodcastEpisode,
         state: PodcastEpisodeState,
         podcastId: Int64,
         hasChapters: Bool
     ) -> ManifestEpisode? {
-        let fileURL = self.downloadStore.fileURL(podcastID: podcastId, guid: content.guid, mime: content.audioMIME)
-        // The hash is stored at download time (M032); fall back to hashing the
-        // file for episodes downloaded before that migration.
+        let idHash = Self.sha256HexPrefix32(content.guid)
+        let ext = Self.audioExtension(forMIME: content.audioMIME)
+        let fileName = "\(idHash).\(ext)"
         let sha256: String
+        let size: Int64
         if let stored = state.contentHash {
             sha256 = stored
-        } else if let computed = self.hashFile(fileURL) {
-            sha256 = computed
+            if let storedBytes = state.downloadBytes {
+                size = storedBytes
+            } else {
+                let fileURL = self.downloadStore.fileURL(podcastID: podcastId, guid: content.guid, mime: content.audioMIME)
+                size = Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            }
         } else {
-            // The download is gone; without the bytes we cannot serve or hash it.
-            return nil
+            // Legacy fallback for episodes downloaded before M032 added content_hash.
+            let fileURL = self.downloadStore.fileURL(podcastID: podcastId, guid: content.guid, mime: content.audioMIME)
+            guard let computed = self.hashFile(fileURL) else { return nil }
+            sha256 = computed
+            size = state.downloadBytes ?? Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         }
-        let idHash = fileURL.deletingPathExtension().lastPathComponent
-        let size = state.downloadBytes ?? Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         return ManifestEpisode(
             id: idHash,
             podcastId: podcastId,
@@ -192,7 +250,7 @@ public struct ManifestBuilder: Sendable {
             publishedAt: content.publishedAt.map { Self.iso8601String(Date(timeIntervalSince1970: $0)) },
             durationMs: content.duration.map { Int(($0 * 1000).rounded()) },
             descriptionHtml: content.descriptionHTML,
-            relPath: "Podcasts/\(podcastId)/\(fileURL.lastPathComponent)",
+            relPath: "Podcasts/\(podcastId)/\(fileName)",
             size: size,
             sha256: sha256,
             hasChapters: hasChapters,
@@ -201,22 +259,14 @@ public struct ManifestBuilder: Sendable {
         )
     }
 
-    /// The stored artwork hash (M033), but only when its bytes are actually
-    /// servable: a nil path or a since-deleted file advertises `nil` instead,
-    /// because the phone would 404 fetching a hash we cannot resolve to bytes.
+    /// The stored artwork hash (M033), only when its bytes are actually servable.
     private static func servableArtworkHash(_ podcast: Podcast) -> String? {
         guard let hash = podcast.artworkHash, let path = podcast.artworkPath,
               FileManager.default.fileExists(atPath: path) else { return nil }
         return hash
     }
 
-    /// Streams a file through SHA-256 without loading it whole into memory,
-    /// or `nil` when it cannot be read.
-    ///
-    /// A read error part-way through returns `nil`, never the digest of the
-    /// bytes read so far: the phone verifies the file it fetches against this
-    /// value, and an episode with no hash is left out of the manifest rather
-    /// than advertised under a wrong one (#485).
+    /// Streams a file through SHA-256 without loading it whole into memory (#485).
     private func hashFile(_ url: URL) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
@@ -232,21 +282,18 @@ public struct ManifestBuilder: Sendable {
             ])
             return nil
         }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
-    }
-
-    // MARK: - Lyrics
-
-    private func lyricsHash(trackId: Int64) async throws -> String? {
-        guard let document = try await self.lyricsService.lyrics(for: trackId) else { return nil }
-        let digest = SHA256.hash(data: Data(document.toLRC().utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+        return Self.hexString(hasher.finalize())
     }
 
     // MARK: - Playlists
 
-    private func buildPlaylists(playlists: [Playlist], includedTrackIds: Set<Int64>) async throws -> [ManifestPlaylist] {
+    private func buildPlaylists(
+        playlists: [Playlist],
+        includedTrackIds: Set<Int64>,
+        manualTrackIDsByPlaylist: [Int64: [Int64]]
+    ) async throws -> [ManifestPlaylist] {
         var result: [ManifestPlaylist] = []
+        result.reserveCapacity(playlists.count)
         for playlist in playlists {
             guard let id = playlist.id else { continue }
             let trackIds: [Int64] = switch playlist.kind {
@@ -254,8 +301,7 @@ public struct ManifestBuilder: Sendable {
                 []
 
             case .manual:
-                try await self.playlistRepository.fetchTrackIDs(playlistID: id)
-                    .filter { includedTrackIds.contains($0) }
+                (manualTrackIDsByPlaylist[id] ?? []).filter { includedTrackIds.contains($0) }
 
             case .smart:
                 try await self.smartService.tracks(for: id)
@@ -269,8 +315,6 @@ public struct ManifestBuilder: Sendable {
                 parentId: playlist.parentID,
                 sortOrder: playlist.sortOrder,
                 accentColor: playlist.accentColor,
-                // v1: playlist artwork is a local path on the Mac, not a content
-                // hash, so no artworkHash is advertised (the phone falls back).
                 artworkHash: nil,
                 trackIds: trackIds
             ))
@@ -280,21 +324,21 @@ public struct ManifestBuilder: Sendable {
 
     // MARK: - Profile
 
-    private func inProfileTrackIds(profile: SyncProfile, allTracks: [Track], playlists: [Playlist]) async throws -> Set<Int64> {
+    private func inProfileTrackIds(
+        profile: SyncProfile,
+        allTracks: [Track],
+        playlists: [Playlist],
+        manualTrackIDsByPlaylist: [Int64: [Int64]]? = nil
+    ) async throws -> Set<Int64> {
         let membership = ProfileMembership(
             playlistRepository: self.playlistRepository,
             smartService: self.smartService
         )
-        return try await membership.selectedTrackIDs(profile: profile, playlists: playlists)
-            ?? Set(allTracks.compactMap(\.id))
-    }
-
-    // MARK: - Formatting
-
-    private static func iso8601String(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.string(from: date)
+        return try await membership.selectedTrackIDs(
+            profile: profile,
+            playlists: playlists,
+            manualTrackIDsByPlaylist: manualTrackIDsByPlaylist
+        ) ?? Set(allTracks.compactMap(\.id))
     }
 }
 
@@ -302,28 +346,19 @@ public struct ManifestBuilder: Sendable {
 
 /// Size and transcode-progress figures for the sync settings pane.
 public extension ManifestBuilder {
-    /// The on-disk cost of a sync profile, for the Settings size estimate. Summed
-    /// from the manifest the profile produces so it matches what would actually
-    /// sync (including CUE clips and podcast episodes).
+    /// The on-disk cost of a sync profile, for the Settings size estimate.
     struct SizeEstimate: Sendable, Equatable {
         public let bytes: Int64
         public let trackCount: Int
         public let episodeCount: Int
     }
 
-    /// The estimate for `profile` at Original quality: the `nil`-preset entry
-    /// of `sizeEstimates(for:)`.
+    /// The estimate for `profile` at Original quality.
     func sizeEstimate(for profile: SyncProfile) async throws -> SizeEstimate {
         try await self.sizeEstimates(for: profile)[nil] ?? SizeEstimate(bytes: 0, trackCount: 0, episodeCount: 0)
     }
 
-    /// Per-rung estimates for the settings quality picker (ADR-088): one
-    /// aggregate over the selection, keyed by preset (`nil` is Original).
-    /// Pass-through tracks count at their real size; tracks the predicate
-    /// marks for transcoding count at duration times the target bitrate
-    /// (near-exact for CBR MP3, nominal for VBR Opus). Episode bytes come
-    /// from the recorded download sizes and are constant across rungs.
-    /// No manifest build, no hashing, no file I/O.
+    /// Per-rung estimates for the settings quality picker (ADR-088).
     func sizeEstimates(for profile: SyncProfile) async throws -> [TranscodePreset?: SizeEstimate] {
         let candidates = try await self.estimateCandidates(profile: profile)
         let episodes = try await self.episodeEstimate(profile: profile)
@@ -362,10 +397,7 @@ public extension ManifestBuilder {
         public let unservedBytes: Int64
     }
 
-    /// The progress under `preset`: total is the selection's transcodable-track
-    /// count, prepared the subset with a valid ledger row, and unservedBytes
-    /// the prepared-but-unserved artifact bytes the prepare window counts, so
-    /// the UI can tell a parked window from active conversion.
+    /// The progress under `preset`.
     func transcodeProgress(
         for profile: SyncProfile,
         preset: TranscodePreset
@@ -379,11 +411,8 @@ public extension ManifestBuilder {
         return TranscodeProgress(prepared: rows.count, total: targets.count, unservedBytes: unserved)
     }
 
-    /// The estimate's track selection: enabled, hashed, and in the profile.
-    /// (The manifest additionally gates on a resolvable relPath; the estimate
-    /// skips that per-file nuance by design.)
     private func estimateCandidates(profile: SyncProfile) async throws -> [Track] {
-        let allTracks = try await self.trackRepository.fetchAllIncludingDisabled()
+        let allTracks = try await self.trackRepository.fetchAllIncludingDisabledForList()
         let playlists = try await self.playlistRepository.fetchAll()
         let profileTrackIds = try await self.inProfileTrackIds(profile: profile, allTracks: allTracks, playlists: playlists)
         return allTracks
@@ -392,7 +421,6 @@ public extension ManifestBuilder {
             .filter { $0.id.map { profileTrackIds.contains($0) } ?? false }
     }
 
-    /// Downloaded-episode bytes from the recorded sizes; no stat, no hash.
     private func episodeEstimate(profile: SyncProfile) async throws -> (bytes: Int64, count: Int) {
         guard profile.includesPodcasts else { return (0, 0) }
         let downloaded = try await self.episodeStateRepository.fetchByDownloadState([.downloaded])

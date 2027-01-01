@@ -118,6 +118,7 @@ public struct LyricsView: View {
                     .accessibilityLabel(displayText)
             }
         }
+        .mask(self.verticalFadeMask)
         .accessibilityIdentifier(A11y.Lyrics.unsyncedScroll)
     }
 
@@ -135,7 +136,7 @@ public struct LyricsView: View {
                     self.noMatchesView
                         .padding(.vertical, 24)
                 } else {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: 10) {
                         ForEach(displayLines, id: \.0) { idx, line in
                             SyncedLineRow(
                                 line: line,
@@ -145,10 +146,11 @@ public struct LyricsView: View {
                                 .id(idx)
                         }
                     }
-                    .padding(.vertical, 24)
-                    .padding(.horizontal, 16)
+                    .padding(.vertical, 28)
+                    .padding(.horizontal, 12)
                 }
             }
+            .mask(self.verticalFadeMask)
             .onChange(of: self.vm.currentLineIndex) { _, newIndex in
                 // Suppress auto-scroll during search — position may be off-screen.
                 guard let idx = newIndex, self.searchText.isEmpty else { return }
@@ -158,6 +160,19 @@ public struct LyricsView: View {
             }
         }
         .accessibilityIdentifier(A11y.Lyrics.syncedScroll)
+    }
+
+    private var verticalFadeMask: some View {
+        LinearGradient(
+            stops: [
+                .init(color: .clear, location: 0.0),
+                .init(color: .black, location: 0.06),
+                .init(color: .black, location: 0.92),
+                .init(color: .clear, location: 1.0),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 
     private var noMatchesView: some View {
@@ -185,18 +200,32 @@ private struct SyncedLineRow: View {
     let font: Font
     let onTap: () -> Void
 
+    @State private var isHovered = false
+
     var body: some View {
         Button(action: self.onTap) {
             Text(self.line.text)
                 .font(self.font)
                 .fontWeight(self.isCurrent ? .semibold : .regular)
-                .foregroundStyle(self.isCurrent ? Color.accentColor : Color.secondary)
+                .foregroundStyle(
+                    self.isCurrent
+                        ? Color.accentColor
+                        : Color.secondary.opacity(self.isHovered ? 0.95 : 0.72)
+                )
                 .multilineTextAlignment(.center)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
                 .frame(maxWidth: .infinity)
+                .background {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.primary.opacity(self.isHovered ? 0.07 : 0))
+                }
                 .contentShape(Rectangle())
                 .animation(.easeInOut(duration: 0.2), value: self.isCurrent)
+                .animation(.easeInOut(duration: 0.14), value: self.isHovered)
         }
         .buttonStyle(.plain)
+        .onHover { self.isHovered = $0 }
         .accessibilityLabel(self.line.text)
         .accessibilityAddTraits(self.isCurrent ? [.isSelected] : [])
         .help(L10n.string("Jumps playback to this line."))

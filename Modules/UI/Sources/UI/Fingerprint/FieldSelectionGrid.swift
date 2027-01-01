@@ -184,9 +184,11 @@ struct FieldSelectionGrid: View {
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.semibold))
                             .rotationEffect(.degrees(self.showAdvanced ? 90 : 0))
-                        Text(self.showAdvanced
-                            ? L10n.string("Hide advanced fields")
-                            : L10n.string("Show advanced fields (\(advanced.count))"))
+                        Text(
+                            self.showAdvanced
+                                ? L10n.string("Hide advanced fields")
+                                : L10n.string("Show advanced fields (\(advanced.count))")
+                        )
                     }
                     .font(.callout)
                     .foregroundStyle(.secondary)

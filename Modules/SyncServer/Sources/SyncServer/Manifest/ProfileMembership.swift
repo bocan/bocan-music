@@ -18,8 +18,13 @@ struct ProfileMembership {
 
     /// The selected track ids, or `nil` for `.everything` so callers can
     /// short-circuit without materializing the whole library. Pass
-    /// `playlists` when the caller already fetched them (the manifest build).
-    func selectedTrackIDs(profile: SyncProfile, playlists: [Playlist]? = nil) async throws -> Set<Int64>? {
+    /// `playlists` and `manualTrackIDsByPlaylist` when the caller already
+    /// fetched them (the manifest build).
+    func selectedTrackIDs(
+        profile: SyncProfile,
+        playlists: [Playlist]? = nil,
+        manualTrackIDsByPlaylist: [Int64: [Int64]]? = nil
+    ) async throws -> Set<Int64>? {
         switch profile {
         case .everything:
             return nil
@@ -30,27 +35,58 @@ struct ProfileMembership {
             } else {
                 try await self.playlistRepository.fetchAll()
             }
+            var byID: [Int64: Playlist] = [:]
+            byID.reserveCapacity(all.count)
+            var childrenByParent: [Int64: [Int64]] = [:]
+            for playlist in all {
+                guard let id = playlist.id else { continue }
+                byID[id] = playlist
+                if let parentID = playlist.parentID {
+                    childrenByParent[parentID, default: []].append(id)
+                }
+            }
             var ids: Set<Int64> = []
             for playlistId in playlistIds {
-                try await self.gather(playlistId, playlists: all, into: &ids)
+                try await self.gather(
+                    playlistId,
+                    byID: byID,
+                    childrenByParent: childrenByParent,
+                    manualTrackIDsByPlaylist: manualTrackIDsByPlaylist,
+                    into: &ids
+                )
             }
             return ids
         }
     }
 
-    private func gather(_ playlistId: Int64, playlists: [Playlist], into ids: inout Set<Int64>) async throws {
-        guard let playlist = playlists.first(where: { $0.id == playlistId }) else { return }
+    private func gather(
+        _ playlistId: Int64,
+        byID: [Int64: Playlist],
+        childrenByParent: [Int64: [Int64]],
+        manualTrackIDsByPlaylist: [Int64: [Int64]]?,
+        into ids: inout Set<Int64>
+    ) async throws {
+        guard let playlist = byID[playlistId] else { return }
         switch playlist.kind {
         case .manual:
-            try await ids.formUnion(self.playlistRepository.fetchTrackIDs(playlistID: playlistId))
+            if let manualTrackIDsByPlaylist {
+                ids.formUnion(manualTrackIDsByPlaylist[playlistId] ?? [])
+            } else {
+                try await ids.formUnion(self.playlistRepository.fetchTrackIDs(playlistID: playlistId))
+            }
 
         case .smart:
             try await ids.formUnion(self.smartService.tracks(for: playlistId).compactMap(\.id))
 
         case .folder:
-            for child in playlists where child.parentID == playlistId {
-                guard let childId = child.id else { continue }
-                try await self.gather(childId, playlists: playlists, into: &ids)
+            for childId in childrenByParent[playlistId] ?? [] {
+                try await self.gather(
+                    childId,
+                    byID: byID,
+                    childrenByParent: childrenByParent,
+                    manualTrackIDsByPlaylist: manualTrackIDsByPlaylist,
+                    into: &ids
+                )
             }
         }
     }

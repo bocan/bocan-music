@@ -93,6 +93,19 @@ struct LogStoreTests {
         #expect(entries[0].category == .library)
     }
 
+    @Test("clear lets the ring buffer refill to capacity in order")
+    func recordAfterClearFillsCapacity() {
+        let store = LogStore(capacity: 3)
+        for index in 0 ..< 3 {
+            store.record(level: .debug, category: .audio, message: "old-\(index)")
+        }
+        store.clear()
+        for index in 0 ..< 3 {
+            store.record(level: .info, category: .audio, message: "new-\(index)")
+        }
+        #expect(store.snapshot().map(\.message) == ["new-0", "new-1", "new-2"])
+    }
+
     @Test("clear on an empty store is a no-op")
     func clearEmptyStore() {
         let store = LogStore(capacity: 10)

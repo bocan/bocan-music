@@ -107,7 +107,7 @@ private struct ContinueListeningCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(6)
-        .background(Color.bgSecondary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .liquidGlassInsetSurface(cornerRadius: 10)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L10n.string("Resume \(self.item.episodeTitle)"))
         .accessibilityHint(L10n.string("Double-tap to resume episode"))

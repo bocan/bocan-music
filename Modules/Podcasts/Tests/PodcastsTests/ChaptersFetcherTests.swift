@@ -87,6 +87,29 @@ struct ChaptersFetchTests {
         #expect(requestCount == 1, "second call must hit the in-memory cache")
     }
 
+    @Test("the in-memory cache is capped at 64 entries")
+    func cacheCapEvicts() async throws {
+        let mock = MockHTTPClient()
+        var requestCount = 0
+        mock.handler = { request in
+            requestCount += 1
+            let url = try #require(request.url)
+            return try (Data("{ \"chapters\": [] }".utf8), stubResponse(url.absoluteString))
+        }
+        let fetcher = ChaptersFetcher(http: mock)
+        let urls = try (0 ..< 65).map { index in
+            try #require(URL(string: "https://example.com/ch-\(index).json"))
+        }
+        for url in urls {
+            _ = try await fetcher.chapters(for: url)
+        }
+        #expect(requestCount == 65)
+        _ = try await fetcher.chapters(for: urls[0])
+        #expect(requestCount == 66, "the cap flushes the cache so the first URL is fetched again")
+        _ = try await fetcher.chapters(for: urls[64])
+        #expect(requestCount == 66, "the newest URL remains cached")
+    }
+
     @Test("a non-2xx response throws")
     func nonOKThrows() async throws {
         let mock = MockHTTPClient()

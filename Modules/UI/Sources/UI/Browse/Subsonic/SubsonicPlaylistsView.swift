@@ -137,6 +137,7 @@ public struct SubsonicPlaylistsView: View {
             }
         }
         .listStyle(.inset)
+        .scrollContentBackground(.hidden)
     }
 }
 
@@ -254,5 +255,6 @@ public struct SubsonicPlaylistDetailView: View {
             }
         }
         .listStyle(.inset)
+        .scrollContentBackground(.hidden)
     }
 }

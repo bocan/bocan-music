@@ -127,6 +127,7 @@ public struct SubsonicBookmarksView: View {
             }
         }
         .listStyle(.inset)
+        .scrollContentBackground(.hidden)
     }
 
     private static func formatPosition(_ seconds: TimeInterval) -> String {

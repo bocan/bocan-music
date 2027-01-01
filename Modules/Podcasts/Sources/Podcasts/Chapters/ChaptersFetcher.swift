@@ -9,6 +9,8 @@ import Observability
 /// document within a session. The durable cache is `podcast_episode_chapters`,
 /// which `PodcastService` fills from the body `fetch(_:)` hands back (#608).
 public actor ChaptersFetcher {
+    private static let cacheCap = 64
+
     private let http: any HTTPClient
     private let maxBytes: Int
     private let log = AppLogger.make(.podcasts)
@@ -77,6 +79,9 @@ public actor ChaptersFetcher {
         }
 
         let chapters = Self.parse(data)
+        if self.cache.count >= Self.cacheCap {
+            self.cache.removeAll(keepingCapacity: false)
+        }
         self.cache[url] = chapters
         self.log.debug("chapters.fetch.end", ["url": url.absoluteString, "count": chapters.count])
         return Fetched(chapters: chapters, body: data)

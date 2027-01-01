@@ -16,116 +16,228 @@ public enum LastFMExportParser {
         public let malformedRows: Int
     }
 
-    /// Parses the full text of an export file.
+    struct FieldSpan {
+        let start: Int
+        let end: Int
+        let usedScratch: Bool
+        let rowEnded: Bool
+    }
+
+    struct ColumnMap {
+        let uts: Int
+        let artist: Int
+        let track: Int
+        let album: Int
+        let mbid: Int
+
+        var minRequired: Int {
+            max(self.uts, max(self.artist, self.track)) + 1
+        }
+
+        func needs(column colIdx: Int) -> Bool {
+            colIdx == self.uts || colIdx == self.artist || colIdx == self.track || colIdx == self.album || colIdx == self.mbid
+        }
+    }
+
+    /// Parses the full text of an export file directly from its UTF-8 buffer
+    /// using split-state byte scanning and libc `memchr` (SIMD on arm64),
+    /// without materialising intermediate `[[String]]` rows or ignored columns.
     ///
     /// - Throws: `LibraryError.listenExportUnreadable` when the header is
     ///   missing the required columns (the file is some other CSV entirely).
     ///   Individually broken rows are skipped and counted, never fatal.
     public static func parse(_ text: String) throws -> ParseResult {
-        let rows = Self.csvRows(text)
-        guard let header = rows.first else {
+        try text.utf8.withContiguousStorageIfAvailable { buf in
+            try Self.parseUTF8(buf)
+        } ?? {
+            let bytes = Array(text.utf8)
+            return try bytes.withUnsafeBufferPointer { buf in
+                try Self.parseUTF8(buf)
+            }
+        }()
+    }
+
+    // MARK: - Fused parser
+
+    private static func parseUTF8(_ buf: UnsafeBufferPointer<UInt8>) throws -> ParseResult {
+        let count = buf.count
+        guard count > 0, let base = buf.baseAddress else {
             throw LibraryError.listenExportUnreadable(reason: "empty file")
         }
-        var columns: [String: Int] = [:]
-        for (index, name) in header.enumerated() {
-            let key = name.trimmingCharacters(in: .whitespaces).lowercased()
-            if columns[key] == nil {
-                columns[key] = index
-            }
-        }
-        guard
-            let utsIndex = columns["uts"],
-            let artistIndex = columns["artist"],
-            let trackIndex = columns["track"] else {
-            throw LibraryError.listenExportUnreadable(reason: "header lacks uts/artist/track columns")
+
+        var cursor = CSVCursor(base: base, count: count)
+        cursor.skipLineBreaks()
+        guard cursor.pos < count else {
+            throw LibraryError.listenExportUnreadable(reason: "empty file")
         }
 
+        let map = try Self.parseHeader(&cursor)
         var listens: [ImportedListen] = []
-        listens.reserveCapacity(rows.count - 1)
+        listens.reserveCapacity(max(64, count / 100))
         var malformed = 0
-        for row in rows.dropFirst() {
-            guard
-                row.count > max(utsIndex, artistIndex, trackIndex),
-                let uts = Int64(row[utsIndex].trimmingCharacters(in: .whitespaces)),
-                uts > 0 else {
-                malformed += 1
+
+        while cursor.pos < count {
+            let b0 = base[cursor.pos]
+            if b0 == 0x0A || b0 == 0x0D {
+                cursor.pos += 1
                 continue
             }
-            let artist = row[artistIndex].trimmingCharacters(in: .whitespaces)
-            let title = row[trackIndex].trimmingCharacters(in: .whitespaces)
-            guard !artist.isEmpty, !title.isEmpty else {
+            switch Self.parseRow(&cursor, map: map) {
+            case let .listen(listen):
+                listens.append(listen)
+
+            case .malformed:
                 malformed += 1
-                continue
+
+            case .blank:
+                break
             }
-            listens.append(ImportedListen(
-                playedAt: uts,
-                artist: artist,
-                title: title,
-                album: self.optionalField(row, at: columns["album"]),
-                trackMbid: self.optionalField(row, at: columns["track_mbid"])
-            ))
         }
+
         return ParseResult(listens: listens, malformedRows: malformed)
+    }
+
+    private static func parseHeader(_ cursor: inout CSVCursor) throws -> ColumnMap {
+        var columns: [String: Int] = [:]
+        var headerIdx = 0
+        var headerDone = false
+        while !headerDone {
+            let field = cursor.scanField(needed: true)
+            let key = cursor.decodeField(field).lowercased()
+            if columns[key] == nil {
+                columns[key] = headerIdx
+            }
+            headerIdx += 1
+            headerDone = field.rowEnded
+        }
+        guard let utsIndex = columns["uts"],
+              let artistIndex = columns["artist"],
+              let trackIndex = columns["track"] else {
+            throw LibraryError.listenExportUnreadable(reason: "header lacks uts/artist/track columns")
+        }
+        return ColumnMap(
+            uts: utsIndex,
+            artist: artistIndex,
+            track: trackIndex,
+            album: columns["album"] ?? -1,
+            mbid: columns["track_mbid"] ?? -1
+        )
+    }
+
+    private enum RowParseResult {
+        case listen(ImportedListen)
+        case malformed
+        case blank
+    }
+
+    private static func parseRow(_ cursor: inout CSVCursor, map: ColumnMap) -> RowParseResult {
+        var colIdx = 0
+        var acc = RowAccumulator()
+        var rowDone = false
+        var firstFieldEmpty = false
+
+        while !rowDone {
+            let needed = map.needs(column: colIdx)
+            let field = cursor.scanField(needed: needed)
+            if colIdx == 0 {
+                firstFieldEmpty = field.usedScratch ? cursor.scratch.isEmpty : field.start == field.end
+            }
+            if needed {
+                Self.assignColumn(colIdx, field: field, cursor: cursor, map: map, into: &acc)
+            }
+            colIdx += 1
+            rowDone = field.rowEnded
+        }
+
+        if colIdx == 1, firstFieldEmpty {
+            return .blank
+        }
+        guard colIdx >= map.minRequired, let validUTS = acc.uts, !acc.artist.isEmpty, !acc.title.isEmpty else {
+            return .malformed
+        }
+        return .listen(ImportedListen(
+            playedAt: validUTS,
+            artist: acc.artist,
+            title: acc.title,
+            album: acc.album,
+            trackMbid: acc.mbid
+        ))
+    }
+
+    private struct RowAccumulator {
+        var uts: Int64?
+        var artist = ""
+        var title = ""
+        var album: String?
+        var mbid: String?
+    }
+
+    private static func assignColumn(
+        _ colIdx: Int,
+        field: FieldSpan,
+        cursor: CSVCursor,
+        map: ColumnMap,
+        into acc: inout RowAccumulator
+    ) {
+        if colIdx == map.uts {
+            acc.uts = cursor.parsePositiveInt64(field)
+        } else if colIdx == map.artist {
+            acc.artist = cursor.decodeField(field)
+        } else if colIdx == map.track {
+            acc.title = cursor.decodeField(field)
+        } else if colIdx == map.album {
+            let value = cursor.decodeField(field)
+            acc.album = value.isEmpty ? nil : value
+        } else if colIdx == map.mbid {
+            let value = cursor.decodeField(field)
+            acc.mbid = value.isEmpty ? nil : value
+        }
     }
 
     // MARK: - CSV
 
-    private static func optionalField(_ row: [String], at index: Int?) -> String? {
-        guard let index, row.indices.contains(index) else { return nil }
-        let value = row[index].trimmingCharacters(in: .whitespaces)
-        return value.isEmpty ? nil : value
+    /// Minimal RFC 4180 tokenizer using split-state UTF-8 byte scanning and
+    /// libc `memchr`: quoted fields, doubled-quote escapes, LF / CRLF / CR
+    /// row endings. Blank lines are skipped.
+    static func csvRows(_ text: String) -> [[String]] {
+        text.utf8.withContiguousStorageIfAvailable { buf in
+            Self.csvRowsUTF8(buf)
+        } ?? {
+            let bytes = Array(text.utf8)
+            return bytes.withUnsafeBufferPointer { buf in
+                Self.csvRowsUTF8(buf)
+            }
+        }()
     }
 
-    /// Minimal RFC 4180 tokenizer: quoted fields, doubled-quote escapes,
-    /// LF / CRLF / CR row endings. Blank lines are skipped.
-    static func csvRows(_ text: String) -> [[String]] {
+    private static func csvRowsUTF8(_ buf: UnsafeBufferPointer<UInt8>) -> [[String]] {
+        let count = buf.count
+        guard count > 0, let base = buf.baseAddress else { return [] }
+
         var rows: [[String]] = []
-        var row: [String] = []
-        var field = ""
-        var inQuotes = false
-        var index = text.startIndex
-        while index < text.endIndex {
-            let char = text[index]
-            if inQuotes {
-                if char == "\"" {
-                    let next = text.index(after: index)
-                    if next < text.endIndex, text[next] == "\"" {
-                        field.append("\"")
-                        index = next
-                    } else {
-                        inQuotes = false
-                    }
-                } else {
-                    field.append(char)
-                }
-            } else {
-                switch char {
-                case "\"":
-                    inQuotes = true
+        rows.reserveCapacity(max(16, count / 100))
+        var expectedCols = 8
+        var cursor = CSVCursor(base: base, count: count)
 
-                case ",":
-                    row.append(field)
-                    field = ""
-
-                // "\r\n" is a single Character in Swift (one grapheme
-                // cluster), so CRLF needs its own case or it lands in the
-                // default branch and corrupts the field.
-                case "\n", "\r", "\r\n":
-                    if !row.isEmpty || !field.isEmpty {
-                        row.append(field)
-                        rows.append(row)
-                        row = []
-                        field = ""
-                    }
-
-                default:
-                    field.append(char)
-                }
+        while cursor.pos < count {
+            if base[cursor.pos] == 0x0A || base[cursor.pos] == 0x0D {
+                cursor.pos += 1
+                continue
             }
-            index = text.index(after: index)
-        }
-        if !row.isEmpty || !field.isEmpty {
-            row.append(field)
+            var row: [String] = []
+            row.reserveCapacity(expectedCols)
+            var rowDone = false
+            while !rowDone {
+                let field = cursor.scanField(needed: true)
+                row.append(cursor.decodeRawField(field))
+                rowDone = field.rowEnded
+            }
+            if row.count == 1, row[0].isEmpty {
+                continue
+            }
+            if rows.isEmpty {
+                expectedCols = max(1, row.count)
+            }
             rows.append(row)
         }
         return rows

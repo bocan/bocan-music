@@ -1,4 +1,6 @@
 import Foundation
+import Metadata
+import Persistence
 
 // MARK: - Internal types
 
@@ -13,6 +15,13 @@ extension ScanCoordinator {
         let url: URL
         let size: Int64
         let mtime: Int64
+    }
+
+    struct PreparedTrack: Sendable {
+        let file: ScannedFile
+        let tags: TrackTags
+        let existingTrack: Track?
+        let bookmark: Data?
     }
 
     /// The values `scan` reads once and the walk uses for every file.

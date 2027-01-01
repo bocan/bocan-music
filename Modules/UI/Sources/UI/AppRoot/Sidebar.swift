@@ -13,13 +13,18 @@ public struct Sidebar: View {
     /// Jellyfin model's changes, so reading it through `vm` would leave the
     /// Jellyfin rows stale.
     @ObservedObject private var jellyfin: JellyfinSourceModel
+    /// Extra bottom scroll clearance so the final playlist row can scroll
+    /// completely above the floating playback bar.
+    public var bottomClearance: CGFloat
     @Environment(\.openSettings) private var openSettings
     @Environment(\.settingsRouter) private var settingsRouter
     private var sectionVisibility = SidebarSectionVisibilityStorage()
+    @AppStorage(QueuePane.showInSidePaneKey) private var showQueueInSidePane = false
 
-    public init(vm: LibraryViewModel) {
+    public init(vm: LibraryViewModel, bottomClearance: CGFloat = 0) {
         self.vm = vm
         self.jellyfin = vm.jellyfin
+        self.bottomClearance = bottomClearance
     }
 
     public var body: some View {
@@ -33,7 +38,7 @@ public struct Sidebar: View {
                 }
             }
         )) {
-            if self.sectionVisibility.allHidden {
+            if self.sectionVisibility.allHidden(queueInSidePane: self.showQueueInSidePane) {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(localized: "All sidebar sections are hidden.")
@@ -41,6 +46,7 @@ public struct Sidebar: View {
                             .foregroundStyle(Color.textTertiary)
                         Button(L10n.string("Show All Sections")) {
                             self.sectionVisibility.showAll()
+                            self.showQueueInSidePane = false
                         }
                         .buttonStyle(.link)
                         .help(L10n.string("Restore every hidden section to the sidebar."))
@@ -151,33 +157,35 @@ public struct Sidebar: View {
                 }
             }
 
-            if self.sectionVisibility.queue {
-                Section {
-                    if self.vm.sectionExpansion.queue {
-                        self.sidebarRow(.upNext, symbol: "list.bullet.indent", label: L10n.string("Up Next"))
-                            .overlay(TrackDropTarget { ids in
-                                Task { await self.vm.addToQueue(trackIDs: ids) }
-                            })
-                            // ADR-006 audit L4: announce that this row is also a drop
-                            // target for tracks dragged from the library.
-                            .accessibilityHint(
-                                L10n.string("Shows the playback queue. Drop tracks here to add them to the end of the queue.")
-                            )
+            if !self.showQueueInSidePane {
+                if self.sectionVisibility.queue {
+                    Section {
+                        if self.vm.sectionExpansion.queue {
+                            self.sidebarRow(.upNext, symbol: "list.bullet.indent", label: L10n.string("Up Next"))
+                                .overlay(TrackDropTarget { ids in
+                                    Task { await self.vm.addToQueue(trackIDs: ids) }
+                                })
+                                // ADR-006 audit L4: announce that this row is also a drop
+                                // target for tracks dragged from the library.
+                                .accessibilityHint(
+                                    L10n.string("Shows the playback queue. Drop tracks here to add them to the end of the queue.")
+                                )
+                        }
+                    } header: {
+                        SidebarSectionHeader(
+                            title: L10n.string("Queue"),
+                            isExpanded: Binding(
+                                get: { self.vm.sectionExpansion.queue },
+                                set: { self.vm.sectionExpansion.queue = $0 }
+                            ),
+                            section: .queue,
+                            hiddenSections: self.sectionVisibility.hiddenSections,
+                            onHideSection: { self.sectionVisibility.setVisible(false, for: .queue) },
+                            onShowSection: { self.sectionVisibility.setVisible(true, for: $0) },
+                            onShowAllSections: { self.sectionVisibility.showAll() },
+                            onOpenSidebarSettings: self.openAppearanceSettings
+                        )
                     }
-                } header: {
-                    SidebarSectionHeader(
-                        title: L10n.string("Queue"),
-                        isExpanded: Binding(
-                            get: { self.vm.sectionExpansion.queue },
-                            set: { self.vm.sectionExpansion.queue = $0 }
-                        ),
-                        section: .queue,
-                        hiddenSections: self.sectionVisibility.hiddenSections,
-                        onHideSection: { self.sectionVisibility.setVisible(false, for: .queue) },
-                        onShowSection: { self.sectionVisibility.setVisible(true, for: $0) },
-                        onShowAllSections: { self.sectionVisibility.showAll() },
-                        onOpenSidebarSettings: self.openAppearanceSettings
-                    )
                 }
             }
 
@@ -191,6 +199,14 @@ public struct Sidebar: View {
                     onShowAllSections: { self.sectionVisibility.showAll() },
                     onOpenSidebarSettings: self.openAppearanceSettings
                 )
+            }
+
+            if self.bottomClearance > 0 {
+                Color.clear
+                    .frame(height: self.bottomClearance)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .accessibilityHidden(true)
             }
         }
         .listStyle(.sidebar)

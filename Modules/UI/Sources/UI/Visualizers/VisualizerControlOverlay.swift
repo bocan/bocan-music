@@ -23,7 +23,6 @@ struct VisualizerControlOverlay: View {
     @State private var isVisible = true
     @State private var isPointerInside = false
     @State private var fadeTask: Task<Void, Never>?
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         self.controlsCard
@@ -61,13 +60,7 @@ struct VisualizerControlOverlay: View {
         }
         .padding(.horizontal, self.compact ? 8 : 12)
         .padding(.vertical, self.compact ? 6 : 10)
-        .background(
-            RoundedRectangle(cornerRadius: 10).fill(
-                self.reduceTransparency
-                    ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
-                    : AnyShapeStyle(Material.ultraThin)
-            )
-        )
+        .liquidGlassCard(cornerRadius: 12)
         .padding(12)
         .opacity(self.isVisible ? 1 : 0)
         .allowsHitTesting(self.isVisible)

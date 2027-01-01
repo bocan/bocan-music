@@ -30,21 +30,6 @@ public struct LyricLine: Sendable, Equatable {
 /// - Enhanced / word-level `<mm:ss.xx>` within a line (stored but not used by v1 UI).
 /// - Malformed lines preserved as unsynced text mixed into the timeline.
 public enum LRCParser {
-    // MARK: - Patterns
-
-    // [mm:ss.xx] or [mm:ss.xxx]
-    // nonisolated(unsafe) because Regex is not Sendable; the pattern is effectively immutable.
-    private nonisolated(unsafe) static let timestampPattern = #/\[(\d{1,3}):(\d{2})\.(\d{2,3})\]/#
-
-    // <mm:ss.xx> or <mm:ss.xxx> — enhanced word-level markers
-    private nonisolated(unsafe) static let wordPattern = #/<(\d{1,3}):(\d{2})\.(\d{2,3})>/#
-
-    // [offset:+N] or [offset:-N] (N in milliseconds)
-    private nonisolated(unsafe) static let offsetPattern = #/\[offset:\s*([+-]?\d+)\s*\]/#
-
-    /// Metadata-only tags — no timestamp digits after the colon
-    private nonisolated(unsafe) static let metaPattern = #/^\[(?:ti|ar|al|by|length|re|ve):/#
-
     // MARK: - Public API
 
     /// Parses `raw` into a ``LyricsDocument``.
@@ -54,209 +39,279 @@ public enum LRCParser {
     ///   - trackDuration: When provided, the last synced line's `end` is set to this value.
     /// - Returns: `.synced` when LRC timestamps are detected; `.unsynced` otherwise.
     public static func parseDocument(_ raw: String, trackDuration: TimeInterval? = nil) -> LyricsDocument {
-        // Strip a leading UTF-8 BOM (U+FEFF) written by some Windows editors.
-        // .whitespaces does not include U+FEFF, so without this the first [mm:ss.xx]
-        // timestamp fails the prefix match and the opening lyric is silently dropped.
-        let stripped = raw.hasPrefix("\u{FEFF}") ? String(raw.dropFirst()) : raw
-        let lines = stripped.components(separatedBy: .newlines)
-
-        let hasTimestamps = lines.contains { $0.contains(self.timestampPattern) }
-        guard hasTimestamps else {
-            let text = lines
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-                .joined(separator: "\n")
-            return .unsynced(text)
-        }
-
-        var offsetMS = 0
-        var result: [LyricsDocument.LyricsLine] = []
-
-        for line in lines {
-            let stripped = line.trimmingCharacters(in: .whitespaces)
-            guard !stripped.isEmpty else { continue }
-
-            // Capture global offset tag.
-            if let offsetMatch = stripped.firstMatch(of: offsetPattern) {
-                offsetMS = Int(offsetMatch.output.1) ?? 0
-                continue
+        raw.utf8.withContiguousStorageIfAvailable { buf in
+            Self.parseDocumentUTF8(buf, trackDuration: trackDuration)
+        } ?? {
+            let bytes = Array(raw.utf8)
+            return bytes.withUnsafeBufferPointer { buf in
+                Self.parseDocumentUTF8(buf, trackDuration: trackDuration)
             }
-
-            // Skip known metadata tags.
-            if stripped.firstMatch(of: self.metaPattern) != nil {
-                continue
-            }
-
-            Self.appendDocumentLines(from: stripped, to: &result)
-        }
-
-        var sorted = result.sorted { $0.start < $1.start }
-        Self.deriveEndTimes(in: &sorted, trackDuration: trackDuration)
-
-        return .synced(lines: sorted, offsetMS: offsetMS)
-    }
-
-    /// Parses one trimmed, non-empty lyric line of a synced document (not an
-    /// offset or metadata tag) and appends the entries it yields to `result`:
-    /// one per leading timestamp, or one malformed entry when it has none.
-    private static func appendDocumentLines(
-        from stripped: String,
-        to result: inout [LyricsDocument.LyricsLine]
-    ) {
-        // Parse line-level timestamps.
-        var remaining = stripped[stripped.startIndex...]
-        var timestamps: [Double] = []
-        while let match = remaining.prefixMatch(of: timestampPattern) {
-            timestamps.append(Self.parseTimestamp(match.output.1, match.output.2, match.output.3))
-            remaining = remaining[match.range.upperBound...]
-        }
-
-        let textRaw = String(remaining).trimmingCharacters(in: .whitespaces)
-
-        // Parse word-level `<mm:ss.xx>` markers from the remaining text.
-        let (cleanText, wordTimes) = Self.extractWordTimings(from: textRaw)
-
-        if timestamps.isEmpty {
-            // Malformed line inside a synced document — include at t=0 if non-empty.
-            if !textRaw.isEmpty {
-                result.append(LyricsDocument.LyricsLine(
-                    start: 0,
-                    text: cleanText.isEmpty ? textRaw : cleanText,
-                    words: wordTimes.isEmpty ? nil : wordTimes,
-                    malformed: true
-                ))
-            }
-        } else {
-            let text = cleanText.isEmpty && !timestamps.isEmpty ? textRaw : cleanText
-            for ts in timestamps {
-                result.append(LyricsDocument.LyricsLine(
-                    start: ts,
-                    text: text,
-                    words: wordTimes.isEmpty ? nil : wordTimes
-                ))
-            }
-        }
-    }
-
-    /// Derives `end` times from the next line's `start` (minus a 50ms gap).
-    /// The last line ends at `trackDuration` when one is given.
-    private static func deriveEndTimes(
-        in sorted: inout [LyricsDocument.LyricsLine],
-        trackDuration: TimeInterval?
-    ) {
-        for idx in sorted.indices {
-            if idx + 1 < sorted.count {
-                sorted[idx].end = sorted[idx + 1].start - 0.05
-            } else if let dur = trackDuration {
-                sorted[idx].end = dur
-            }
-        }
+        }()
     }
 
     /// Parses `raw` lyrics string into ``LyricLine`` values (legacy API).
     ///
     /// - Returns: Unsynced lines when no LRC timestamps are detected.
     public static func parse(_ raw: String) -> [LyricLine] {
-        let stripped = raw.hasPrefix("\u{FEFF}") ? String(raw.dropFirst()) : raw
-        let lines = stripped.components(separatedBy: .newlines)
+        raw.utf8.withContiguousStorageIfAvailable { buf in
+            Self.parseLegacyUTF8(buf)
+        } ?? {
+            let bytes = Array(raw.utf8)
+            return bytes.withUnsafeBufferPointer { buf in
+                Self.parseLegacyUTF8(buf)
+            }
+        }()
+    }
 
-        let hasTimestamps = lines.contains { $0.contains(self.timestampPattern) }
-        guard hasTimestamps else {
-            return lines
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-                .map { LyricLine(text: $0) }
+    // MARK: - Core UTF-8 parsers
+
+    struct LineBuffers {
+        var timestamps: [Double] = []
+        var cleanBytes: [UInt8] = []
+
+        init(includeCleanBytes: Bool) {
+            self.timestamps.reserveCapacity(4)
+            if includeCleanBytes {
+                self.cleanBytes.reserveCapacity(256)
+            }
+        }
+    }
+
+    private static func stripBOMStart(_ buf: UnsafeBufferPointer<UInt8>) -> Int {
+        if buf.count >= 3, buf[0] == 0xEF, buf[1] == 0xBB, buf[2] == 0xBF {
+            return 3
+        }
+        return 0
+    }
+
+    private static func parseDocumentUTF8(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        trackDuration: TimeInterval?
+    ) -> LyricsDocument {
+        let startIdx = Self.stripBOMStart(buf)
+        let n = buf.count
+        var offsetMS = 0
+        var sawTimestamp = false
+        var result: [LyricsDocument.LyricsLine] = []
+        var preSyncLines: [(Int, Int)] = []
+        var buffers = LineBuffers(includeCleanBytes: true)
+
+        var pos = startIdx
+        while pos < n {
+            let (lineEnd, nextPos) = Self.scanLine(buf, from: pos)
+            let (tStart, tEnd) = Self.trimASCIIWhitespace(buf, start: pos, end: lineEnd)
+            pos = nextPos
+            guard tStart < tEnd else { continue }
+
+            if !sawTimestamp {
+                guard Self.containsTimestamp(buf, start: tStart, end: tEnd) else {
+                    preSyncLines.append((tStart, tEnd))
+                    continue
+                }
+                sawTimestamp = true
+                result.reserveCapacity(max(16, (n - startIdx) / 40))
+                Self.replayDocumentLines(buf, lines: preSyncLines, offsetMS: &offsetMS, buffers: &buffers, to: &result)
+                preSyncLines.removeAll(keepingCapacity: false)
+            }
+            Self.consumeDocumentLine(buf, start: tStart, end: tEnd, offsetMS: &offsetMS, buffers: &buffers, to: &result)
         }
 
+        if !sawTimestamp {
+            return .unsynced(Self.joinLines(buf, lines: preSyncLines))
+        }
+        result.sort { $0.start < $1.start }
+        Self.deriveEndTimes(in: &result, trackDuration: trackDuration)
+        return .synced(lines: result, offsetMS: offsetMS)
+    }
+
+    private static func replayDocumentLines(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        lines: [(Int, Int)],
+        offsetMS: inout Int,
+        buffers: inout LineBuffers,
+        to result: inout [LyricsDocument.LyricsLine]
+    ) {
+        for (ps, pe) in lines {
+            self.consumeDocumentLine(buf, start: ps, end: pe, offsetMS: &offsetMS, buffers: &buffers, to: &result)
+        }
+    }
+
+    // swiftlint:disable:next function_parameter_count
+    private static func consumeDocumentLine(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        start: Int,
+        end: Int,
+        offsetMS: inout Int,
+        buffers: inout LineBuffers,
+        to result: inout [LyricsDocument.LyricsLine]
+    ) {
+        if let parsedOffset = findOffset(buf, start: start, end: end) {
+            offsetMS = parsedOffset
+            return
+        }
+        if Self.isMetaTag(buf, start: start, end: end) {
+            return
+        }
+        Self.appendDocumentLines(buf, start: start, end: end, buffers: &buffers, to: &result)
+    }
+
+    private static func joinLines(_ buf: UnsafeBufferPointer<UInt8>, lines: [(Int, Int)]) -> String {
+        guard !lines.isEmpty else { return "" }
+        var totalBytes = lines.count - 1
+        for (startPos, endPos) in lines {
+            totalBytes += (endPos - startPos)
+        }
+        return String(unsafeUninitializedCapacity: totalBytes) { dst in
+            var writeIdx = 0
+            for (index, pair) in lines.enumerated() {
+                if index > 0 {
+                    dst[writeIdx] = 0x0A
+                    writeIdx += 1
+                }
+                let len = pair.1 - pair.0
+                if let base = buf.baseAddress, let outBase = dst.baseAddress {
+                    (outBase + writeIdx).initialize(from: base + pair.0, count: len)
+                }
+                writeIdx += len
+            }
+            return writeIdx
+        }
+    }
+
+    private static func parseLegacyUTF8(_ buf: UnsafeBufferPointer<UInt8>) -> [LyricLine] {
+        let startIdx = Self.stripBOMStart(buf)
+        let n = buf.count
+        var sawTimestamp = false
         var result: [LyricLine] = []
-        for line in lines {
-            let stripped = line.trimmingCharacters(in: .whitespaces)
-            guard !stripped.isEmpty else { continue }
-            if stripped.firstMatch(of: self.metaPattern) != nil {
-                continue
-            }
-            if stripped.contains(self.offsetPattern) {
-                continue
-            }
+        var preSyncLines: [(Int, Int)] = []
+        var timestamps: [Double] = []
+        timestamps.reserveCapacity(4)
 
-            var remaining = stripped[stripped.startIndex...]
-            var timestamps: [Double] = []
-            while let match = remaining.prefixMatch(of: timestampPattern) {
-                timestamps.append(Self.parseTimestamp(match.output.1, match.output.2, match.output.3))
-                remaining = remaining[match.range.upperBound...]
-            }
-            let text = String(remaining).trimmingCharacters(in: .whitespaces)
-            if timestamps.isEmpty {
-                if !text.isEmpty {
-                    result.append(LyricLine(text: text))
+        var pos = startIdx
+        while pos < n {
+            let (lineEnd, nextPos) = Self.scanLine(buf, from: pos)
+            let (tStart, tEnd) = Self.trimASCIIWhitespace(buf, start: pos, end: lineEnd)
+            pos = nextPos
+            guard tStart < tEnd else { continue }
+
+            if !sawTimestamp {
+                guard Self.containsTimestamp(buf, start: tStart, end: tEnd) else {
+                    preSyncLines.append((tStart, tEnd))
+                    continue
                 }
-            } else {
-                for ts in timestamps {
-                    result.append(LyricLine(text: text, timestamp: ts))
+                sawTimestamp = true
+                result.reserveCapacity(max(16, (n - startIdx) / 40))
+                for (ps, pe) in preSyncLines {
+                    Self.consumeLegacyLine(buf, start: ps, end: pe, timestamps: &timestamps, to: &result)
                 }
+                preSyncLines.removeAll(keepingCapacity: false)
             }
+            Self.consumeLegacyLine(buf, start: tStart, end: tEnd, timestamps: &timestamps, to: &result)
         }
-        return result.sorted { ($0.timestamp ?? 0) < ($1.timestamp ?? 0) }
+
+        if !sawTimestamp {
+            return preSyncLines.map { LyricLine(text: Self.makeString(buf, start: $0.0, end: $0.1)) }
+        }
+        result.sort { ($0.timestamp ?? 0) < ($1.timestamp ?? 0) }
+        return result
     }
 
-    // MARK: - Helpers
-
-    private static func parseTimestamp(
-        _ mm: Substring,
-        _ ss: Substring,
-        _ sub: Substring
-    ) -> Double {
-        let minutes = Double(mm) ?? 0
-        let seconds = Double(ss) ?? 0
-        let subVal: Double = if sub.count == 2 {
-            (Double(sub) ?? 0) / 100.0
-        } else {
-            (Double(sub) ?? 0) / 1000.0
+    private static func consumeLegacyLine(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        start: Int,
+        end: Int,
+        timestamps: inout [Double],
+        to result: inout [LyricLine]
+    ) {
+        if isMetaTag(buf, start: start, end: end) || findOffset(buf, start: start, end: end) != nil {
+            return
         }
-        return minutes * 60.0 + seconds + subVal
+        self.appendLegacyLines(buf, start: start, end: end, timestamps: &timestamps, to: &result)
     }
 
-    /// Strips enhanced `<mm:ss.xx>` markers from `text`, returning clean display text
-    /// and an array of ``LyricsDocument/WordTime`` values.
-    ///
-    /// Each marker precedes the word(s) it times; text between markers is grouped
-    /// under the preceding marker's timestamp.
-    private static func extractWordTimings(
-        from text: String
-    ) -> (cleanText: String, words: [LyricsDocument.WordTime]) {
-        guard text.contains(self.wordPattern) else {
-            return (text, [])
+    // MARK: - Line appending
+
+    private static func appendDocumentLines(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        start: Int,
+        end: Int,
+        buffers: inout LineBuffers,
+        to result: inout [LyricsDocument.LyricsLine]
+    ) {
+        buffers.timestamps.removeAll(keepingCapacity: true)
+        var cursor = start
+        while cursor < end, buf[cursor] == 0x5B {
+            guard let (ts, next) = Self.parseTimestamp(buf, at: cursor, end: end, open: 0x5B, close: 0x5D) else {
+                break
+            }
+            buffers.timestamps.append(ts)
+            cursor = next
         }
 
-        var words: [LyricsDocument.WordTime] = []
-        var allText = ""
-        var remaining = text[text.startIndex...]
-        var pendingTS: Double?
-        var pendingWord = ""
+        let (textStart, textEnd) = Self.trimASCIIWhitespace(buf, start: cursor, end: end)
+        let textRawIsEmpty = textStart >= textEnd
 
-        while !remaining.isEmpty {
-            if let match = remaining.prefixMatch(of: wordPattern) {
-                let ts = Self.parseTimestamp(match.output.1, match.output.2, match.output.3)
-                if let prev = pendingTS, !pendingWord.isEmpty {
-                    words.append(LyricsDocument.WordTime(start: prev, word: pendingWord))
-                    allText += pendingWord
-                    pendingWord = ""
+        if !Self.containsByte(buf, byte: 0x3C, start: textStart, end: textEnd) {
+            if buffers.timestamps.isEmpty {
+                if !textRawIsEmpty {
+                    let text = Self.makeString(buf, start: textStart, end: textEnd)
+                    result.append(LyricsDocument.LyricsLine(start: 0, text: text, words: nil, malformed: true))
                 }
-                pendingTS = ts
-                remaining = remaining[match.range.upperBound...]
             } else {
-                pendingWord.append(remaining.removeFirst())
+                let text = textRawIsEmpty ? "" : Self.makeString(buf, start: textStart, end: textEnd)
+                for ts in buffers.timestamps {
+                    result.append(LyricsDocument.LyricsLine(start: ts, text: text, words: nil))
+                }
+            }
+            return
+        }
+
+        let (cleanText, wordTimes) = Self.extractWordTimings(
+            buf,
+            start: textStart,
+            end: textEnd,
+            cleanBytes: &buffers.cleanBytes
+        )
+        let wordsOrNil = wordTimes.isEmpty ? nil : wordTimes
+        let text = cleanText.isEmpty ? Self.makeString(buf, start: textStart, end: textEnd) : cleanText
+        if buffers.timestamps.isEmpty {
+            if !textRawIsEmpty {
+                result.append(LyricsDocument.LyricsLine(start: 0, text: text, words: wordsOrNil, malformed: true))
+            }
+        } else {
+            for ts in buffers.timestamps {
+                result.append(LyricsDocument.LyricsLine(start: ts, text: text, words: wordsOrNil))
             }
         }
+    }
 
-        // Flush final word.
-        if let ts = pendingTS, !pendingWord.isEmpty {
-            words.append(LyricsDocument.WordTime(start: ts, word: pendingWord))
-            allText += pendingWord
-        } else {
-            allText += pendingWord
+    private static func appendLegacyLines(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        start: Int,
+        end: Int,
+        timestamps: inout [Double],
+        to result: inout [LyricLine]
+    ) {
+        timestamps.removeAll(keepingCapacity: true)
+        var cursor = start
+        while cursor < end, buf[cursor] == 0x5B {
+            guard let (ts, next) = Self.parseTimestamp(buf, at: cursor, end: end, open: 0x5B, close: 0x5D) else {
+                break
+            }
+            timestamps.append(ts)
+            cursor = next
         }
 
-        return (allText.trimmingCharacters(in: .whitespaces), words)
+        let (textStart, textEnd) = Self.trimASCIIWhitespace(buf, start: cursor, end: end)
+        if timestamps.isEmpty {
+            if textStart < textEnd {
+                result.append(LyricLine(text: Self.makeString(buf, start: textStart, end: textEnd)))
+            }
+        } else {
+            let text = textStart < textEnd ? Self.makeString(buf, start: textStart, end: textEnd) : ""
+            for ts in timestamps {
+                result.append(LyricLine(text: text, timestamp: ts))
+            }
+        }
     }
 }

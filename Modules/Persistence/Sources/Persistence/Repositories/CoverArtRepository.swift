@@ -29,25 +29,32 @@ public struct CoverArtRepository: Sendable {
     @discardableResult
     public func save(_ art: CoverArt) async throws -> String {
         try await self.database.write { db in
-            if var existing = try CoverArt.fetchOne(db, key: art.hash) {
-                let filled = CoverArt(
-                    hash: existing.hash,
-                    path: existing.path,
-                    width: existing.width ?? art.width,
-                    height: existing.height ?? art.height,
-                    format: existing.format ?? art.format,
-                    byteSize: existing.byteSize ?? art.byteSize,
-                    source: existing.source ?? art.source
-                )
-                if filled != existing {
-                    existing = filled
-                    try existing.update(db)
-                }
-                return existing.path
-            }
-            try art.save(db)
-            return art.path
+            try Self.save(db, art)
         }
+    }
+
+    /// Saves `art` by hash on an open connection, preserving existing non-NULL
+    /// fields and returning the canonical stored path.
+    @discardableResult
+    public static func save(_ db: GRDB.Database, _ art: CoverArt) throws -> String {
+        if var existing = try CoverArt.fetchOne(db, key: art.hash) {
+            let filled = CoverArt(
+                hash: existing.hash,
+                path: existing.path,
+                width: existing.width ?? art.width,
+                height: existing.height ?? art.height,
+                format: existing.format ?? art.format,
+                byteSize: existing.byteSize ?? art.byteSize,
+                source: existing.source ?? art.source
+            )
+            if filled != existing {
+                existing = filled
+                try existing.update(db)
+            }
+            return existing.path
+        }
+        try art.save(db)
+        return art.path
     }
 
     /// Deletes the cover-art row with `hash`.

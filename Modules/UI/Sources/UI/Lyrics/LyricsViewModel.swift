@@ -387,7 +387,7 @@ public final class LyricsViewModel: ObservableObject {
                     self.document = doc
                     self.documentSource = source
                     self.currentLineIndex = nil
-                    if doc != nil, self.autoShowPane {
+                    if doc != nil, self.autoShowPane, !UserDefaults.standard.bool(forKey: QueuePane.visibleKey) {
                         self.paneVisible = true
                     }
                 }

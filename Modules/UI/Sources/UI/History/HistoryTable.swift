@@ -49,7 +49,7 @@ struct HistoryTable: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+        let scrollView = GlassTableScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
@@ -58,9 +58,7 @@ struct HistoryTable: NSViewRepresentable {
         let tableView = NSTableView()
         tableView.setAccessibilityIdentifier(A11y.History.table)
         tableView.setAccessibilityLabel(L10n.string("Play history"))
-        tableView.style = .fullWidth
         tableView.rowSizeStyle = .custom
-        tableView.usesAlternatingRowBackgroundColors = true
         tableView.allowsMultipleSelection = true
         tableView.allowsColumnReordering = true
         tableView.allowsColumnResizing = true
@@ -69,6 +67,7 @@ struct HistoryTable: NSViewRepresentable {
 
         let autosaveName = "bocan.historyTable.v1"
         Self.addColumns(to: tableView, autosaveName: autosaveName)
+        TableAppearance.applyHeaderCells(to: tableView)
         // Arm autosave only after the columns exist; setting `autosaveName`
         // triggers the order/width restore onto the current columns (#369).
         tableView.autosaveTableColumns = true
@@ -78,6 +77,11 @@ struct HistoryTable: NSViewRepresentable {
         let coordinator = context.coordinator
         let dataSource = HistoryDiffableDataSource(tableView: tableView) { [weak coordinator] tv, col, _, key in
             coordinator?.cellView(for: col, key: key, in: tv) ?? NSTableCellView()
+        }
+        // A diffable data source ignores the delegate's tableView(_:rowViewForRow:)
+        // and uses rowViewProvider instead (docs/GOTCHAS.md).
+        dataSource.rowViewProvider = { tableView, row, _ in
+            TableAppearance.makeRowView(in: tableView, row: row)
         }
         dataSource.coordinator = coordinator
         tableView.dataSource = dataSource
@@ -91,6 +95,7 @@ struct HistoryTable: NSViewRepresentable {
         tableView.menu = contextMenu
 
         scrollView.documentView = tableView
+        TableAppearance.configure(scrollView: scrollView, tableView: tableView)
         coordinator.tableView = tableView
         coordinator.dataSource = dataSource
 

@@ -77,6 +77,33 @@ struct EpisodeRepositoryTests {
         #expect(updatedEpisode?.duration == 3620)
     }
 
+    @Test("fetchGUIDs and fetchByGUIDs return the GUID set and newest-first episodes")
+    func fetchGUIDsAndByGUIDs() async throws {
+        let db = try await makeDB()
+        let podcastID = try await insertPodcast(in: db)
+        let repo = EpisodeRepository(database: db)
+
+        var old = self.sampleEpisode(podcastID: podcastID, guid: "old", title: "Old")
+        old.publishedAt = 100
+        var middle = self.sampleEpisode(podcastID: podcastID, guid: "middle", title: "Middle")
+        middle.publishedAt = 200
+        var new = self.sampleEpisode(podcastID: podcastID, guid: "new", title: "New")
+        new.publishedAt = 300
+        var undated = self.sampleEpisode(podcastID: podcastID, guid: "undated", title: "Undated")
+        undated.publishedAt = nil
+        try await repo.upsertAll([old, middle, new, undated])
+
+        let guids = try await repo.fetchGUIDs(podcastID: podcastID)
+        #expect(guids == Set(["old", "middle", "new", "undated"]))
+
+        let selected = try await repo.fetchByGUIDs(
+            podcastID: podcastID,
+            guids: ["new", "missing", "old", "undated", "middle"]
+        )
+        #expect(selected.map(\.guid) == ["new", "middle", "old", "undated"])
+        #expect(try await repo.fetchByGUIDs(podcastID: podcastID, guids: []).isEmpty)
+    }
+
     // MARK: - Basic upsert
 
     @Test("upsert inserts a new episode")

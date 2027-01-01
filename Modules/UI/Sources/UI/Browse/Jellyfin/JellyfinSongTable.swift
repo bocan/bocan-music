@@ -48,7 +48,7 @@ struct JellyfinSongTable: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+        let scrollView = GlassTableScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
@@ -56,9 +56,7 @@ struct JellyfinSongTable: NSViewRepresentable {
 
         let tableView = NSTableView()
         tableView.setAccessibilityIdentifier(A11y.Jellyfin.songTable)
-        tableView.style = .fullWidth
         tableView.rowSizeStyle = .custom
-        tableView.usesAlternatingRowBackgroundColors = true
         tableView.allowsMultipleSelection = true
         tableView.allowsColumnReordering = true
         tableView.allowsColumnResizing = true
@@ -67,6 +65,7 @@ struct JellyfinSongTable: NSViewRepresentable {
 
         let autosaveName = Self.autosaveName
         Self.addColumns(to: tableView, includingSource: self.showsSource, autosaveName: autosaveName)
+        TableAppearance.applyHeaderCells(to: tableView)
         // Arm autosave only after the columns exist; setting `autosaveName`
         // restores the order and widths onto the current columns (#369).
         tableView.autosaveTableColumns = true
@@ -76,6 +75,15 @@ struct JellyfinSongTable: NSViewRepresentable {
         let coordinator = context.coordinator
         let dataSource = JellyfinSongDiffableDataSource(tableView: tableView) { [weak coordinator] tv, col, _, id in
             coordinator?.cellView(for: col, songID: id, in: tv) ?? NSTableCellView()
+        }
+        // A diffable data source ignores the delegate's tableView(_:rowViewForRow:)
+        // and uses rowViewProvider instead (docs/GOTCHAS.md).
+        dataSource.rowViewProvider = { [weak coordinator] tableView, row, id in
+            TableAppearance.makeRowView(
+                in: tableView,
+                row: row,
+                isNowPlaying: (id as? String) == coordinator?.parent.nowPlayingRowID
+            )
         }
         dataSource.coordinator = coordinator
         tableView.dataSource = dataSource
@@ -91,6 +99,7 @@ struct JellyfinSongTable: NSViewRepresentable {
         tableView.menu = contextMenu
 
         scrollView.documentView = tableView
+        TableAppearance.configure(scrollView: scrollView, tableView: tableView)
         coordinator.tableView = tableView
         coordinator.dataSource = dataSource
 
@@ -230,6 +239,7 @@ struct JellyfinSongTable: NSViewRepresentable {
         let max: CGFloat
         let sortKey: String?
         var hidden = false
+        var alignment: NSTextAlignment = .left
     }
 
     private static let colDefs: [ColDef] = [
@@ -237,11 +247,36 @@ struct JellyfinSongTable: NSViewRepresentable {
         ColDef(rawID: "title", title: L10n.string("Title"), min: 140, ideal: 220, max: 2000, sortKey: "title"),
         ColDef(rawID: "artist", title: L10n.string("Artist"), min: 80, ideal: 160, max: 2000, sortKey: "artist"),
         ColDef(rawID: "album", title: L10n.string("Album"), min: 80, ideal: 160, max: 2000, sortKey: "album"),
-        ColDef(rawID: "year", title: L10n.string("Year"), min: 40, ideal: 56, max: 80, sortKey: "year"),
+        ColDef(rawID: "year", title: L10n.string("Year"), min: 40, ideal: 56, max: 80, sortKey: "year", alignment: .right),
         ColDef(rawID: "genre", title: L10n.string("Genre"), min: 60, ideal: 120, max: 2000, sortKey: "genre"),
-        ColDef(rawID: "duration", title: L10n.string("Length"), min: 48, ideal: 60, max: 72, sortKey: "duration"),
-        ColDef(rawID: "trackNum", title: L10n.string("Track"), min: 28, ideal: 40, max: 56, sortKey: "trackNum"),
-        ColDef(rawID: "bitrate", title: L10n.string("Bitrate"), min: 56, ideal: 72, max: 96, sortKey: "bitrate", hidden: true),
+        ColDef(
+            rawID: "duration",
+            title: L10n.string("Length"),
+            min: 48,
+            ideal: 60,
+            max: 72,
+            sortKey: "duration",
+            alignment: .right
+        ),
+        ColDef(
+            rawID: "trackNum",
+            title: L10n.string("Track"),
+            min: 28,
+            ideal: 40,
+            max: 56,
+            sortKey: "trackNum",
+            alignment: .right
+        ),
+        ColDef(
+            rawID: "bitrate",
+            title: L10n.string("Bitrate"),
+            min: 56,
+            ideal: 72,
+            max: 96,
+            sortKey: "bitrate",
+            hidden: true,
+            alignment: .right
+        ),
         ColDef(rawID: "starred", title: "\u{2605}", min: 24, ideal: 32, max: 40, sortKey: "starred"),
     ]
 
@@ -261,6 +296,7 @@ struct JellyfinSongTable: NSViewRepresentable {
             let col = NSTableColumn(identifier: colID)
             col.title = def.title
             col.headerCell.title = def.title
+            col.headerCell.alignment = def.alignment
             col.headerCell.setAccessibilityLabel(def.title)
             col.minWidth = def.min
             col.width = def.ideal

@@ -86,6 +86,10 @@ final class JellyfinSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
         guard tableView.selectedRowIndexes != IndexSet(integer: index) else { return }
         tableView.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
         tableView.scrollRowToVisible(index)
+        TableAppearance.refreshNowPlayingRows(in: tableView) { row in
+            guard let id = self.dataSource?.itemIdentifier(forRow: row) else { return false }
+            return id == rowID
+        }
     }
 
     /// Drag payload for a row, used to drag a streamed song into the queue.
@@ -110,9 +114,43 @@ final class JellyfinSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
         let cellID = NSUserInterfaceItemIdentifier("jTextCell.\(colID)")
         let cell = TableCells.text(cellID, in: tableView)
         cell.textField?.stringValue = self.displayValue(colID: colID, row: row)
-        cell.textField?.textColor = colID == "jcol.starred" && row.starred ? .systemYellow : .labelColor
+        if colID == "jcol.starred" {
+            cell.textField?.textColor = row.starred ? .systemYellow : .labelColor
+        } else {
+            let isNowPlaying = row.id == self.parent.nowPlayingRowID
+            TableAppearance.styleTextCell(
+                cell,
+                baseFont: NSFont.preferredFont(forTextStyle: .body),
+                role: Self.textRole(for: colID),
+                alignment: Self.textAlignment(for: colID),
+                isNowPlaying: isNowPlaying
+            )
+        }
         cell.setAccessibilityLabel(self.accessibilityText(colID: colID, column: column, row: row, cell: cell))
         return cell
+    }
+
+    private static func textRole(for colID: String) -> TableAppearance.TextColumnRole {
+        switch colID {
+        case "jcol.title":
+            .primary
+
+        case "jcol.year", "jcol.duration", "jcol.trackNum", "jcol.bitrate":
+            .numeric
+
+        default:
+            .secondary
+        }
+    }
+
+    private static func textAlignment(for colID: String) -> NSTextAlignment {
+        switch colID {
+        case "jcol.year", "jcol.duration", "jcol.trackNum", "jcol.bitrate":
+            .right
+
+        default:
+            .left
+        }
     }
 
     private func accessibilityText(colID: String, column: NSTableColumn, row: JellyfinSongTableRow, cell: NSTableCellView) -> String {
@@ -124,9 +162,11 @@ final class JellyfinSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
 
     private func artCell(for row: JellyfinSongTableRow, in tableView: NSTableView) -> NSView {
         let cell = TableCells.coverArt(NSUserInterfaceItemIdentifier("jArtCell"), in: tableView)
+        let artKey = row.song.coverArtID.map { "\(row.serverID.uuidString):\($0):\(row.song.coverArtTag ?? "")" }
         cell.configure(
             title: row.title,
             hasArt: row.song.coverArtID != nil,
+            artKey: artKey,
             load: CoverArtTableCell.jellyfinLoad(
                 provider: self.parent.coverArtProvider,
                 serverID: row.serverID,
@@ -197,16 +237,7 @@ final class JellyfinSongTableCoordinator: NSObject, NSTableViewDelegate, NSMenuD
     // MARK: NSTableViewDelegate
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        switch UserDefaults.standard.string(forKey: "appearance.rowDensity") {
-        case "compact":
-            22
-
-        case "spacious":
-            36
-
-        default:
-            28
-        }
+        TableAppearance.rowHeight(for: UserDefaults.standard.string(forKey: "appearance.rowDensity"))
     }
 
     // MARK: Sort

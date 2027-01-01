@@ -17,7 +17,6 @@ Modules/Library/Sources/Library/PlaylistIO/CueMarkerService.swift|let sheet = tr
 Modules/Library/Sources/Library/PlaylistIO/PlaylistImportService.swift|guard let roots = try? await libraryRoots.fetchAll() else { return unreadable }  # conservative: the unreadable list is returned unchanged
 
 # Contract-defined fallbacks in Persistence.
-Modules/Persistence/Sources/Persistence/Database.swift|guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else {  # invalid user regex matches nothing, by contract
 Modules/Persistence/Sources/Persistence/Internal/BookmarkBlob.swift|_ = try? URL(  # staleness probe by contract
 
 # Podcasts: a URL used only to word an error message.
