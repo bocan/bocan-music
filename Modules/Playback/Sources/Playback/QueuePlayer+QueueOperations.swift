@@ -293,10 +293,21 @@ public extension QueuePlayer {
                 artistNames[aid] = artist.name
             }
         }
+        let fetchedTracks = try await trackRepo.fetchByIDs(trackIDs)
+        var tracksByID: [Int64: Track] = [:]
+        tracksByID.reserveCapacity(fetchedTracks.count)
+        for track in fetchedTracks {
+            if let id = track.id {
+                tracksByID[id] = track
+            }
+        }
+
         var items: [QueueItem] = []
         items.reserveCapacity(trackIDs.count)
         for id in trackIDs {
-            let track = try await trackRepo.fetch(id: id)
+            guard let track = tracksByID[id] else {
+                throw PersistenceError.notFound(entity: "Track", id: id)
+            }
             let name = track.artistID.flatMap { artistNames[$0] }
             items.append(QueueItem.make(from: track, artistName: name))
         }
