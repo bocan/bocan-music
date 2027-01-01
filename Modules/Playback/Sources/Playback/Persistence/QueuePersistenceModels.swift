@@ -18,7 +18,13 @@ public struct RestoredQueue: Sendable {
     public let schemaWarning: String?
 }
 
-struct QueueCursorState: Codable, Sendable {
+struct QueueCursorState: Codable, Sendable, Equatable {
+    /// Identifies the full payload this cursor belongs to. A cursor that does
+    /// not match the current payload token is stale and must not be applied.
+    var queueToken: UUID?
+    /// Stable queue-item identity for the current item. Survives lenient
+    /// restore dropping unrelated items, unlike a raw array index.
+    var currentItemID: UUID?
     var currentIndex: Int?
     var repeatMode: RepeatMode
     var shuffleState: ShuffleState

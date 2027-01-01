@@ -122,6 +122,106 @@ struct QueuePersistenceCursorTests {
         #expect(restored.repeatMode == .one)
     }
 
+    private func restoreWithUnknownItems(
+        count: Int,
+        unknown: Set<Int>,
+        cursorIndex: Int,
+        currentItemID: UUID?
+    ) async throws -> (restored: RestoredQueue, items: [QueueItem]) {
+        let db = try await Database(location: .inMemory)
+        let persistence = QueuePersistence(database: db, debounce: .milliseconds(1))
+        let items = self.makeItems(count: count)
+
+        await persistence.scheduleSave(
+            items: items,
+            currentIndex: 0,
+            repeatMode: .off,
+            shuffleState: .off
+        )
+        await persistence.awaitPendingSaveForTesting()
+        await persistence.scheduleCursorSave(
+            currentItemID: currentItemID ?? items[cursorIndex].id,
+            currentIndex: cursorIndex,
+            repeatMode: .all,
+            shuffleState: .off
+        )
+        await persistence.awaitPendingSaveForTesting()
+
+        let repo = SettingsRepository(database: db)
+        let saved = try #require(try await repo.get(CursorAnyJSON.self, for: QueuePersistence.settingsKeyV2))
+        guard case var .object(payload) = saved, case var .array(rows) = payload["items"] else {
+            throw CursorTestError.unexpectedShape
+        }
+        for index in unknown {
+            guard case var .object(row) = rows[index], case var .object(source) = row["playableSource"] else { continue }
+            source["kind"] = .string("aKindFromTheFuture")
+            row["playableSource"] = .object(source)
+            rows[index] = .object(row)
+        }
+        payload["items"] = .array(rows)
+        try await repo.set(CursorAnyJSON.object(payload), for: QueuePersistence.settingsKeyV2)
+
+        let restored = try #require(await persistence.restore())
+        return (restored, items)
+    }
+
+    @Test("cursor current item ID survives lenient restore dropping an earlier item")
+    func cursorItemIDSurvivesDrop() async throws {
+        let result = try await self.restoreWithUnknownItems(
+            count: 4,
+            unknown: [1],
+            cursorIndex: 2,
+            currentItemID: nil
+        )
+        #expect(result.restored.items.map(\.trackID) == [0, 2, 3])
+        let index = try #require(result.restored.currentIndex)
+        #expect(result.restored.items[index].id == result.items[2].id)
+        #expect(result.restored.repeatMode == .all)
+    }
+
+    @Test("dropped current item maps through the cursor index to the next survivor")
+    func droppedCurrentMapsToNextSurvivor() async throws {
+        let result = try await self.restoreWithUnknownItems(
+            count: 4,
+            unknown: [2],
+            cursorIndex: 2,
+            currentItemID: nil
+        )
+        #expect(result.restored.items.map(\.trackID) == [0, 1, 3])
+        #expect(result.restored.currentIndex == 2)
+        #expect(result.restored.items[2].id == result.items[3].id)
+    }
+
+    @Test("a cursor with a different queue token is ignored")
+    func staleCursorTokenIgnored() async throws {
+        let db = try await Database(location: .inMemory)
+        let persistence = QueuePersistence(database: db, debounce: .milliseconds(1))
+        let items = self.makeItems(count: 3)
+
+        await persistence.scheduleSave(
+            items: items,
+            currentIndex: 1,
+            repeatMode: .off,
+            shuffleState: .off
+        )
+        await persistence.awaitPendingSaveForTesting()
+
+        let stale = QueueCursorState(
+            queueToken: UUID(),
+            currentItemID: items[0].id,
+            currentIndex: 0,
+            repeatMode: .all,
+            shuffleState: .on(seed: 9)
+        )
+        let repo = SettingsRepository(database: db)
+        try await repo.set(stale, for: QueuePersistence.settingsKeyCursor)
+
+        let restored = try #require(await persistence.restore())
+        #expect(restored.currentIndex == 1)
+        #expect(restored.repeatMode == .off)
+        #expect(restored.shuffleState == .off)
+    }
+
     @Test("a later full save clears a previously written cursor")
     func fullSaveAfterCursorClearsIt() async throws {
         let db = try await Database(location: .inMemory)
@@ -158,5 +258,58 @@ struct QueuePersistenceCursorTests {
         let restored = try #require(await persistence.restore())
         #expect(restored.currentIndex == 1)
         #expect(restored.repeatMode == .one)
+    }
+}
+
+private enum CursorTestError: Error {
+    case unexpectedShape
+}
+
+private enum CursorAnyJSON: Codable {
+    case object([String: Self])
+    case array([Self])
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case null
+
+    init(from decoder: any Swift.Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .number(value)
+        } else if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode([Self].self) {
+            self = .array(value)
+        } else {
+            self = try .object(container.decode([String: Self].self))
+        }
+    }
+
+    func encode(to encoder: any Swift.Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case let .object(value):
+            try container.encode(value)
+
+        case let .array(value):
+            try container.encode(value)
+
+        case let .string(value):
+            try container.encode(value)
+
+        case let .number(value):
+            try container.encode(value)
+
+        case let .bool(value):
+            try container.encode(value)
+
+        case .null:
+            try container.encodeNil()
+        }
     }
 }

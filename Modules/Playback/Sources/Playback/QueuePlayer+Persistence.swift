@@ -12,10 +12,12 @@ extension QueuePlayer {
         for await change in stream {
             switch change {
             case .currentChanged, .repeatChanged, .stopAfterCurrentChanged:
+                let currentItemID = await queue.currentItem?.id
                 let currentIndex = await queue.currentIndex
                 let repeatMode = await queue.repeatMode
                 let shuffleState = await queue.shuffleState
                 await self.persistence.scheduleCursorSave(
+                    currentItemID: currentItemID,
                     currentIndex: currentIndex,
                     repeatMode: repeatMode,
                     shuffleState: shuffleState

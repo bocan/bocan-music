@@ -158,6 +158,9 @@ private struct QueuePayloadV2: Codable {
     /// field decode as `2` (the original v2 schema).  A future build that
     /// bumps this number will be detectable by downgraded builds.
     var version: Int
+    /// Matches the companion cursor record to this exact payload. Nil on old
+    /// v2 blobs; such blobs ignore any cursor key.
+    var queueToken: UUID?
     var items: [PersistedQueueItemV2]
     var currentIndex: Int?
     var repeatMode: RepeatMode
@@ -165,9 +168,12 @@ private struct QueuePayloadV2: Codable {
     /// Why each dropped item did not decode. Never written; filled only by
     /// the decoder, so `restore()` can log what the user lost.
     var droppedItemFailures: [String] = []
+    /// Decode-only survival mask for remapping a saved index through dropped
+    /// items. Never written.
+    var itemSurvived: [Bool] = []
 
     private enum CodingKeys: String, CodingKey {
-        case version, items, currentIndex, repeatMode, shuffleState
+        case version, queueToken, items, currentIndex, repeatMode, shuffleState
     }
 
     /// Forward-compatible decoder: `version` defaults to `2` so blobs written
@@ -178,11 +184,13 @@ private struct QueuePayloadV2: Codable {
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 2
+        self.queueToken = try c.decodeIfPresent(UUID.self, forKey: .queueToken)
         let lenient = try c.decode([LenientQueueItemV2].self, forKey: .items)
         self.items = lenient.compactMap(\.item)
         self.droppedItemFailures = lenient.compactMap(\.failure)
+        self.itemSurvived = lenient.map { $0.item != nil }
         let savedIndex = try c.decodeIfPresent(Int.self, forKey: .currentIndex)
-        self.currentIndex = Self.adjustedIndex(savedIndex, in: lenient.map { $0.item != nil })
+        self.currentIndex = Self.adjustedIndex(savedIndex, in: self.itemSurvived)
         self.repeatMode = try c.decode(RepeatMode.self, forKey: .repeatMode)
         self.shuffleState = try c.decode(ShuffleState.self, forKey: .shuffleState)
     }
@@ -197,14 +205,20 @@ private struct QueuePayloadV2: Codable {
         return survivorsBefore < survivorsTotal ? survivorsBefore : nil
     }
 
+    func adjustedIndex(for index: Int?) -> Int? {
+        Self.adjustedIndex(index, in: self.itemSurvived)
+    }
+
     init(
         version: Int,
+        queueToken: UUID? = nil,
         items: [PersistedQueueItemV2],
         currentIndex: Int?,
         repeatMode: RepeatMode,
         shuffleState: ShuffleState
     ) {
         self.version = version
+        self.queueToken = queueToken
         self.items = items
         self.currentIndex = currentIndex
         self.repeatMode = repeatMode
@@ -238,6 +252,7 @@ public actor QueuePersistence {
     private struct PendingFullSave {
         var items: [QueueItem]
         var cursor: QueueCursorState
+        var token: UUID
     }
 
     private let repo: SettingsRepository
@@ -249,6 +264,7 @@ public actor QueuePersistence {
     private var pendingCursorSave: QueueCursorState?
     private var pendingSaveTask: Task<Void, Never>?
     private var saveGeneration: UInt64 = 0
+    private var currentQueueToken = UUID()
     /// Tail of the background write chain. Every database write waits for the
     /// previous write, so full and cursor saves cannot finish out of order.
     private var writeTail: Task<Void, Never>?
@@ -269,13 +285,18 @@ public actor QueuePersistence {
         repeatMode: RepeatMode,
         shuffleState: ShuffleState
     ) {
+        let token = UUID()
+        self.currentQueueToken = token
         self.pendingFullSave = PendingFullSave(
             items: items,
             cursor: QueueCursorState(
+                queueToken: token,
+                currentItemID: nil,
                 currentIndex: currentIndex,
                 repeatMode: repeatMode,
                 shuffleState: shuffleState
-            )
+            ),
+            token: token
         )
         self.pendingCursorSave = nil
         self.schedulePendingFlush()
@@ -285,11 +306,14 @@ public actor QueuePersistence {
     /// `repeatMode`, `shuffleState`) when the item array is unchanged (~64 B
     /// instead of re-encoding up to 50k items into JSON on every track advance).
     public func scheduleCursorSave(
+        currentItemID: UUID? = nil,
         currentIndex: Int?,
         repeatMode: RepeatMode,
         shuffleState: ShuffleState
     ) {
         let cursor = QueueCursorState(
+            queueToken: self.currentQueueToken,
+            currentItemID: currentItemID,
             currentIndex: currentIndex,
             repeatMode: repeatMode,
             shuffleState: shuffleState
@@ -324,7 +348,7 @@ public actor QueuePersistence {
         if let full = self.pendingFullSave {
             self.pendingFullSave = nil
             self.pendingCursorSave = nil
-            self.enqueueWrite(self.fullSaveOperation(items: full.items, cursor: full.cursor))
+            self.enqueueWrite(self.fullSaveOperation(items: full.items, cursor: full.cursor, token: full.token))
         } else if let cursor = self.pendingCursorSave {
             self.pendingCursorSave = nil
             self.enqueueWrite(self.cursorSaveOperation(cursor))
@@ -341,7 +365,8 @@ public actor QueuePersistence {
 
     private func fullSaveOperation(
         items: [QueueItem],
-        cursor: QueueCursorState
+        cursor: QueueCursorState,
+        token: UUID
     ) -> @Sendable () async -> Void {
         let repo = self.repo
         let log = self.log
@@ -350,6 +375,7 @@ public actor QueuePersistence {
             let slimItems = items.map { PersistedQueueItemV2(from: $0) }
             let payload = QueuePayloadV2(
                 version: QueuePersistence.currentSchemaVersion,
+                queueToken: token,
                 items: slimItems,
                 currentIndex: cursor.currentIndex,
                 repeatMode: cursor.repeatMode,
@@ -439,6 +465,7 @@ public actor QueuePersistence {
                 "firstError": payload.droppedItemFailures[0],
             ])
         }
+        self.currentQueueToken = payload.queueToken ?? UUID()
         var currentIndex = payload.currentIndex
         var repeatMode = payload.repeatMode
         var shuffleState = payload.shuffleState
@@ -447,13 +474,23 @@ public actor QueuePersistence {
                 QueueCursorState.self,
                 for: Self.settingsKeyCursor
             ) {
-                if let idx = cursor.currentIndex, items.indices.contains(idx) {
-                    currentIndex = idx
-                } else if cursor.currentIndex == nil {
-                    currentIndex = nil
+                if let payloadToken = payload.queueToken, cursor.queueToken == payloadToken {
+                    if let itemID = cursor.currentItemID,
+                       let index = items.firstIndex(where: { $0.id == itemID }) {
+                        currentIndex = index
+                    } else if let rawIndex = cursor.currentIndex {
+                        if let mapped = payload.adjustedIndex(for: rawIndex),
+                           items.indices.contains(mapped) {
+                            currentIndex = mapped
+                        }
+                    } else if cursor.currentItemID == nil {
+                        currentIndex = nil
+                    }
+                    repeatMode = cursor.repeatMode
+                    shuffleState = cursor.shuffleState
+                } else {
+                    self.log.debug("queue.restore.cursorStale", [:])
                 }
-                repeatMode = cursor.repeatMode
-                shuffleState = cursor.shuffleState
             }
         } catch {
             self.log.warning("queue.restore.cursorReadFailed", [
@@ -530,12 +567,16 @@ public actor QueuePersistence {
         repeatMode: RepeatMode,
         shuffleState: ShuffleState
     ) async {
+        let token = UUID()
+        self.currentQueueToken = token
         let cursor = QueueCursorState(
+            queueToken: token,
+            currentItemID: nil,
             currentIndex: currentIndex,
             repeatMode: repeatMode,
             shuffleState: shuffleState
         )
-        self.enqueueWrite(self.fullSaveOperation(items: items, cursor: cursor))
+        self.enqueueWrite(self.fullSaveOperation(items: items, cursor: cursor, token: token))
         await self.writeTail?.value
     }
 }
