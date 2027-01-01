@@ -53,7 +53,12 @@ BUNDLE_ID = "io.cloudcauldron.bocan"
 LIBRARY_DB = os.path.expanduser("~/Library/Application Support/Bocan/library.sqlite")
 # The queue the app restores at launch: a JSON blob in the settings table.
 # Removing the row is what the app itself does to clear its queue.
-QUEUE_KEYS = ("playback.queue.v2", "playback.queue.v1")
+QUEUE_KEYS = (
+    "playback.queue.v2",
+    "playback.queue.cursor.v3",
+    "playback.queue.cursor.v2",
+    "playback.queue.v1",
+)
 
 pyautogui.FAILSAFE = True  # slam the cursor into a corner to abort
 GLIDE = pyautogui.easeInOutQuad

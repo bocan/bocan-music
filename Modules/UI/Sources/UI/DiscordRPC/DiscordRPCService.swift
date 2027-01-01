@@ -12,6 +12,7 @@ public actor DiscordRPCService {
     private let burstWindow: TimeInterval
     private let debounceDuration: Duration
     private let now: @Sendable () -> Date
+    private let debounceSleep: @Sendable (Duration) async throws -> Void
     private let log = AppLogger.make(.ui)
 
     private var enabled = false
@@ -38,7 +39,8 @@ public actor DiscordRPCService {
         pid: Int32 = ProcessInfo.processInfo.processIdentifier,
         burstWindow: TimeInterval = 1.0,
         debounceDuration: Duration = .milliseconds(350),
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        debounceSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.transport = transport
         self.artworkResolver = artworkResolver
@@ -46,6 +48,7 @@ public actor DiscordRPCService {
         self.burstWindow = burstWindow
         self.debounceDuration = debounceDuration
         self.now = now
+        self.debounceSleep = debounceSleep
     }
 
     /// Returns the service's current connection and configuration status.
@@ -142,8 +145,13 @@ public actor DiscordRPCService {
         }
 
         let delay = self.debounceDuration
+        let sleep = self.debounceSleep
         self.pendingDebounceTask = Task { [weak self] in
-            try? await Task.sleep(for: delay)
+            do {
+                try await sleep(delay)
+            } catch {
+                return
+            }
             guard !Task.isCancelled else { return }
             await self?.flushNow()
         }

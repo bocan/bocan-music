@@ -1,4 +1,5 @@
 import Accelerate
+import AudioEngineKernels
 import Foundation
 
 // MARK: - EBUR128
@@ -6,17 +7,24 @@ import Foundation
 /// EBU R128 / ITU-R BS.1770-4 loudness measurement.
 ///
 /// Implements:
-/// - K-weighting pre-filter (two cascaded biquad stages).
-/// - Mean-square over 400 ms windows with 75% overlap (100 ms hop).
+/// - K-weighting pre-filter (two cascaded biquad stages in Double precision).
+/// - Mean-square over 400 ms windows with 75% overlap (100 ms hop), computed
+///   in O(1) per block from a sliding sum of 4 consecutive 100 ms hop sums.
 /// - Absolute gating threshold: −70 LUFS.
 /// - Relative gating threshold: −10 LU below the ungated mean.
 /// - Integrated loudness in LUFS.
-/// - True-peak estimation via 4× oversampling (linear interpolation).
+/// - True-peak estimation equivalent to 4× linear-interpolated oversampling.
+///
+/// **Mathematical proof for true-peak**:
+/// Linear interpolation `f(t) = (1 - t) * a + t * b` for `t in [0, 1]` is a
+/// convex combination of adjacent samples `a` and `b`. Because `|.|` is convex
+/// (triangle inequality: `|(1 - t) * a + t * b| <= (1 - t) * |a| + t * |b| <= max(|a|, |b|)`),
+/// the maximum of `|f(t)|` over every closed segment `[x[i], x[i + 1]]` is
+/// attained at an endpoint. Therefore 4× linear-interpolated true-peak is
+/// mathematically identical to `max_i |samples[i]|`.
 ///
 /// **K-weighting filter coefficients** are derived from ITU-R BS.1770-4 Annex 1,
 /// validated against the EBU Tech Doc 3341 reference implementation (`libebur128`).
-/// Coefficients at 48 kHz are pinned below; other sample rates are computed via
-/// the bilinear transform formulas embedded in `kWeightCoefficients(sampleRate:)`.
 ///
 /// Reference: EBU Tech 3341 (2011 / 2020 update), ITU-R BS.1770-4 (2015).
 public struct EBUR128: Sendable {
@@ -31,24 +39,165 @@ public struct EBUR128: Sendable {
         public let blockCount: Int
     }
 
-    // MARK: - Types
+    // MARK: - Streaming measurement (O(1) PCM memory)
 
-    /// One 100 ms analysis block accumulator.
-    private struct BlockAccumulator {
-        var sumL: Double = 0
-        var sumR: Double = 0
-        var sampleCount = 0
-    }
+    /// Incremental stereo EBU R128 loudness meter.
+    ///
+    /// Processes arbitrarily long audio streams in O(1) PCM buffer memory,
+    /// storing only K-weighting filter state and one `Double` per 100 ms hop
+    /// (80 bytes per second of audio).
+    public struct Stream: Sendable {
+        public let sampleRate: Double
+        private let hopSamples: Int
+        private let blockSamples: Int
+        private var coeffs: BocanEBUR128Coeffs
 
-    /// Biquad IIR state for one channel.
-    private struct BiquadState {
-        var x1: Double = 0, x2: Double = 0
-        var y1: Double = 0, y2: Double = 0
+        // Cascaded DF2T filter states (Stage 1: s1/s2, Stage 2: t1/t2).
+        private var s1L: Double = 0
+        private var s2L: Double = 0
+        private var s1R: Double = 0
+        private var s2R: Double = 0
+        private var t1L: Double = 0
+        private var t2L: Double = 0
+        private var t1R: Double = 0
+        private var t2R: Double = 0
+
+        private var hopSums: [Double] = []
+        private var currentHopSum: Double = 0
+        private var currentHopCount = 0
+        private var totalSum: Double = 0
+        public private(set) var totalSamples = 0
+        private var peakL: Float = 0
+        private var peakR: Float = 0
+
+        public init(sampleRate: Double) {
+            let hop = max(1, Int((sampleRate * 0.1).rounded()))
+            self.sampleRate = sampleRate
+            self.hopSamples = hop
+            // Keep the 400 ms block exactly four 100 ms hops so the sliding sum
+            // stays exact at every sample rate, including rates that round differently.
+            self.blockSamples = hop * 4
+            self.coeffs = EBUR128.makeNativeCoeffs(sampleRate: sampleRate)
+        }
+
+        /// Hint the expected total frame count to avoid resizing `hopSums`.
+        public mutating func reserveCapacity(frames: Int) {
+            guard frames > 0 else { return }
+            self.hopSums.reserveCapacity(frames / self.hopSamples + 1)
+        }
+
+        /// Feed a chunk of stereo PCM samples. `left.count` must equal `right.count`.
+        /// For mono audio, pass the same buffer for both `left` and `right`.
+        public mutating func append(left: UnsafeBufferPointer<Float>, right: UnsafeBufferPointer<Float>) {
+            precondition(left.count == right.count, "Channel buffers must match in length")
+            let count = left.count
+            guard count > 0, let lb = left.baseAddress, let rb = right.baseAddress else { return }
+
+            var idx = 0
+            let hop = self.hopSamples
+            while idx < count {
+                let take = min(count - idx, hop - self.currentHopCount)
+                var sumSqL: Double = 0
+                var sumSqR: Double = 0
+                BocanEBUR128ProcessChunk(
+                    lb.advanced(by: idx),
+                    rb.advanced(by: idx),
+                    UInt32(take),
+                    &self.coeffs,
+                    &self.s1L,
+                    &self.s2L,
+                    &self.s1R,
+                    &self.s2R,
+                    &self.t1L,
+                    &self.t2L,
+                    &self.t1R,
+                    &self.t2R,
+                    &sumSqL,
+                    &sumSqR,
+                    &self.peakL,
+                    &self.peakR
+                )
+                let pairSum = sumSqL + sumSqR
+                self.currentHopSum += pairSum
+                self.totalSum += pairSum
+                self.currentHopCount += take
+                self.totalSamples += take
+                idx += take
+
+                if self.currentHopCount == hop {
+                    self.hopSums.append(self.currentHopSum)
+                    self.currentHopSum = 0
+                    self.currentHopCount = 0
+                }
+            }
+        }
+
+        /// Feed a chunk of stereo PCM sample arrays.
+        public mutating func append(leftSamples: [Float], rightSamples: [Float]) {
+            leftSamples.withUnsafeBufferPointer { lp in
+                rightSamples.withUnsafeBufferPointer { rp in
+                    self.append(left: lp, right: rp)
+                }
+            }
+        }
+
+        /// Finalize the measurement and compute gated integrated loudness and true peak.
+        public func finalize() -> Result {
+            guard self.totalSamples > 0 else {
+                return Result(integratedLUFS: -70.0, truePeakLinear: 0, blockCount: 0)
+            }
+            let absoluteThreshold = pow(10.0, (-70.0 + 0.691) / 10.0)
+            let peak = Double(max(self.peakL, self.peakR))
+            if self.totalSamples < self.blockSamples {
+                let ms = self.totalSum / (2.0 * Double(self.totalSamples))
+                guard ms >= absoluteThreshold else {
+                    return Result(integratedLUFS: -70.0, truePeakLinear: peak, blockCount: 0)
+                }
+                return Result(integratedLUFS: -0.691 + 10.0 * log10(ms), truePeakLinear: peak, blockCount: 1)
+            }
+            guard self.hopSums.count >= 4 else {
+                return Result(integratedLUFS: -70.0, truePeakLinear: peak, blockCount: 0)
+            }
+
+            let invBlock = 1.0 / (2.0 * Double(self.blockSamples))
+            let ungated = self.gatePass(threshold: absoluteThreshold, invBlock: invBlock)
+            guard ungated.blockCount > 0 else {
+                return Result(integratedLUFS: -70.0, truePeakLinear: peak, blockCount: 0)
+            }
+            let relativeThreshold = (ungated.sum / Double(ungated.blockCount)) * 0.1
+            let gated = self.gatePass(threshold: max(absoluteThreshold, relativeThreshold), invBlock: invBlock)
+            guard gated.blockCount > 0 else {
+                return Result(integratedLUFS: -70.0, truePeakLinear: peak, blockCount: 0)
+            }
+            let lufs = -0.691 + 10.0 * log10(gated.sum / Double(gated.blockCount))
+            return Result(integratedLUFS: lufs, truePeakLinear: peak, blockCount: gated.blockCount)
+        }
+
+        private func gatePass(threshold: Double, invBlock: Double) -> (sum: Double, blockCount: Int) {
+            var total = 0.0
+            var kept = 0
+            var windowSum = self.hopSums[0] + self.hopSums[1] + self.hopSums[2] + self.hopSums[3]
+            let firstMS = windowSum * invBlock
+            if firstMS >= threshold {
+                total += firstMS
+                kept += 1
+            }
+            for i in 4 ..< self.hopSums.count {
+                windowSum += self.hopSums[i] - self.hopSums[i - 4]
+                let ms = windowSum * invBlock
+                if ms >= threshold {
+                    total += ms
+                    kept += 1
+                }
+            }
+            return (total, kept)
+        }
     }
 
     // MARK: - K-weighting coefficients
 
-    /// Compute K-weighting biquad coefficients for a given sample rate.
+    /// Compute K-weighting biquad coefficients for a given sample rate and
+    /// precompute the 2-sample state-space lookahead matrices.
     ///
     /// Two cascaded stages:
     /// - Stage 1: pre-filter (high-shelf, head diffraction effect, ~+4 dB above 1.5 kHz).
@@ -60,10 +209,8 @@ public struct EBUR128: Sendable {
     /// |-------|---------------|---------------|--------------|---------------|--------------|
     /// |   1   | +1.53512486   | -2.69169619   | +1.19839281  | -1.69065929   | +0.73248077  |
     /// |   2   | +1.0          | -2.0          | +1.0         | -1.99004745   | +0.99007225  |
-    private static func kWeightCoefficients(sampleRate fs: Double)
-        -> (stage1: (b: [Double], a: [Double]), stage2: (b: [Double], a: [Double])) {
-        // Stage 1 — high-shelf at f₀ = 1681.74 Hz, gain Vh = 1.584864, Q = 0.7071
-        //   Derived analytically; pinned at 48 kHz against libebur128 reference.
+    private static func makeNativeCoeffs(sampleRate fs: Double) -> BocanEBUR128Coeffs {
+        // Stage 1: high-shelf at f0 = 1681.97 Hz, gain Vh = 1.584893, Q = 0.7071
         let f0s1 = 1681.974_450_955_533
         let vh = 1.584_893_192_461_114 // 10^(3.999_843_853_973_347 / 20)
         let vb = pow(vh, 0.4996_116_095_109_7)
@@ -76,7 +223,7 @@ public struct EBUR128: Sendable {
         let a1s1 = 2.0 * (ks1 * ks1 - 1.0) / as1Denom
         let a2s1 = (1.0 - ks1 / 0.7071_067_811_865_5 + ks1 * ks1) / as1Denom
 
-        // Stage 2 — Butterworth high-pass at f₀ = 38.13 Hz
+        // Stage 2: Butterworth high-pass at f0 = 38.13 Hz
         let f0s2 = 38.134_510_787_970_75
         let w0s2 = 2.0 * .pi * f0s2 / fs
         let ks2 = tan(w0s2 / 2.0)
@@ -87,25 +234,21 @@ public struct EBUR128: Sendable {
         let a1s2 = 2.0 * (ks2 * ks2 - 1.0) / as2Denom
         let a2s2 = (1.0 - ks2 / 0.7071_067_811_865_5 + ks2 * ks2) / as2Denom
 
-        return (
-            stage1: (b: [b0s1, b1s1, b2s1], a: [a1s1, a2s1]),
-            stage2: (b: [b0s2, b1s2, b2s2], a: [a1s2, a2s2])
+        var native = BocanEBUR128Coeffs()
+        BocanEBUR128InitCoeffs(
+            &native,
+            b0s1,
+            b1s1,
+            b2s1,
+            a1s1,
+            a2s1,
+            b0s2,
+            b1s2,
+            b2s2,
+            a1s2,
+            a2s2
         )
-    }
-
-    // MARK: - Biquad processing
-
-    /// Apply a single biquad IIR section (Direct Form II Transposed).
-    private static func biquad(
-        input: Double,
-        b: [Double],
-        aCoeffs: [Double],
-        state: inout BiquadState
-    ) -> Double {
-        let y = b[0] * input + state.x1
-        state.x1 = b[1] * input - aCoeffs[0] * y + state.x2
-        state.x2 = b[2] * input - aCoeffs[1] * y
-        return y
+        return native
     }
 
     // MARK: - Public API
@@ -123,143 +266,12 @@ public struct EBUR128: Sendable {
         sampleRate: Double
     ) -> Result {
         precondition(leftSamples.count == rightSamples.count, "Channel arrays must match in length")
-
-        // Empty input → return the floor result rather than crashing in any of the
-        // downstream loops (block analysis, K-weighting, true-peak interpolation).
         guard !leftSamples.isEmpty else {
             return Result(integratedLUFS: -70.0, truePeakLinear: 0, blockCount: 0)
         }
-
-        let coeffs = self.kWeightCoefficients(sampleRate: sampleRate)
-
-        // K-weight both channels
-        let (weightedL, weightedR) = self.applyKWeighting(
-            left: leftSamples,
-            right: rightSamples,
-            coeffs: coeffs,
-            sampleRate: sampleRate
-        )
-
-        // Mean-square power over 400 ms blocks (75% overlap → 100 ms hop)
-        let blockSamples = Int((sampleRate * 0.4).rounded()) // 400 ms
-        let hopSamples = Int((sampleRate * 0.1).rounded()) // 100 ms
-
-        var blockMeanSquares: [Double] = []
-        if weightedL.count < blockSamples {
-            // Shorter than one gating block. BS.1770 leaves that undefined,
-            // and "no block" used to read as the -70 LUFS floor, which
-            // ReplayGain turned into a +52 dB track gain for any jingle or
-            // sound effect (#526). Measure the whole input as its one block:
-            // a real level for a short file, and the same gates as any other.
-            blockMeanSquares.append(self.meanSquare(weightedL[...], weightedR[...]))
-        } else {
-            var i = 0
-            while i + blockSamples <= weightedL.count {
-                blockMeanSquares.append(self.meanSquare(
-                    weightedL[i ..< i + blockSamples],
-                    weightedR[i ..< i + blockSamples]
-                ))
-                i += hopSamples
-            }
-        }
-
-        // Absolute gate: −70 LUFS ≡ 10^((−70 + 0.691) / 10) mean-square
-        let absoluteThreshold = pow(10.0, (-70.0 + 0.691) / 10.0)
-        let absGated = blockMeanSquares.filter { $0 >= absoluteThreshold }
-
-        // Relative gate: −10 LU below the ungated mean power
-        let ungatedMean = absGated.isEmpty ? 0 : absGated.reduce(0, +) / Double(absGated.count)
-        let relativeThreshold = ungatedMean * pow(10.0, -10.0 / 10.0)
-        let relGated = absGated.filter { $0 >= relativeThreshold }
-
-        let integratedLUFS: Double
-        if relGated.isEmpty {
-            integratedLUFS = -70.0
-        } else {
-            let mean = relGated.reduce(0, +) / Double(relGated.count)
-            integratedLUFS = -0.691 + 10.0 * log10(mean)
-        }
-
-        // True peak via 4× oversampling on the ORIGINAL signal (pre-K-weighting),
-        // per ITU-R BS.1770-4 §5: true peak and loudness are independent measurements.
-        let peak = self.truePeak(left: leftSamples, right: rightSamples)
-
-        return Result(
-            integratedLUFS: integratedLUFS,
-            truePeakLinear: peak,
-            blockCount: relGated.count
-        )
-    }
-
-    // MARK: - Private helpers
-
-    /// The mean of the two channels' mean-square power over one block.
-    private static func meanSquare(_ left: ArraySlice<Float>, _ right: ArraySlice<Float>) -> Double {
-        let count = Double(max(left.count, 1))
-        let msL = left.reduce(0.0) { $0 + Double($1) * Double($1) } / count
-        let msR = right.reduce(0.0) { $0 + Double($1) * Double($1) } / count
-        return (msL + msR) / 2.0
-    }
-
-    private static func applyKWeighting(
-        left: [Float],
-        right: [Float],
-        coeffs: (stage1: (b: [Double], a: [Double]), stage2: (b: [Double], a: [Double])),
-        sampleRate: Double
-    ) -> ([Float], [Float]) {
-        let n = left.count
-        var outL = [Float](repeating: 0, count: n)
-        var outR = [Float](repeating: 0, count: n)
-
-        var s1L = BiquadState(), s2L = BiquadState()
-        var s1R = BiquadState(), s2R = BiquadState()
-
-        for i in 0 ..< n {
-            let l = Double(left[i])
-            let r = Double(right[i])
-            let wL1 = self.biquad(input: l, b: coeffs.stage1.b, aCoeffs: coeffs.stage1.a, state: &s1L)
-            let wL2 = self.biquad(input: wL1, b: coeffs.stage2.b, aCoeffs: coeffs.stage2.a, state: &s2L)
-            let wR1 = self.biquad(input: r, b: coeffs.stage1.b, aCoeffs: coeffs.stage1.a, state: &s1R)
-            let wR2 = self.biquad(input: wR1, b: coeffs.stage2.b, aCoeffs: coeffs.stage2.a, state: &s2R)
-            outL[i] = Float(wL2)
-            outR[i] = Float(wR2)
-        }
-        return (outL, outR)
-    }
-
-    /// 4× oversampled true-peak estimation using linear interpolation.
-    ///
-    /// Inserts 3 interpolated samples between each pair of adjacent samples and
-    /// finds the maximum absolute value. Simple but within 0.1 dB of an ideal
-    /// sinc-based oversampler for music content (ITU-R BS.1770-4 §5.3).
-    private static func truePeak(left: [Float], right: [Float]) -> Double {
-        let factor = 4
-        var peak: Double = 0
-
-        func maxInterpolated(_ samples: [Float]) {
-            let n = samples.count
-            guard n > 0 else { return }
-            if n == 1 {
-                peak = Swift.max(peak, Swift.abs(Double(samples[0])))
-                return
-            }
-            for i in 0 ..< n - 1 {
-                for k in 0 ..< factor {
-                    let t = Double(k) / Double(factor)
-                    let interp = Double(samples[i]) * (1 - t) + Double(samples[i + 1]) * t
-                    let abs = Swift.abs(interp)
-                    if abs > peak {
-                        peak = abs
-                    }
-                }
-            }
-            if let last = samples.last {
-                peak = Swift.max(peak, Swift.abs(Double(last)))
-            }
-        }
-
-        maxInterpolated(left)
-        maxInterpolated(right)
-        return peak
+        var stream = Stream(sampleRate: sampleRate)
+        stream.reserveCapacity(frames: leftSamples.count)
+        stream.append(leftSamples: leftSamples, rightSamples: rightSamples)
+        return stream.finalize()
     }
 }

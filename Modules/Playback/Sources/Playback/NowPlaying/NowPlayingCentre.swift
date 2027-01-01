@@ -1,12 +1,14 @@
 import AppKit
 import Foundation
+import ImageIO
 import MediaPlayer
 import Observability
 import Persistence
+import UniformTypeIdentifiers
 
 // MARK: - ArtworkPayload
 
-private struct ArtworkPayload {
+struct ArtworkPayload: Sendable {
     let data: Data
     let boundsSize: CGSize
 }
@@ -165,15 +167,12 @@ public final class NowPlayingCentre {
         guard let path else { return }
 
         Task { [weak self] in
-            // Keep file I/O and image inspection off the main thread. Only
-            // Sendable value types cross back to the main actor.
+            // Keep file I/O and downsampling off the main thread. Downsampling
+            // once to <=512px keeps MPNowPlayingInfoCenter artwork to
+            // ~60–150 KB instead of retaining multi-MB covers and decoding 36 MB
+            // full-res RGBA bitmaps on every MediaPlayer query.
             let payload = await Task.detached(priority: .utility) { () -> ArtworkPayload? in
-                guard let data = FileManager.default.contents(atPath: path),
-                      !data.isEmpty,
-                      let image = NSImage(data: data) else {
-                    return nil
-                }
-                return ArtworkPayload(data: data, boundsSize: image.size)
+                Self.makeArtworkPayload(forPath: path)
             }.value
 
             guard let self else { return }
@@ -193,6 +192,60 @@ public final class NowPlayingCentre {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = current
             self.log.debug("nowplaying.artwork.set", ["path": path])
         }
+    }
+
+    /// Downsample and encode artwork for MPNowPlayingInfoCenter. PNG stays
+    /// lossless (including alpha), and any source with alpha preserves it by
+    /// encoding PNG; opaque JPEG output uses quality 0.85.
+    nonisolated static func makeArtworkPayload(forPath path: String) -> ArtworkPayload? {
+        let url = URL(fileURLWithPath: path) as CFURL
+        guard let source = CGImageSourceCreateWithURL(
+            url, [kCGImageSourceShouldCache: false] as CFDictionary
+        ) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 512,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        let sourceType = CGImageSourceGetType(source) as String?
+        let pathExtension = URL(fileURLWithPath: path).pathExtension.lowercased()
+        let hasAlpha = switch cg.alphaInfo {
+        case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly:
+            true
+
+        default:
+            false
+        }
+        let preservePNG = hasAlpha
+            || pathExtension == "png"
+            || sourceType == UTType.png.identifier
+        let utType: CFString = preservePNG
+            ? UTType.png.identifier as CFString
+            : UTType.jpeg.identifier as CFString
+        let outData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            outData,
+            utType,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        let properties: [CFString: Any] = preservePNG
+            ? [:]
+            : [kCGImageDestinationLossyCompressionQuality: 0.85]
+        CGImageDestinationAddImage(dest, cg, properties as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return ArtworkPayload(
+            data: outData as Data,
+            boundsSize: CGSize(width: cg.width, height: cg.height)
+        )
     }
 
     /// MediaPlayer invokes this callback on its private access queue. Building

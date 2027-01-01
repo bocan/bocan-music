@@ -164,6 +164,26 @@ struct SmartPlaylistServiceObserveSnapshotTests: SmartPlaylistServiceFixtures {
         #expect(Set(ids) == Set([trackA, trackB]))
     }
 
+    @Test func snapshotPreservesCompiledSortOrder() async throws {
+        let db = try await makeDatabase()
+        let svc = self.makeService(db: db)
+        let zulu = try await insertTrack(in: db, fileURL: "file:///z.mp3", title: "Zulu")
+        let alpha = try await insertTrack(in: db, fileURL: "file:///a.mp3", title: "Alpha")
+        let middle = try await insertTrack(in: db, fileURL: "file:///m.mp3", title: "Middle")
+
+        let criteria = SmartCriterion.rule(.init(field: .playCount, comparator: .greaterThanOrEqual, value: .int(0)))
+        let sort = LimitSort(
+            sortDescriptors: [SmartSortDescriptor(key: .title, ascending: true)],
+            limit: nil,
+            liveUpdate: false
+        )
+        let playlist = try await svc.create(name: "Ordered Snapshot", criteria: criteria, limitSort: sort)
+        let pid = try #require(playlist.id)
+
+        let ids = try await svc.tracks(for: pid).compactMap(\.id)
+        #expect(ids == [alpha, middle, zulu])
+    }
+
     @Test func snapshotStableUntilRefreshedWhenSourceRowsChange() async throws {
         let db = try await makeDatabase()
         let svc = self.makeService(db: db)

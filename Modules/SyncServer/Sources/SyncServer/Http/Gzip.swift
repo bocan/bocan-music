@@ -1,5 +1,4 @@
 import Compression
-import Darwin
 import Foundation
 import zlib
 
@@ -11,13 +10,11 @@ enum Gzip {
     /// Returns `data` gzip-compressed, or `nil` if compression failed (the caller
     /// then serves the body uncompressed).
     ///
-    /// Streams raw DEFLATE via `compression_stream` in L2-resident 64 KiB chunks
-    /// into a tight growing buffer instead of pre-allocating 1.5× uncompressed
-    /// size (cutting peak RAM on 30 MB JSON manifests from ~45 MB to ~6 MB while
-    /// keeping identical throughput and zlib SIMD CRC-32).
+    /// Streams raw DEFLATE via `compression_stream` in 64 KiB chunks into a
+    /// growing buffer instead of pre-allocating 1.5 times the uncompressed size.
     static func compress(_ data: Data) -> Data? {
         if data.isEmpty {
-            // Header (10) + empty final DEFLATE stored block (2) + CRC (4) + ISIZE (4).
+            // Header (10) + empty final DEFLATE block (2) + CRC (4) + ISIZE (4).
             return Data([
                 0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
                 0x03, 0x00,

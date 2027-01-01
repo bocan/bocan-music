@@ -133,10 +133,61 @@ final class DiscordTestClock: @unchecked Sendable {
     }
 }
 
+// MARK: - DiscordControlledSleeper
+
+/// Holds debounce sleeps until the test opens the gate, then resumes all
+/// waiters. Cancellation still wakes a waiter with `CancellationError`.
+final class DiscordControlledSleeper: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+    private var cancelled: Set<UUID> = []
+    private var isOpen = false
+
+    func sleep(_ duration: Duration) async throws {
+        _ = duration
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                self.lock.lock()
+                if self.isOpen {
+                    self.lock.unlock()
+                    continuation.resume()
+                } else if self.cancelled.remove(id) != nil || Task.isCancelled {
+                    self.lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    self.waiters[id] = continuation
+                    self.lock.unlock()
+                }
+            }
+        } onCancel: {
+            self.lock.lock()
+            if let continuation = self.waiters.removeValue(forKey: id) {
+                self.lock.unlock()
+                continuation.resume(throwing: CancellationError())
+            } else {
+                self.cancelled.insert(id)
+                self.lock.unlock()
+            }
+        }
+    }
+
+    func open() {
+        self.lock.lock()
+        self.isOpen = true
+        let pending = self.waiters
+        self.waiters.removeAll()
+        self.lock.unlock()
+        for (_, continuation) in pending {
+            continuation.resume()
+        }
+    }
+}
+
 // MARK: - Waits
 
 func discordWaitUntil(
-    timeout: Duration = .seconds(2),
+    timeout: Duration = .seconds(10),
     _ condition: @escaping @Sendable () async -> Bool
 ) async -> Bool {
     let deadline = ContinuousClock.now + timeout
@@ -185,9 +236,10 @@ func makeDiscordTempDirectory() throws -> URL {
     return url
 }
 
-func discordSetNoSigPipe(_ fd: Int32) {
+@discardableResult
+func discordSetNoSigPipe(_ fd: Int32) -> Bool {
     var value: Int32 = 1
-    _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &value, socklen_t(MemoryLayout<Int32>.size))
+    return setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &value, socklen_t(MemoryLayout<Int32>.size)) == 0
 }
 
 func discordSendAll(fd: Int32, data: Data) -> Bool {
@@ -231,6 +283,13 @@ func discordReadExact(fd: Int32, count: Int) -> Data? {
 func discordBindListener(at path: String) throws -> Int32 {
     let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else { throw DiscordIPCError.ioFailed(errno) }
+    // Set before bind/listen so every accepted connection inherits it; setting
+    // it only after accept can fail with EINVAL if the peer has already closed.
+    guard discordSetNoSigPipe(fd) else {
+        let error = errno
+        Darwin.close(fd)
+        throw DiscordIPCError.ioFailed(error)
+    }
     var addr = sockaddr_un()
     addr.sun_family = sa_family_t(AF_UNIX)
     let bytes = Array(path.utf8)

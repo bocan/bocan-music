@@ -32,43 +32,6 @@ public actor FFmpegDecoder: Decoder {
         self.executor.asUnownedSerialExecutor()
     }
 
-    /// RAII owner of every FFmpeg C allocation the decoder makes.
-    ///
-    /// Cleanup contract (#295): each resource is parked on a property the
-    /// instant it's allocated, and every free in `deinit` is NULL-safe, so a
-    /// throw partway through construction still tears down cleanly. That's
-    /// why `openAndConfigure` assigns `ctx.codecCtx` *before* the throwing
-    /// `avcodec_open2` call. The one allocation not owned here until fully
-    /// built is the SWR resampler -- `buildSWR` frees it on its own throw
-    /// paths and only hands back a live pointer to park on `swrCtx`.
-    /// Internal, not private, so the seek in `FFmpegDecoder+Seek.swift` can
-    /// reach it.
-    final class FFContext {
-        var formatCtx: UnsafeMutablePointer<AVFormatContext>?
-        var codecCtx: UnsafeMutablePointer<AVCodecContext>?
-        var swrCtx: OpaquePointer?
-        var streamIndex: Int32 = -1
-        var packet: UnsafeMutablePointer<AVPacket>?
-        var frame: UnsafeMutablePointer<AVFrame>?
-
-        init() {
-            self.packet = av_packet_alloc()
-            self.frame = av_frame_alloc()
-        }
-
-        deinit {
-            // Order not significant: every free is NULL-safe, so this covers partial-alloc state.
-            av_packet_free(&packet)
-            av_frame_free(&frame)
-            var swr = swrCtx
-            swr_free(&swr)
-            var codec = codecCtx
-            avcodec_free_context(&codec)
-            var fmt = formatCtx
-            avformat_close_input(&fmt)
-        }
-    }
-
     // MARK: - Properties
 
     let ctx: FFContext
@@ -202,6 +165,8 @@ public actor FFmpegDecoder: Decoder {
 
     public func close() async {
         self.titleContinuation.finish()
+        self.residualBuffer.removeAll(keepingCapacity: false)
+        self.ctx.releaseSwrPlanes()
         self.log.debug("ffmpeg.decoder.closed", ["url": self.url.lastPathComponent])
     }
 }
@@ -420,16 +385,8 @@ extension FFmpegDecoder {
         guard nbSamples > 0 else { return [] }
         let channels = Int(self.outChannels)
         let outCount = nbSamples + 256
-        let byteCount = outCount * MemoryLayout<Float>.size
-        // One planar output buffer per channel the resampler emits (#522).
-        let planes = (0 ..< channels).map { _ in
-            UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 16)
-        }
-        defer {
-            for plane in planes {
-                plane.deallocate()
-            }
-        }
+        // Reuse persistent planar buffers on FFContext instead of malloc/free per frame.
+        let planes = self.ctx.ensureSwrPlanes(channels: channels, frames: outCount)
         var outPtrs: [UnsafeMutablePointer<UInt8>?] = planes.map { $0.assumingMemoryBound(to: UInt8.self) }
         let totalFrames: Int32 = outPtrs.withUnsafeMutableBufferPointer { ptr in
             let inData = unsafeBitCast(
@@ -442,14 +399,20 @@ extension FFmpegDecoder {
             throw AudioEngineError.decoderFailure(codec: "FFmpeg/swr", underlying: ffError(totalFrames))
         }
         let n = Int(totalFrames)
+        guard n > 0 else { return [] }
         let floats = planes.map { $0.assumingMemoryBound(to: Float.self) }
-        var result = [Float](repeating: 0, count: n * channels)
-        for i in 0 ..< n {
-            for c in 0 ..< channels {
-                result[i * channels + c] = floats[c][i]
+        return [Float](unsafeUninitializedCapacity: n * channels) { dst, initialized in
+            guard let base = dst.baseAddress else { initialized = 0
+                return
             }
+            for i in 0 ..< n {
+                let row = i * channels
+                for c in 0 ..< channels {
+                    base[row + c] = floats[c][i]
+                }
+            }
+            initialized = n * channels
         }
-        return result
     }
 
     func copyInterleaved(

@@ -97,11 +97,9 @@ static NSString *_Nullable tagStringToNS(const TagLib::String &s) {
 static NSString *_Nullable firstValue(const TagLib::PropertyMap &props,
                                       const char *key) {
     TagLib::String k(key);
-    if (props.contains(k)) {
-        const auto &list = props[k];
-        if (!list.isEmpty()) {
-            return tagStringToNS(list.front());
-        }
+    auto it = props.find(k);
+    if (it != props.end() && !it->second.isEmpty()) {
+        return tagStringToNS(it->second.front());
     }
     return nil;
 }
@@ -230,20 +228,21 @@ static double r128Gain(const TagLib::PropertyMap &props, const char *key) {
     tags.genre  = tagStringToNS(tag->genre());
     tags.comment = tagStringToNS(tag->comment());
     tags.year   = (NSInteger)tag->year();
+    // -----------------------------------------------------------------------
+    // PropertyMap (extended tags) — fetched once to avoid redundant C++ map
+    // constructions across date fallback and extended field lookups.
+    // -----------------------------------------------------------------------
+    const TagLib::PropertyMap props = fileRef.properties();
+
     // Raw date/year string (preserves values TagLib's numeric year() strips,
     // e.g. "1979-1980", "1974-05", ISO timestamps).
     {
-        NSString *d = firstValue(fileRef.properties(), "DATE");
-        if (!d) d = firstValue(fileRef.properties(), "ORIGINALDATE");
-        if (!d) d = firstValue(fileRef.properties(), "YEAR");
+        NSString *d = firstValue(props, "DATE");
+        if (!d) d = firstValue(props, "ORIGINALDATE");
+        if (!d) d = firstValue(props, "YEAR");
         tags.dateText = d;
     }
     tags.trackNumber = (NSInteger)tag->track();
-
-    // -----------------------------------------------------------------------
-    // PropertyMap (extended tags)
-    // -----------------------------------------------------------------------
-    TagLib::PropertyMap props = fileRef.properties();
 
     tags.albumArtist    = firstValue(props, "ALBUMARTIST");
     tags.isCompilation  = parseCompilation(props);

@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import SQLite3
 
 // MARK: - LibraryListeningReport
 
@@ -90,25 +91,13 @@ public extension LibraryStatsRepository {
     /// "Never got past the singles": highest played track number allowed.
     static let abandonedLeadingTracks = 3
 
-    /// Runs every listening-behaviour query in one read transaction.
+    /// Runs every listening-behaviour query in one read transaction using a
+    /// single `sqlite3_step` scan of `imported_listens` and one scan of
+    /// `tracks`.
     func fetchListeningBehaviour() async throws -> LibraryListeningReport {
         let cutoff = Int64(Date().timeIntervalSince1970) - Self.dormantCutoffSeconds
         return try await self.database.read { db in
-            let lifetimes = try Self.lifetimePlayCounts(db)
-            let skips = try Self.skipCandidates(db)
-            let dormant = try Self.dormantFavourites(db, cutoff: cutoff)
-            let abandoned = try Self.abandonedAlbums(db)
-            return LibraryListeningReport(
-                trackCount: lifetimes.count,
-                playedTrackCount: lifetimes.count { $0 > 0 },
-                giniCoefficient: Self.gini(lifetimes),
-                skipCandidateCount: skips.total,
-                skipCandidates: skips.examples,
-                dormantFavouriteCount: dormant.total,
-                dormantFavourites: dormant.examples,
-                abandonedAlbumCount: abandoned.total,
-                abandonedAlbums: abandoned.examples
-            )
+            try Self.computeListeningBehaviour(db, cutoff: cutoff)
         }
     }
 
@@ -128,152 +117,362 @@ public extension LibraryStatsRepository {
 }
 
 private extension LibraryStatsRepository {
-    /// Per-track matched-import aggregates, joined as `imports`.
-    /// A trusted literal fragment shared by the lifetime-aware queries.
-    static let importsJoin = """
-        LEFT JOIN (
-            SELECT track_id, COUNT(*) AS import_count, MAX(played_at) AS import_last
-            FROM imported_listens
-            WHERE track_id IS NOT NULL
-            GROUP BY track_id
-        ) AS imports ON imports.track_id = tracks.id
-    """
-
-    static func lifetimePlayCounts(_ db: GRDB.Database) throws -> [Int] {
-        try Int.fetchAll(db, sql: """
-            SELECT tracks.play_count + COALESCE(imports.import_count, 0)
-            FROM tracks
-            \(self.importsJoin)
-            WHERE tracks.disabled = 0
-        """)
+    struct ImportAgg {
+        var playCount = 0
+        var lastPlayedAt = Int64.min
     }
 
-    static func skipCandidates(
-        _ db: GRDB.Database
-    ) throws -> (total: Int, examples: [LibraryListeningReport.SkipCandidate]) {
-        let rows = try Row.fetchAll(
-            db,
-            sql: """
-            SELECT tracks.id AS id,
-                   tracks.title AS title,
-                   tracks.album_id AS album_id,
-                   albums.title AS album_title,
-                   tracks.play_count AS plays,
-                   tracks.skip_count AS skips,
-                   tracks.skip_after_seconds AS bail
-            FROM tracks
-            LEFT JOIN albums ON albums.id = tracks.album_id
-            WHERE tracks.disabled = 0
-              AND tracks.skip_count >= ?
-              AND tracks.skip_count > tracks.play_count
-            ORDER BY CAST(tracks.skip_count AS REAL) / (tracks.skip_count + tracks.play_count) DESC,
-                     tracks.skip_count DESC
-            """,
-            arguments: [Self.skipCandidateMinimumSkips]
-        )
-        let examples: [LibraryListeningReport.SkipCandidate] = rows
-            .prefix(LibraryHygieneReport.maxExamples)
-            .compactMap { row in
-                guard let id: Int64 = row["id"] else { return nil }
-                return LibraryListeningReport.SkipCandidate(
-                    id: id,
-                    trackTitle: row["title"] ?? "",
-                    albumID: row["album_id"],
-                    albumTitle: row["album_title"],
-                    playCount: row["plays"] ?? 0,
-                    skipCount: row["skips"] ?? 0,
-                    averageBailSeconds: row["bail"]
-                )
-            }
-        return (rows.count, examples)
+    struct SkipCandidateRaw {
+        let id: Int64
+        let playCount: Int
+        let skipCount: Int
+        let rate: Double
     }
 
-    static func dormantFavourites(
+    struct DormantCandidateRaw {
+        let id: Int64
+        let lifetime: Int
+        let lastAny: Int64
+    }
+
+    struct AlbumAbandonAgg {
+        var trackCount = 0
+        var maxDisc = Int.min
+        var maxTrackNumber = Int.min
+        var playedThrough: Int?
+    }
+
+    private struct BehaviourState {
+        let denseAlbumLimit: Int
+        var albumAggDense: [AlbumAbandonAgg]
+        var albumAggOverflow: [Int64: AlbumAbandonAgg] = [:]
+        let histSize = 1024
+        var playHistogram: [Int]
+        var highPlays: [Int] = []
+        var totalTracks = 0
+        var playedTracks = 0
+        var totalLifetimePlays = 0
+        var skipCandidates: [SkipCandidateRaw] = []
+        var dormantCandidates: [DormantCandidateRaw] = []
+
+        init(denseAlbumLimit: Int) {
+            self.denseAlbumLimit = denseAlbumLimit
+            self.albumAggDense = Array(repeating: AlbumAbandonAgg(), count: denseAlbumLimit)
+            self.playHistogram = Array(repeating: 0, count: 1024)
+        }
+    }
+
+    static func computeListeningBehaviour(
         _ db: GRDB.Database,
         cutoff: Int64
-    ) throws -> (total: Int, examples: [LibraryListeningReport.DormantFavourite]) {
-        let rows = try Row.fetchAll(
+    ) throws -> LibraryListeningReport {
+        let (importsDense, importsOverflow) = try Self.loadImportCounts(db)
+        let maxAlbumHint = try Self.maxRowID(db, table: "albums")
+        var state = BehaviourState(denseAlbumLimit: min(max(maxAlbumHint + 1, 64), 500_001))
+
+        try Self.forEachRow(
             db,
             sql: """
-            SELECT tracks.id AS id,
-                   tracks.title AS title,
-                   tracks.album_id AS album_id,
-                   albums.title AS album_title,
-                   tracks.play_count + COALESCE(imports.import_count, 0) AS lifetime,
-                   MAX(COALESCE(tracks.last_played_at, 0), COALESCE(imports.import_last, 0)) AS last_any
-            FROM tracks
-            \(self.importsJoin)
-            LEFT JOIN albums ON albums.id = tracks.album_id
-            WHERE tracks.disabled = 0
-              AND tracks.play_count + COALESCE(imports.import_count, 0) >= ?
-              AND MAX(COALESCE(tracks.last_played_at, 0), COALESCE(imports.import_last, 0)) > 0
-              AND MAX(COALESCE(tracks.last_played_at, 0), COALESCE(imports.import_last, 0)) < ?
-            ORDER BY lifetime DESC, last_any ASC
-            """,
-            arguments: [Self.dormantMinimumLifetimePlays, cutoff]
+            SELECT id, album_id, play_count, skip_count, last_played_at,
+                   track_number, disc_number
+            FROM tracks WHERE disabled = 0
+            """
+        ) { stmt in
+            Self.ingestBehaviourTrackRow(
+                stmt,
+                importsDense: importsDense,
+                importsOverflow: importsOverflow,
+                cutoff: cutoff,
+                state: &state
+            )
+        }
+
+        let skipExamples = try Self.resolveSkipCandidates(db, candidates: state.skipCandidates)
+        let dormantExamples = try Self.resolveDormantFavourites(db, candidates: state.dormantCandidates)
+        let abandoned = try Self.resolveAbandonedAlbums(db, dense: state.albumAggDense, overflow: state.albumAggOverflow)
+
+        return LibraryListeningReport(
+            trackCount: state.totalTracks,
+            playedTrackCount: state.playedTracks,
+            giniCoefficient: Self.computeGini(from: &state),
+            skipCandidateCount: state.skipCandidates.count,
+            skipCandidates: skipExamples,
+            dormantFavouriteCount: state.dormantCandidates.count,
+            dormantFavourites: dormantExamples,
+            abandonedAlbumCount: abandoned.total,
+            abandonedAlbums: abandoned.examples
         )
-        let examples: [LibraryListeningReport.DormantFavourite] = rows
-            .prefix(LibraryHygieneReport.maxExamples)
-            .compactMap { row in
-                guard let id: Int64 = row["id"] else { return nil }
-                return LibraryListeningReport.DormantFavourite(
-                    id: id,
-                    trackTitle: row["title"] ?? "",
-                    albumID: row["album_id"],
-                    albumTitle: row["album_title"],
-                    lifetimePlays: row["lifetime"] ?? 0,
-                    lastPlayedAt: row["last_any"] ?? 0
-                )
-            }
-        return (rows.count, examples)
     }
 
-    /// Single-disc albums only: "played through track N" has no honest
-    /// meaning across discs, and abandoned albums are rarely box sets.
-    static func abandonedAlbums(
-        _ db: GRDB.Database
-    ) throws -> (total: Int, examples: [LibraryListeningReport.AbandonedAlbum]) {
-        let rows = try Row.fetchAll(
+    private static func loadImportCounts(_ db: GRDB.Database) throws -> ([ImportAgg], [Int64: ImportAgg]) {
+        let maxTrackHint = try Self.maxRowID(db, table: "tracks")
+        let denseLimit = min(max(maxTrackHint + 1, 64), 500_001)
+        var dense = Array(repeating: ImportAgg(), count: denseLimit)
+        var overflow: [Int64: ImportAgg] = [:]
+        try Self.forEachRow(db, sql: "SELECT track_id, played_at FROM imported_listens WHERE track_id IS NOT NULL") { stmt in
+            let tid = sqlite3_column_int64(stmt, 0)
+            let ts = sqlite3_column_int64(stmt, 1)
+            if tid >= 0, tid < Int64(denseLimit) {
+                dense[Int(tid)].playCount &+= 1
+                dense[Int(tid)].lastPlayedAt = max(dense[Int(tid)].lastPlayedAt, ts)
+            } else {
+                var agg = overflow[tid] ?? ImportAgg()
+                agg.playCount &+= 1
+                agg.lastPlayedAt = max(agg.lastPlayedAt, ts)
+                overflow[tid] = agg
+            }
+        }
+        return (dense, overflow)
+    }
+
+    private static func ingestBehaviourTrackRow(
+        _ stmt: OpaquePointer,
+        importsDense: [ImportAgg],
+        importsOverflow: [Int64: ImportAgg],
+        cutoff: Int64,
+        state: inout BehaviourState
+    ) {
+        let id = sqlite3_column_int64(stmt, 0)
+        let playCountNull = sqlite3_column_type(stmt, 2) == SQLITE_NULL
+        let skipCountNull = sqlite3_column_type(stmt, 3) == SQLITE_NULL
+        let playCount = playCountNull ? 0 : Int(sqlite3_column_int64(stmt, 2))
+        let skipCount = skipCountNull ? 0 : Int(sqlite3_column_int64(stmt, 3))
+        let lastPlayed = sqlite3_column_type(stmt, 4) != SQLITE_NULL ? sqlite3_column_int64(stmt, 4) : 0
+        let importAgg = (id >= 0 && id < Int64(importsDense.count)) ? importsDense[Int(id)] : (importsOverflow[id] ?? ImportAgg())
+
+        let lifetime = playCount + importAgg.playCount
+        state.totalTracks &+= 1
+        if lifetime > 0 {
+            state.playedTracks &+= 1
+        }
+        state.totalLifetimePlays &+= lifetime
+        if lifetime >= 0, lifetime < state.histSize {
+            state.playHistogram[lifetime] &+= 1
+        } else {
+            state.highPlays.append(lifetime)
+        }
+        if !skipCountNull, !playCountNull,
+           skipCount >= Self.skipCandidateMinimumSkips, skipCount > playCount {
+            state.skipCandidates.append(SkipCandidateRaw(
+                id: id,
+                playCount: playCount,
+                skipCount: skipCount,
+                rate: Double(skipCount) / Double(skipCount + playCount)
+            ))
+        }
+        let lastAny = max(lastPlayed, importAgg.playCount == 0 ? 0 : importAgg.lastPlayedAt)
+        if !playCountNull, lifetime >= Self.dormantMinimumLifetimePlays, lastAny > 0, lastAny < cutoff {
+            state.dormantCandidates.append(DormantCandidateRaw(id: id, lifetime: lifetime, lastAny: lastAny))
+        }
+        guard sqlite3_column_type(stmt, 1) != SQLITE_NULL, sqlite3_column_type(stmt, 5) != SQLITE_NULL else { return }
+        let albumID = sqlite3_column_int64(stmt, 1)
+        let trackNum = Int(sqlite3_column_int64(stmt, 5))
+        let disc = sqlite3_column_type(stmt, 6) != SQLITE_NULL ? Int(sqlite3_column_int64(stmt, 6)) : 1
+        Self.recordAlbumAbandon(
+            albumID: albumID,
+            disc: disc,
+            trackNum: trackNum,
+            wasPlayed: playCount > 0 || importAgg.playCount != 0,
+            state: &state
+        )
+    }
+
+    private static func recordAlbumAbandon(albumID: Int64, disc: Int, trackNum: Int, wasPlayed: Bool, state: inout BehaviourState) {
+        if albumID >= 0, albumID < Int64(state.denseAlbumLimit) {
+            self.updateAlbumAbandon(&state.albumAggDense[Int(albumID)], disc: disc, trackNum: trackNum, wasPlayed: wasPlayed)
+        } else {
+            var agg = state.albumAggOverflow[albumID] ?? AlbumAbandonAgg()
+            Self.updateAlbumAbandon(&agg, disc: disc, trackNum: trackNum, wasPlayed: wasPlayed)
+            state.albumAggOverflow[albumID] = agg
+        }
+    }
+
+    private static func updateAlbumAbandon(_ agg: inout AlbumAbandonAgg, disc: Int, trackNum: Int, wasPlayed: Bool) {
+        agg.trackCount &+= 1
+        agg.maxDisc = max(agg.maxDisc, disc)
+        agg.maxTrackNumber = max(agg.maxTrackNumber, trackNum)
+        if wasPlayed {
+            agg.playedThrough = agg.playedThrough.map { max($0, trackNum) } ?? trackNum
+        }
+    }
+
+    private static func computeGini(from state: inout BehaviourState) -> Double? {
+        guard state.totalTracks > 0, state.totalLifetimePlays > 0 else { return nil }
+        var weighted = 0.0
+        var pos = 0
+        for value in 0 ..< state.histSize where state.playHistogram[value] > 0 {
+            let count = state.playHistogram[value]
+            if value > 0 {
+                weighted += (Double(count) * Double(pos) + Double(count * (count + 1)) * 0.5) * Double(value)
+            }
+            pos &+= count
+        }
+        if !state.highPlays.isEmpty {
+            state.highPlays.sort()
+            for value in state.highPlays {
+                pos &+= 1
+                weighted += Double(pos) * Double(value)
+            }
+        }
+        let pop = Double(state.totalTracks)
+        return (2 * weighted) / (pop * Double(state.totalLifetimePlays)) - (pop + 1) / pop
+    }
+
+    static func resolveSkipCandidates(
+        _ db: GRDB.Database,
+        candidates: [SkipCandidateRaw]
+    ) throws -> [LibraryListeningReport.SkipCandidate] {
+        guard !candidates.isEmpty else { return [] }
+        let sorted = Array(
+            candidates
+                .sorted { $0.rate != $1.rate ? $0.rate > $1.rate : $0.skipCount > $1.skipCount }
+                .prefix(LibraryHygieneReport.maxExamples)
+        )
+        let ids = sorted.map(\.id)
+        let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        var byID: [Int64: LibraryListeningReport.SkipCandidate] = [:]
+        byID.reserveCapacity(ids.count)
+        try Self.forEachRow(
             db,
             sql: """
-            SELECT albums.id AS id,
-                   albums.title AS title,
-                   artists.name AS artist_name,
-                   MAX(CASE WHEN tracks.play_count > 0 OR imports.track_id IS NOT NULL
-                            THEN tracks.track_number END) AS played_through,
-                   COUNT(*) AS track_count
+            SELECT tracks.id, tracks.title, tracks.album_id, albums.title,
+                   tracks.play_count, tracks.skip_count, tracks.skip_after_seconds
             FROM tracks
-            LEFT JOIN (
-                SELECT DISTINCT track_id FROM imported_listens WHERE track_id IS NOT NULL
-            ) AS imports ON imports.track_id = tracks.id
-            JOIN albums ON albums.id = tracks.album_id
-            LEFT JOIN artists ON artists.id = albums.album_artist_id
-            WHERE tracks.disabled = 0 AND tracks.track_number IS NOT NULL
-            GROUP BY tracks.album_id
-            HAVING COUNT(*) >= ?
-               AND MAX(COALESCE(tracks.disc_number, 1)) <= 1
-               AND played_through BETWEEN 1 AND ?
-               AND MAX(tracks.track_number) > ?
-            ORDER BY track_count DESC, albums.title ASC
+            LEFT JOIN albums ON albums.id = tracks.album_id
+            WHERE tracks.id IN (\(placeholders))
             """,
-            arguments: [
-                Self.abandonedAlbumMinimumTracks,
-                Self.abandonedLeadingTracks,
-                Self.abandonedLeadingTracks,
-            ]
-        )
-        let examples: [LibraryListeningReport.AbandonedAlbum] = rows
-            .prefix(LibraryHygieneReport.maxExamples)
-            .compactMap { row in
-                guard let id: Int64 = row["id"] else { return nil }
-                return LibraryListeningReport.AbandonedAlbum(
+            bind: { stmt in
+                for (i, id) in ids.enumerated() {
+                    try Self.bindInt64(stmt, Int32(i + 1), id)
+                }
+            },
+            onRow: { stmt in
+                let id = sqlite3_column_int64(stmt, 0)
+                byID[id] = LibraryListeningReport.SkipCandidate(
                     id: id,
-                    albumTitle: row["title"] ?? "",
-                    albumArtistName: row["artist_name"],
-                    playedThroughTrack: row["played_through"] ?? 0,
-                    trackCount: row["track_count"] ?? 0
+                    trackTitle: Self.columnString(stmt, 1),
+                    albumID: Self.columnOptionalInt64(stmt, 2),
+                    albumTitle: Self.columnOptionalString(stmt, 3),
+                    playCount: Int(sqlite3_column_int64(stmt, 4)),
+                    skipCount: Int(sqlite3_column_int64(stmt, 5)),
+                    averageBailSeconds: Self.columnOptionalDouble(stmt, 6)
                 )
             }
-        return (rows.count, examples)
+        )
+        return sorted.compactMap { byID[$0.id] }
+    }
+
+    static func resolveDormantFavourites(
+        _ db: GRDB.Database,
+        candidates: [DormantCandidateRaw]
+    ) throws -> [LibraryListeningReport.DormantFavourite] {
+        guard !candidates.isEmpty else { return [] }
+        let sorted = Array(
+            candidates
+                .sorted { $0.lifetime != $1.lifetime ? $0.lifetime > $1.lifetime : $0.lastAny < $1.lastAny }
+                .prefix(LibraryHygieneReport.maxExamples)
+        )
+        let ids = sorted.map(\.id)
+        let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        struct TrackMeta {
+            let title: String
+            let albumID: Int64?
+            let albumTitle: String?
+        }
+        var metaByID: [Int64: TrackMeta] = [:]
+        metaByID.reserveCapacity(ids.count)
+        try Self.forEachRow(
+            db,
+            sql: """
+            SELECT tracks.id, tracks.title, tracks.album_id, albums.title
+            FROM tracks
+            LEFT JOIN albums ON albums.id = tracks.album_id
+            WHERE tracks.id IN (\(placeholders))
+            """,
+            bind: { stmt in
+                for (i, id) in ids.enumerated() {
+                    try Self.bindInt64(stmt, Int32(i + 1), id)
+                }
+            },
+            onRow: { stmt in
+                metaByID[sqlite3_column_int64(stmt, 0)] = TrackMeta(
+                    title: Self.columnString(stmt, 1),
+                    albumID: Self.columnOptionalInt64(stmt, 2),
+                    albumTitle: Self.columnOptionalString(stmt, 3)
+                )
+            }
+        )
+        return sorted.compactMap { cand in
+            guard let meta = metaByID[cand.id] else { return nil }
+            return LibraryListeningReport.DormantFavourite(
+                id: cand.id,
+                trackTitle: meta.title,
+                albumID: meta.albumID,
+                albumTitle: meta.albumTitle,
+                lifetimePlays: cand.lifetime,
+                lastPlayedAt: cand.lastAny
+            )
+        }
+    }
+
+    static func resolveAbandonedAlbums(
+        _ db: GRDB.Database,
+        dense: [AlbumAbandonAgg],
+        overflow: [Int64: AlbumAbandonAgg]
+    ) throws -> (total: Int, examples: [LibraryListeningReport.AbandonedAlbum]) {
+        let qualifyingCount = Self.countQualifyingAbandoned(dense: dense, overflow: overflow)
+        guard qualifyingCount > 0 else { return (0, []) }
+        var matched: [LibraryListeningReport.AbandonedAlbum] = []
+        matched.reserveCapacity(qualifyingCount)
+        try Self.forEachRow(
+            db,
+            sql: """
+            SELECT albums.id, albums.title, artists.name
+            FROM albums
+            LEFT JOIN artists ON artists.id = albums.album_artist_id
+            """
+        ) { stmt in
+            let id = sqlite3_column_int64(stmt, 0)
+            let agg: AlbumAbandonAgg? = if id >= 0, id < Int64(dense.count) {
+                Self.qualifiesAsAbandoned(dense[Int(id)]) ? dense[Int(id)] : nil
+            } else if let ov = overflow[id], Self.qualifiesAsAbandoned(ov) {
+                ov
+            } else {
+                nil
+            }
+            if let agg, let pt = agg.playedThrough {
+                matched.append(.init(
+                    id: id,
+                    albumTitle: Self.columnString(stmt, 1),
+                    albumArtistName: Self.columnOptionalString(stmt, 2),
+                    playedThroughTrack: pt,
+                    trackCount: agg.trackCount
+                ))
+            }
+        }
+        matched.sort { $0.trackCount != $1.trackCount ? $0.trackCount > $1.trackCount : Self.binaryPrecedes($0.albumTitle, $1.albumTitle) }
+        return (matched.count, Array(matched.prefix(LibraryHygieneReport.maxExamples)))
+    }
+
+    private static func qualifiesAsAbandoned(_ agg: AlbumAbandonAgg) -> Bool {
+        guard agg.trackCount >= self.abandonedAlbumMinimumTracks,
+              agg.maxDisc <= 1,
+              agg.maxTrackNumber > self.abandonedLeadingTracks,
+              let playedThrough = agg.playedThrough,
+              playedThrough >= 1, playedThrough <= abandonedLeadingTracks else {
+            return false
+        }
+        return true
+    }
+
+    private static func countQualifyingAbandoned(dense: [AlbumAbandonAgg], overflow: [Int64: AlbumAbandonAgg]) -> Int {
+        var total = 0
+        for agg in dense where Self.qualifiesAsAbandoned(agg) {
+            total &+= 1
+        }
+        for agg in overflow.values where Self.qualifiesAsAbandoned(agg) {
+            total &+= 1
+        }
+        return total
     }
 }

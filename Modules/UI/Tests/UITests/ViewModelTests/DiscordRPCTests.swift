@@ -223,7 +223,7 @@ struct DiscordRPCTests {
         let clientFD = Darwin.accept(serverFD, nil, nil)
         guard clientFD >= 0 else { return frames }
         defer { Darwin.close(clientFD) }
-        discordSetNoSigPipe(clientFD)
+        guard discordSetNoSigPipe(clientFD) else { return frames }
 
         for _ in 0 ..< count {
             guard let header = discordReadExact(fd: clientFD, count: 8),
