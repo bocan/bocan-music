@@ -456,8 +456,8 @@ struct LogConsoleViewModelTests {
 
     // MARK: - stop
 
-    @Test("stop flushes remaining pending entries before halting tasks")
-    func stopFlushesPending() async {
+    @Test("stop clears cached rows and a later start backfills from the store")
+    func stopClearsRowsAndReopenBackfills() async {
         let store = LogStore(capacity: 100)
         let (flushStream, _) = AsyncStream<Void>.makeStream()
         let vm = LogConsoleViewModel(store: store, flushSignals: flushStream)
@@ -477,9 +477,37 @@ struct LogConsoleViewModelTests {
             return
         }
 
-        // stop() should drain pending into allEntries / visible.
         vm.stop()
-        #expect(vm.visible.count == 1)
-        #expect(vm.visible[0].message == "final-msg")
+        #expect(vm.visible.isEmpty)
+        #expect(vm.totalCount == 0)
+        #expect(vm.pendingCount == 0)
+        #expect(store.count == 1)
+
+        vm.start()
+        #expect(vm.visible.map(\.message) == ["final-msg"])
+        vm.stop()
+    }
+
+    @Test("reopening while paused shows the backfilled snapshot")
+    func reopenWhilePausedShowsBackfill() async {
+        let store = LogStore(capacity: 100)
+        store.record(level: .debug, category: .audio, message: "before-close")
+        let (flushStream, _) = AsyncStream<Void>.makeStream()
+        let vm = LogConsoleViewModel(store: store, flushSignals: flushStream)
+        vm.start()
+        vm.isPaused = true
+        vm.stop()
+
+        vm.start()
+        #expect(vm.visible.map(\.message) == ["before-close"])
+
+        store.record(level: .debug, category: .audio, message: "live-while-paused")
+        for _ in 0 ..< 20 where vm.pendingCount == 0 {
+            await Task.yield()
+        }
+        vm.flush()
+        #expect(vm.totalCount == 2)
+        #expect(vm.visible.map(\.message) == ["before-close"])
+        vm.stop()
     }
 }
