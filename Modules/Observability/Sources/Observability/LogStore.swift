@@ -13,7 +13,9 @@ public final class LogStore: Sendable {
     // MARK: - Singleton
 
     /// App-wide singleton that `AppLogger` tees into.
-    public static let shared = LogStore(capacity: 5000)
+    /// 1,000 entries covers recent live diagnostics while cutting steady-state
+    /// ring-buffer RAM 5× compared to 5,000 entries.
+    public static let shared = LogStore(capacity: 1000)
 
     // MARK: - State
 
@@ -139,7 +141,11 @@ public final class LogStore: Sendable {
     /// Already-displayed view copies are unaffected; this only clears the
     /// in-memory store so future `snapshot()` calls start fresh.
     public func clear() {
+        let cap = self.capacity
         self._state.withLock { s in
+            // Release retained LogEntry strings immediately instead of leaving
+            // stale references pinned in the backing array until overwritten.
+            s.buffer = Array(repeating: nil, count: cap)
             s.head = 0
             s.count = 0
         }

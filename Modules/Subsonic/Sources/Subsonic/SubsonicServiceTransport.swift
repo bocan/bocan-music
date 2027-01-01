@@ -66,14 +66,18 @@ final class TrustBypassTransport: HTTPTransport, @unchecked Sendable {
     private let session: URLSession
     private let host: String
 
-    init(host: String) {
+    init(host: String, delegate: HostTrustDelegate? = nil) {
         self.host = host
         let config = URLSessionConfiguration.ephemeral
         self.session = URLSession(
             configuration: config,
-            delegate: HostTrustDelegate(host: host),
+            delegate: delegate ?? HostTrustDelegate(host: host),
             delegateQueue: nil
         )
+    }
+
+    deinit {
+        self.session.finishTasksAndInvalidate()
     }
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -85,11 +89,17 @@ final class TrustBypassTransport: HTTPTransport, @unchecked Sendable {
     }
 }
 
-private final class HostTrustDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
+final class HostTrustDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
     let host: String
+    private let onInvalidate: (@Sendable () -> Void)?
 
-    init(host: String) {
+    init(host: String, onInvalidate: (@Sendable () -> Void)? = nil) {
         self.host = host
+        self.onInvalidate = onInvalidate
+    }
+
+    func urlSession(_: URLSession, didBecomeInvalidWithError _: Error?) {
+        self.onInvalidate?()
     }
 
     func urlSession(

@@ -8,9 +8,19 @@ struct GzipTests {
         Data(String(repeating: "{\"key\":\"value\",\"n\":12345}", count: 300).utf8)
     }
 
-    @Test("output passes the system gzip integrity check and round-trips")
-    func systemGzipAccepts() throws {
-        let original = self.sample()
+    private func pseudoRandomData(count: Int) -> Data {
+        var state: UInt64 = 0x1234_5678_9ABC_DEF0
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(count)
+        for _ in 0 ..< count {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            bytes.append(UInt8(truncatingIfNeeded: state >> 32))
+        }
+        return Data(bytes)
+    }
+
+    @discardableResult
+    private func assertSystemGzipRoundTrips(_ original: Data) throws -> Data {
         let gzipped = try #require(Gzip.compress(original))
 
         let file = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("\(UUID().uuidString).gz")
@@ -36,6 +46,27 @@ struct GzipTests {
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
         decompress.waitUntilExit()
         #expect(output == original)
+        return gzipped
+    }
+
+    @Test("output passes the system gzip integrity check and round-trips")
+    func systemGzipAccepts() throws {
+        try self.assertSystemGzipRoundTrips(self.sample())
+    }
+
+    @Test("empty input produces a valid gzip stream")
+    func emptyInputRoundTrips() throws {
+        let gzipped = try self.assertSystemGzipRoundTrips(Data())
+        #expect(gzipped.count == 20)
+    }
+
+    @Test("incompressible input spanning multiple 64 KiB output chunks round-trips")
+    func multiChunkIncompressibleRoundTrips() throws {
+        let original = self.pseudoRandomData(count: 512 * 1024)
+        let gzipped = try self.assertSystemGzipRoundTrips(original)
+        #expect(gzipped.count > 65536)
+        let inflated = try #require(TestGunzip.inflate(gzipped, capacity: original.count))
+        #expect(inflated == original)
     }
 
     @Test("header, trailer, and DEFLATE payload are well-formed")
