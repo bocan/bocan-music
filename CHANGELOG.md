@@ -9,41 +9,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.27.0](https://github.com/bocan/bocan-music/compare/v2.26.0...v2.27.0) (2027-01-02)
 
-- You can now show what you are listening to in Discord via Settings, General. Bòcan sends the track, artist, album, and playback state to the local Discord desktop app on your Mac. If you turn on Show album art, Bòcan sends artist, album, and title to MusicBrainz and iTunes Search to find a cover URL.
+- Just a heads-up: [Bòcan Music for Android](https://play.google.com/store/apps/details?id=io.cloudcauldron.bocan.android) is now available on the Google Play Store!  It is of course absolutely free and open source, and it syncs your music from Bòcan on your Mac to your Android phone or tablet.  I just wanted to be able to listen to my music in the car.  I hope you enjoy it too!
 
-- Browsing songs, albums, and streaming libraries now uses much less memory, fixing retained table data when switching views and capping artwork caches.
+- This release features a LARGE number of features, performance and visual improvements. Many thanks to @Skyblueborb for all the work on this release! They include:
 
-- Album covers in the Songs list no longer briefly flash a placeholder icon when you skip to another song, and large libraries keep far more small row thumbnails ready in memory.
+  - You can now show what you are listening to in Discord via Settings, General. Bòcan sends the track, artist, album, and playback state to the local Discord desktop app on your Mac. If you turn on Show album art, Bòcan sends artist, album, and title to MusicBrainz and iTunes Search to find a cover URL.
 
-- Returning from an album now keeps your place in the Recently Added, genre, and composer album grids instead of jumping back to the top.
+  - Browsing songs, albums, and streaming libraries now uses much less memory, fixing retained table data when switching views and capping artwork caches.
 
-- Playing a podcast episode that is still loading no longer turns playback choppy or silent if you click it again, and skipping quickly between episodes or songs keeps playback stable.
+  - Album covers in the Songs list no longer briefly flash a placeholder icon when you skip to another song, and large libraries keep far more small row thumbnails ready in memory.
 
-- You can now hide individual sections of the sidebar, such as Local Library, Sources, Recents, Queue, or Playlists. Right-click any section header to hide it or bring hidden sections back, or toggle each section under Settings, Appearance.
-- Scanning your music library, opening the Library Summary, importing playlists, matching Last.fm listening history, and running regular-expression smart playlist rules are all significantly faster.
-- Phone Sync builds your library list and compresses it much faster when syncing large collections.
-- Sorting, filtering, switching between albums and artists, and scanning for duplicate tracks are now much faster on large libraries.
-- You can now open the Up Next queue in the right-hand side pane from a new button in the toolbar, in the same spot as Lyrics and the Visualizer. You can also turn on Show Up Next in side pane under Settings, Appearance to move Up Next out of the sidebar.
+  - You can now hide individual sections of the sidebar, such as Local Library, Sources, Recents, Queue, or Playlists. Right-click any section header to hide it or bring hidden sections back, or toggle each section under Settings, Appearance.
 
-- Refreshed the app interface for macOS Liquid Glass, including translucent song and browse lists, clearer table typography and four-digit years, a floating playback bar, floating Lyrics and Visualizer panels, updated Mini Player and menu bar controls, and translucent headers and banners.
+  - Scanning your music library, opening the Library Summary, importing playlists, matching Last.fm listening history, and running regular-expression smart playlist rules are all significantly faster.
 
-- Metal visualizers can start faster after first launch on Apple Silicon Macs.
+  - Phone Sync builds your library list and compresses it much faster when syncing large collections.
 
-- The playing song's title now stays readable when its row is selected, instead of turning blue on the blue selection background.
+  - Sorting, filtering, switching between albums and artists, and scanning for duplicate tracks are now much faster on large libraries.
 
-- Phone sync, artist lookups, podcast chapters, and the log in Diagnostics now use less memory.
+  - You can now open the Up Next queue in the right-hand side pane from a new button in the toolbar, in the same spot as Lyrics and the Visualizer. You can also turn on Show Up Next in side pane under Settings, Appearance to move Up Next out of the sidebar.
 
-- Playback and audio analysis now use less memory: track changes save only the playback cursor instead of rewriting the whole queue, Now Playing artwork is downsampled once, and analysis reuses its working buffers.
+  - Refreshed the app interface for macOS Liquid Glass, including translucent song and browse lists, clearer table typography and four-digit years, a floating playback bar, floating Lyrics and Visualizer panels, updated Mini Player and menu bar controls, and translucent headers and banners.
 
-- Library scans, smart playlists, and large song lists now use much less memory by streaming folders as they go and loading only the track fields needed for each view.
+  - Metal visualizers can start faster after first launch on Apple Silicon Macs.
 
-- Podcast show notes, transcripts, synced lyrics, broken feed dates, and time and date labels across the library and log console now load and format much faster.
-- Shuffling very large queues is now virtually instant, and loudness analysis uses far less memory and finishes over ten times faster with identical results. Crossfades and audio effects also use noticeably less processor time during playback.
-- Playback is steadier while your Mac is busy. Bòcan prepares the next moment of music on its own, so other work in the app, such as measuring loudness for a batch of songs, can no longer hold it up and cause a short skip. If you still hear a skip, Bòcan now notes it in its log, with what caused it, and the log you export from Settings, Diagnostics carries it. Thanks for reporting this one @go1968.
+  - Phone sync, artist lookups, podcast chapters, and the log in Diagnostics now use less memory.
 
-- Closing the Lyrics or Visualizer pane with its close button no longer prevents it from reopening from the toolbar or the View menu. Before, the pane would not open again until playback moved to another song.
+  - Playback and audio analysis now use less memory: track changes save only the playback cursor instead of rewriting the whole queue, Now Playing artwork is downsampled once, and analysis reuses its working buffers.
 
-- Long song titles in the Mini Player now stay inside their column instead of overlapping the playback buttons, square Mini Player artwork no longer pushes the controls off the edge of the window, and the visualizer side pane's controls now sit along the bottom clear of the track title.
+  - Library scans, smart playlists, and large song lists now use much less memory by streaming folders as they go and loading only the track fields needed for each view.
+
+  - Podcast show notes, transcripts, synced lyrics, broken feed dates, and time and date labels across the library and log console now load and format much faster.
+
+  - Shuffling very large queues is now virtually instant, and loudness analysis uses far less memory and finishes over ten times faster with identical results. Crossfades and audio effects also use noticeably less processor time during playback.
+
+  - Closing the Lyrics or Visualizer pane with its close button no longer prevents it from reopening from the toolbar or the View menu. Before, the pane would not open again until playback moved to another song.
+
+  - Long song titles in the Mini Player now stay inside their column instead of overlapping the playback buttons, square Mini Player artwork no longer pushes the controls off the edge of the window, and the visualizer side pane's controls now sit along the bottom clear of the track title.
+
+- And I've been busy too!:
+
+  - Playback is steadier while your Mac is busy. Bòcan prepares the next moment of music on its own, so other work in the app, such as measuring loudness for a batch of songs, can no longer hold it up and cause a short skip. If you still hear a skip, Bòcan now notes it in its log, with what caused it, and the log you export from Settings, Diagnostics carries it. Thanks for reporting this one @go1968.
+
+  - Playing a podcast episode that is still loading no longer turns playback choppy or silent if you click it again, and skipping quickly between episodes or songs keeps playback stable.
+
+  - Returning from an album now keeps your place in the Recently Added, genre, and composer album grids instead of jumping back to the top. Thanks for reporting this one @v0ntr0l.
+
+  - Many chores in keeping dependencies up to date, fixing warnings, and improving the build and test processes.
 
 ### For developers
 
@@ -1962,7 +1974,7 @@ This release adds Subsonic / Navidrome / Airsonic servers as first-class sources
 * **scrobble:** add Scrobble module with rules, providers, queue worker, service ([389b2e3](https://github.com/bocan/bocan-music/commit/389b2e369a236a59b960eb7796d498116c5bbf34))
 * **scrobble:** send now-playing on track start ([4a9b42a](https://github.com/bocan/bocan-music/commit/4a9b42a4d162f7d3464f0f904f99a75ac115903c))
 * **settings:** add Smart Playlists preferences section ([5f7a003](https://github.com/bocan/bocan-music/commit/5f7a003b45ecfde962198ed0ec39002ac0e56a07))
-* **settings:** add VSCode settings for terminal usage ([9f9c78f](https://github.com/bocan/bocan-music/commit/9f9c78faacf2798fe20f3dfed967e66e0fcd1c25))
+* **settings:** add VS Code settings for terminal usage ([9f9c78f](https://github.com/bocan/bocan-music/commit/9f9c78faacf2798fe20f3dfed967e66e0fcd1c25))
 * **smart-playlists:** implement true snapshot mode with refresh timestamp ([7ae77a0](https://github.com/bocan/bocan-music/commit/7ae77a07b4d2d0889f4ff592213b362f2c2cf9c0))
 * **tracks:** improved column layout, default sort, and column persistence ([2f8bc9e](https://github.com/bocan/bocan-music/commit/2f8bc9e8355e1e902ed047a9e182efb8c2bf51cb))
 * **ui:** add AirPlay route picker to now-playing strip ([6cdd9ff](https://github.com/bocan/bocan-music/commit/6cdd9ffc1bb90c588582d7f176a64689109d71b8))

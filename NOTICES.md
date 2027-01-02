@@ -80,7 +80,7 @@ of the Independent JPEG Group.
 
 ---
 
-## LAME 4.0
+## LAME 4.1
 
 <https://lame.sourceforge.io>
 
@@ -96,7 +96,7 @@ LAME source code is available at <https://lame.sourceforge.io>.
 
 ---
 
-## mpg123 1.33.7
+## mpg123 1.34.1
 
 <https://www.mpg123.de>
 
@@ -168,7 +168,7 @@ Broadcom Corporation:
 
 ---
 
-## OpenSSL 3.5.9
+## OpenSSL 3.5.10
 
 <https://openssl-library.org>
 
@@ -235,7 +235,7 @@ The LGPL 2.1 full text is available at:
 
 ---
 
-## GRDB.swift 7.12.0
+## GRDB.swift 7.12.1
 
 <https://github.com/groue/GRDB.swift>
 
@@ -379,7 +379,7 @@ SOFTWARE.
 
 ---
 
-## SwiftSonic 0.9.1
+## SwiftSonic 0.10.0
 
 <https://github.com/MathieuDubart/swiftsonic>
 
@@ -407,7 +407,7 @@ SOFTWARE.
 
 ---
 
-## FeedKit 10.10.3
+## FeedKit 10.10.5
 
 <https://github.com/nmdias/FeedKit>
 
@@ -437,7 +437,7 @@ SOFTWARE.
 
 ---
 
-## swift-crypto 5.1.2
+## swift-crypto 5.4.0
 
 <https://github.com/apple/swift-crypto>
 
@@ -449,7 +449,7 @@ The Apache 2.0 full text is available at:
 
 ---
 
-## swift-certificates 1.21.1
+## swift-certificates 1.23.1
 
 <https://github.com/apple/swift-certificates>
 
@@ -461,7 +461,7 @@ The Apache 2.0 full text is available at:
 
 ---
 
-## swift-asn1 1.7.4
+## swift-asn1 1.8.1
 
 <https://github.com/apple/swift-asn1>
 
@@ -522,7 +522,7 @@ SOFTWARE.
 
 ---
 
-## SwiftNIO 2.105.0
+## SwiftNIO 2.106.1
 
 <https://github.com/apple/swift-nio>
 
@@ -546,7 +546,7 @@ Apache License 2.0).
 
 ---
 
-## SwiftNIO Transport Services 1.28.0
+## SwiftNIO Transport Services 1.28.1
 
 <https://github.com/apple/swift-nio-transport-services>
 
@@ -569,7 +569,7 @@ The Apache 2.0 full text is available at:
 
 ---
 
-## Swift Collections 1.7.6
+## Swift Collections 1.7.8
 
 <https://github.com/apple/swift-collections>
 
@@ -580,7 +580,7 @@ The Apache 2.0 full text is available at:
 
 ---
 
-## Swift System 1.9.0
+## Swift System 1.9.1
 
 <https://github.com/apple/swift-system>
 
@@ -603,6 +603,6 @@ This product uses the Apple iTunes Search API. Use of the Apple iTunes Search AP
 
 ---
 
-*This file was generated for Bòcan 2.25.0. The FFmpeg and Chromaprint
+*This file was generated for Bòcan 2.26.0. The FFmpeg and Chromaprint
 versions are pinned in `.ffmpeg-source` and `.chromaprint-source`; the Swift
 package versions are pinned in the workspace `Package.resolved`.*
