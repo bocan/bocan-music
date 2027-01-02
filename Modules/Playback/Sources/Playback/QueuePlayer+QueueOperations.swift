@@ -11,19 +11,22 @@ public extension QueuePlayer {
 
     /// Replace the queue with `trackIDs` and begin playing at `index`.
     func play(trackIDs: [Int64], startingAt index: Int = 0) async throws {
-        let items = try await buildItems(for: trackIDs)
-        // Increment before the first queue mutation so handleTrackEnded /
-        // handleGaplessTransition defer to this call during suspension points.
-        self.activeReplaceCount += 1
-        defer { activeReplaceCount -= 1 }
-        await self.gaplessScheduler.reset()
-        await self.queue.replace(with: items, startAt: index)
-        // Load then play directly — do NOT call self.play() here because that method
-        // contains an extra loadCurrentItem() guard for the "press Play on idle engine"
-        // path, which would cause a redundant double-load of the same URL.
-        try await self.loadCurrentItem()
-        try await self.engine.play()
-        await self.nowPlayingCentre?.setPlaying(true)
+        try await self.withPlayRequest { token in
+            let items = try await self.buildItems(for: trackIDs)
+            try self.requireCurrentPlayRequest(token)
+            await self.gaplessScheduler.reset()
+            try self.requireCurrentPlayRequest(token)
+            await self.queue.replace(with: items, startAt: index)
+            try self.requireCurrentPlayRequest(token)
+            // Load then play directly. Do NOT call self.play() here because that method
+            // contains an extra loadCurrentItem() guard for the "press Play on idle engine"
+            // path, which would cause a redundant double-load of the same URL.
+            try await self.loadCurrentItem(requestToken: token)
+            try self.requireCurrentPlayRequest(token)
+            try await self.engine.play()
+            try self.requireCurrentPlayRequest(token)
+            await self.nowPlayingCentre?.setPlaying(true)
+        }
     }
 
     /// Replace the queue with pre-built `items` and begin playing at `index`.
@@ -39,22 +42,25 @@ public extension QueuePlayer {
     /// shuffle flag is also set so that auto-advance continues in shuffle order.
     func play(items: [QueueItem], startingAt index: Int = 0, shuffle: Bool = false) async throws {
         guard !items.isEmpty else { throw PlaybackError.queueEmpty }
-        // Increment before the first queue mutation so handleTrackEnded /
-        // handleGaplessTransition defer to this call during suspension points.
-        self.activeReplaceCount += 1
-        defer { activeReplaceCount -= 1 }
-        await self.gaplessScheduler.reset()
-        let clampedIndex = items.indices.contains(index) ? index : 0
-        await self.queue.replace(with: items, startAt: clampedIndex)
-        if shuffle {
-            // Single shuffle in place: pins `items[clampedIndex]` at index 0,
-            // excludes `excludedFromShuffle`, and preserves original `sourceOrder`
-            // (eliminating the previous double-shuffle and ~54 MB transient spike).
-            await self.queue.setShuffle(true)
+        try await self.withPlayRequest { token in
+            await self.gaplessScheduler.reset()
+            try self.requireCurrentPlayRequest(token)
+            let clampedIndex = items.indices.contains(index) ? index : 0
+            await self.queue.replace(with: items, startAt: clampedIndex)
+            try self.requireCurrentPlayRequest(token)
+            if shuffle {
+                // Single shuffle in place: pins `items[clampedIndex]` at index 0,
+                // excludes `excludedFromShuffle`, and preserves original `sourceOrder`
+                // (eliminating the previous double-shuffle and ~54 MB transient spike).
+                await self.queue.setShuffle(true)
+                try self.requireCurrentPlayRequest(token)
+            }
+            try await self.loadCurrentItem(requestToken: token)
+            try self.requireCurrentPlayRequest(token)
+            try await self.engine.play()
+            try self.requireCurrentPlayRequest(token)
+            await self.nowPlayingCentre?.setPlaying(true)
         }
-        try await self.loadCurrentItem()
-        try await self.engine.play()
-        await self.nowPlayingCentre?.setPlaying(true)
     }
 
     /// Insert `trackIDs` immediately after the current item.
@@ -76,16 +82,24 @@ public extension QueuePlayer {
     /// context-menu action so users can resume from any point in the queue
     /// without rebuilding it.
     func playAt(index: Int) async throws {
-        let snapshot = await self.queue.items
-        guard snapshot.indices.contains(index) else { return }
-        self.activeReplaceCount += 1
-        defer { activeReplaceCount -= 1 }
-        await self.gaplessScheduler.reset()
-        await self.historyRecorder.trackSkipped(elapsed: self.engine.currentTime)
-        await self.queue.replace(with: snapshot, startAt: index)
-        try await self.loadCurrentItem()
-        try await self.engine.play()
-        await self.nowPlayingCentre?.setPlaying(true)
+        try await self.withPlayRequest { token in
+            let snapshot = await self.queue.items
+            try self.requireCurrentPlayRequest(token)
+            guard snapshot.indices.contains(index) else { return }
+            await self.gaplessScheduler.reset()
+            try self.requireCurrentPlayRequest(token)
+            let elapsed = await self.engine.currentTime
+            try self.requireCurrentPlayRequest(token)
+            await self.historyRecorder.trackSkipped(elapsed: elapsed)
+            try self.requireCurrentPlayRequest(token)
+            await self.queue.replace(with: snapshot, startAt: index)
+            try self.requireCurrentPlayRequest(token)
+            try await self.loadCurrentItem(requestToken: token)
+            try self.requireCurrentPlayRequest(token)
+            try await self.engine.play()
+            try self.requireCurrentPlayRequest(token)
+            await self.nowPlayingCentre?.setPlaying(true)
+        }
     }
 
     /// Append `trackIDs` to the end of the queue.
@@ -104,41 +118,56 @@ public extension QueuePlayer {
     /// Replace the queue with all tracks from `albumID` and start playing.
     /// Pass `shuffle: true` to shuffle before playback begins.
     func playAlbum(_ albumID: Int64, shuffle: Bool = false) async throws {
-        let tracks = try await trackRepo.fetchAll(albumID: albumID)
-        guard !tracks.isEmpty else {
-            throw PlaybackError.queueEmpty
+        try await self.withPlayRequest { token in
+            let tracks = try await self.trackRepo.fetchAll(albumID: albumID)
+            try self.requireCurrentPlayRequest(token)
+            guard !tracks.isEmpty else {
+                throw PlaybackError.queueEmpty
+            }
+            let ids = tracks.compactMap(\.id)
+            let items = try await self.buildItems(for: ids)
+            try self.requireCurrentPlayRequest(token)
+            try await self.replaceAndPlay(items: items, shuffle: shuffle, requestToken: token)
         }
-        let ids = tracks.compactMap(\.id)
-        let items = try await buildItems(for: ids)
-        try await self.replaceAndPlay(items: items, shuffle: shuffle)
     }
 
     /// Replace the queue with all tracks by `artistID` and start playing.
     /// Pass `shuffle: true` to shuffle before playback begins.
     func playArtist(_ artistID: Int64, shuffle: Bool = false) async throws {
-        let tracks = try await trackRepo.fetchAll(artistID: artistID)
-        guard !tracks.isEmpty else {
-            throw PlaybackError.queueEmpty
+        try await self.withPlayRequest { token in
+            let tracks = try await self.trackRepo.fetchAll(artistID: artistID)
+            try self.requireCurrentPlayRequest(token)
+            guard !tracks.isEmpty else {
+                throw PlaybackError.queueEmpty
+            }
+            let ids = tracks.compactMap(\.id)
+            let items = try await self.buildItems(for: ids)
+            try self.requireCurrentPlayRequest(token)
+            try await self.replaceAndPlay(items: items, shuffle: shuffle, requestToken: token)
         }
-        let ids = tracks.compactMap(\.id)
-        let items = try await buildItems(for: ids)
-        try await self.replaceAndPlay(items: items, shuffle: shuffle)
     }
 
     /// Replace the queue with `items`, choosing a random eligible first track
     /// when shuffling. A single `setShuffle(true)` then shuffles the rest and
     /// preserves `items` as the unshuffled source order.
-    private func replaceAndPlay(items: [QueueItem], shuffle: Bool) async throws {
+    private func replaceAndPlay(
+        items: [QueueItem],
+        shuffle: Bool,
+        requestToken: UInt64
+    ) async throws {
         let startIndex = shuffle ? self.randomShuffleStartIndex(in: items) : 0
-        self.activeReplaceCount += 1
-        defer { activeReplaceCount -= 1 }
         await self.gaplessScheduler.reset()
+        try self.requireCurrentPlayRequest(requestToken)
         await self.queue.replace(with: items, startAt: startIndex)
+        try self.requireCurrentPlayRequest(requestToken)
         if shuffle {
             await self.queue.setShuffle(true)
+            try self.requireCurrentPlayRequest(requestToken)
         }
-        try await self.loadCurrentItem()
+        try await self.loadCurrentItem(requestToken: requestToken)
+        try self.requireCurrentPlayRequest(requestToken)
         try await self.engine.play()
+        try self.requireCurrentPlayRequest(requestToken)
         await self.nowPlayingCentre?.setPlaying(true)
     }
 
@@ -152,23 +181,32 @@ public extension QueuePlayer {
     /// markers (ADR-087), jump to the next marker first; past the last one
     /// the queue advances as always.
     func next() async throws {
-        if !self.currentMarkers.isEmpty {
-            let elapsed = await engine.currentTime
-            if let target = MarkerNavigation.nextTarget(markers: self.currentMarkers, elapsed: elapsed) {
-                try await self.seek(to: target)
+        try await self.withPlayRequest { token in
+            if !self.currentMarkers.isEmpty {
+                let elapsed = await self.engine.currentTime
+                try self.requireCurrentPlayRequest(token)
+                if let target = MarkerNavigation.nextTarget(markers: self.currentMarkers, elapsed: elapsed) {
+                    try await self.seek(to: target)
+                    return
+                }
+            }
+            await self.gaplessScheduler.reset()
+            try self.requireCurrentPlayRequest(token)
+            let elapsed = await self.engine.currentTime
+            try self.requireCurrentPlayRequest(token)
+            await self.historyRecorder.trackSkipped(elapsed: elapsed)
+            try self.requireCurrentPlayRequest(token)
+
+            // Use advanceManual so repeat-one is treated as repeat-all for user skips.
+            // Repeat-one should only govern automatic end-of-track advance.
+            guard let next = await self.queue.advanceManual() else {
+                try self.requireCurrentPlayRequest(token)
+                await self.stop()
                 return
             }
+            try self.requireCurrentPlayRequest(token)
+            try await self.loadAndPlay(item: next, requestToken: token)
         }
-        await self.gaplessScheduler.reset()
-        await self.historyRecorder.trackSkipped(elapsed: self.engine.currentTime)
-
-        // Use advanceManual so repeat-one is treated as repeat-all for user skips.
-        // Repeat-one should only govern automatic end-of-track advance.
-        guard let next = await queue.advanceManual() else {
-            await self.stop()
-            return
-        }
-        try await self.loadAndPlay(item: next)
     }
 
     /// Go back to the previous item (or start of current if < 3 s in). With
@@ -177,16 +215,22 @@ public extension QueuePlayer {
     /// previous marker otherwise; a track that has only just started still
     /// retreats to the previous queue item.
     func previous() async throws {
-        let elapsed = await engine.currentTime
-        switch MarkerNavigation.previousAction(markers: self.currentMarkers, elapsed: elapsed) {
-        case let .seek(target):
-            try await self.seek(to: target)
+        try await self.withPlayRequest { token in
+            let elapsed = await self.engine.currentTime
+            try self.requireCurrentPlayRequest(token)
+            switch MarkerNavigation.previousAction(markers: self.currentMarkers, elapsed: elapsed) {
+            case let .seek(target):
+                try await self.seek(to: target)
 
-        case .retreat:
-            await self.gaplessScheduler.reset()
-            await self.historyRecorder.trackSkipped(elapsed: elapsed)
-            guard let prev = await queue.retreat() else { return }
-            try await self.loadAndPlay(item: prev)
+            case .retreat:
+                await self.gaplessScheduler.reset()
+                try self.requireCurrentPlayRequest(token)
+                await self.historyRecorder.trackSkipped(elapsed: elapsed)
+                try self.requireCurrentPlayRequest(token)
+                guard let prev = await self.queue.retreat() else { return }
+                try self.requireCurrentPlayRequest(token)
+                try await self.loadAndPlay(item: prev, requestToken: token)
+            }
         }
     }
 

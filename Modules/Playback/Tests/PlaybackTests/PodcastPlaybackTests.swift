@@ -56,6 +56,63 @@ private actor StubPodcastResolver: PodcastEpisodeResolving {
     }
 }
 
+/// Blocks the first `audioURL` lookup so a test can start a newer play while
+/// the older request is still inside its resolver await.
+private actor BlockingPodcastResolver: PodcastEpisodeResolving {
+    let firstGUID: String
+    let firstURL: URL
+    let secondURL: URL
+
+    private(set) var audioURLCalls: [String] = []
+    private(set) var resumeCalls: [String] = []
+    private var firstStarted = false
+    private var startWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+    init(firstGUID: String, firstURL: URL, secondURL: URL) {
+        self.firstGUID = firstGUID
+        self.firstURL = firstURL
+        self.secondURL = secondURL
+    }
+
+    func audioURL(feedURL _: URL, episodeGUID: String) async throws -> URL {
+        self.audioURLCalls.append(episodeGUID)
+        if episodeGUID == self.firstGUID {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                self.releaseWaiter = continuation
+                self.firstStarted = true
+                self.startWaiter?.resume()
+                self.startWaiter = nil
+            }
+        }
+        return episodeGUID == self.firstGUID ? self.firstURL : self.secondURL
+    }
+
+    func waitForFirstAudioCall() async {
+        if self.firstStarted { return }
+        await withCheckedContinuation { self.startWaiter = $0 }
+    }
+
+    func releaseFirstAudioCall() {
+        self.releaseWaiter?.resume()
+        self.releaseWaiter = nil
+    }
+
+    func resumePosition(feedURL _: URL, episodeGUID: String) async -> TimeInterval {
+        self.resumeCalls.append(episodeGUID)
+        return 0
+    }
+
+    func persistPosition(
+        feedURL _: URL,
+        episodeGUID _: String,
+        position _: TimeInterval,
+        duration _: TimeInterval
+    ) async {}
+
+    func markPlayed(feedURL _: URL, episodeGUID _: String) async {}
+}
+
 /// Captures scrobble dispatch so a test can prove a podcast never scrobbles.
 private actor CapturingScrobbleSink: ScrobbleSink {
     private(set) var recordPlayCalls = 0
@@ -92,16 +149,20 @@ struct PodcastPlaybackTests {
         )
     }
 
-    private func makePodcastItem(duration: TimeInterval = 0) -> QueueItem {
+    private func makePodcastItem(
+        duration: TimeInterval = 0,
+        guid: String = Self.guid,
+        title: String = "Episode Title"
+    ) -> QueueItem {
         QueueItem(
             trackID: -1,
             bookmark: nil,
             fileURL: "",
             duration: duration,
             sourceFormat: self.makeFormat(),
-            title: "Episode Title",
+            title: title,
             artistName: "Show Name",
-            playableSource: .podcast(feedURL: Self.feed, episodeGUID: Self.guid)
+            playableSource: .podcast(feedURL: Self.feed, episodeGUID: guid)
         )
     }
 
@@ -137,6 +198,49 @@ struct PodcastPlaybackTests {
         await #expect(throws: PlaybackError.self) {
             try await player.play(items: [self.makePodcastItem()])
         }
+    }
+
+    // MARK: - Rapid play replacement
+
+    @Test(
+        "A newer play request supersedes an older load before resume or Now Playing",
+        .enabled(if: DeviceRouter.defaultOutputDevice() != nil)
+    )
+    func newerPlayRequestSupersedesOlder() async throws {
+        let db = try await Database(location: .inMemory)
+        let fixtureDirectory = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures")
+        let firstURL = fixtureDirectory.appendingPathComponent("gapless-a.flac")
+        let secondURL = fixtureDirectory.appendingPathComponent("gapless-b.flac")
+        let resolver = BlockingPodcastResolver(
+            firstGUID: "episode-a",
+            firstURL: firstURL,
+            secondURL: secondURL
+        )
+        let player = QueuePlayer(engine: AudioEngine(), database: db, podcastResolver: resolver)
+        await player.waitUntilActivated()
+        let firstItem = self.makePodcastItem(guid: "episode-a", title: "A")
+        let secondItem = self.makePodcastItem(guid: "episode-b", title: "B")
+
+        let first = Task { try await player.play(items: [firstItem]) }
+        await resolver.waitForFirstAudioCall()
+        let second = Task { try await player.play(items: [secondItem]) }
+        try await Task.sleep(for: .milliseconds(100))
+        let callsWhileBlocked = await resolver.audioURLCalls
+        #expect(callsWhileBlocked == ["episode-a"], "the second request must wait behind the first")
+
+        await resolver.releaseFirstAudioCall()
+        try await first.value
+        try await second.value
+
+        let audioCalls = await resolver.audioURLCalls
+        let resumeCalls = await resolver.resumeCalls
+        let current = await player.queue.currentItem
+        #expect(audioCalls == ["episode-a", "episode-b"])
+        #expect(resumeCalls == ["episode-b"], "the superseded request must not reach resume or seek")
+        #expect(current?.title == "B")
+        #expect(await player.lastEmittedState == .playing)
     }
 
     // MARK: - Resume on load

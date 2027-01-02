@@ -174,6 +174,16 @@ public actor AudioEngine: Transport, AudioGraphInsertionPoint {
     /// Load `url`, played at the ReplayGain its facts and the user's mode
     /// and pre-amp resolve to. `nil` plays it as it is.
     public func load(_ url: URL, replayGain: TrackReplayGain?) async throws {
+        await self.acquireTransport()
+        defer { self.releaseTransport() }
+        try await self.performLoad(url, replayGain: replayGain)
+    }
+
+    /// Gated body of ``load(_:replayGain:)``; callers that hold the gate call this directly.
+    func performLoad(_ url: URL, replayGain: TrackReplayGain?) async throws {
+        #if DEBUG
+            if let loadTestHook { await loadTestHook() }
+        #endif
         // Click-suppression: ramp the player-node volume to 0 *before* stop().
         // AVAudioPlayerNode.stop() truncates whatever sample is currently in
         // flight; if that sample is mid-cycle (which it almost always is) the
@@ -248,6 +258,11 @@ public actor AudioEngine: Transport, AudioGraphInsertionPoint {
     // resume, the device-change handler) run without re-acquiring and deadlocking.
     private var transportBusy = false
     private var transportWaiters: [CheckedContinuation<Void, Never>] = []
+
+    #if DEBUG
+        /// Test seam for concurrency tests; runs inside `performLoad`.
+        var loadTestHook: (@Sendable () async -> Void)?
+    #endif
 
     func acquireTransport() async {
         while self.transportBusy {

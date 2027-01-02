@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Returning from an album now keeps your place in the Recently Added, genre, and composer album grids instead of jumping back to the top.
 
+- Playing a podcast episode that is still loading no longer turns playback choppy or silent if you click it again, and skipping quickly between episodes or songs keeps playback stable.
+
 - You can now hide individual sections of the sidebar, such as Local Library, Sources, Recents, Queue, or Playlists. Right-click any section header to hide it or bring hidden sections back, or toggle each section under Settings, Appearance.
 - Scanning your music library, opening the Library Summary, importing playlists, matching Last.fm listening history, and running regular-expression smart playlist rules are all significantly faster.
 - Phone Sync builds your library list and compresses it much faster when syncing large collections.

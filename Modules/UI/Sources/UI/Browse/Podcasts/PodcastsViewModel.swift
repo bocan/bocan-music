@@ -41,6 +41,10 @@ public final class PodcastsViewModel: ObservableObject {
     /// not trigger a re-render.
     public var gridScrollOffset: Double = 0
 
+    /// Continue Listening card whose play request is still resolving. A second
+    /// click on the same card while this key matches is ignored.
+    var continueListeningResumeKey: String?
+
     /// Current grid sort order. Owned here (not via `@AppStorage` in the view)
     /// so the persisted preference is known before `subscribed` is first sorted.
     /// Persisted in UserDefaults under ``sortOrderKey``.
