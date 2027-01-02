@@ -247,12 +247,12 @@ struct MenuInvoker {
                 // so whether a row is in view is read from the sidebar's
                 // scroll view, not from isHittable.
                 let clip = self.app.scrollViews.containing(predicate).firstMatch
-                if clip.exists, !Self.isShown(row, in: clip) {
+                if clip.exists, !self.isShown(row, in: clip) {
                     self.bringSidebarRowIntoView(row, clip: clip)
                 }
                 if row.isHittable {
                     row.click()
-                } else if !clip.exists || Self.isShown(row, in: clip) {
+                } else if !clip.exists || self.isShown(row, in: clip) {
                     row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
                 } else {
                     // Never click a row outside the sidebar's visible part:
@@ -274,28 +274,33 @@ struct MenuInvoker {
     /// the arrow keys, which AppKit scrolls into view. The walk selects the
     /// destinations on the way, which is harmless: the caller is navigating.
     private func bringSidebarRowIntoView(_ row: XCUIElement, clip: XCUIElement) {
-        Self.scroll(clip, until: { Self.isShown(row, in: clip) }, toward: row)
-        guard !Self.isShown(row, in: clip) else { return }
+        Self.scroll(clip, until: { self.isShown(row, in: clip) }, toward: row)
+        guard !self.isShown(row, in: clip) else { return }
         let key: XCUIKeyboardKey = row.frame.midY > clip.frame.midY ? .downArrow : .upArrow
         // Focus the sidebar through its selected row, so the arrow keys move
         // the sidebar's selection rather than the track table's.
         let selected = self.app.outlines.firstMatch.outlineRows
             .matching(NSPredicate(format: "selected == 1")).firstMatch
-        if selected.exists, Self.isShown(selected, in: clip) {
+        if selected.exists, self.isShown(selected, in: clip) {
             selected.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         }
         var sent = 0
-        while !Self.isShown(row, in: clip), sent < 30 {
+        while !self.isShown(row, in: clip), sent < 30 {
             self.app.typeKey(key, modifierFlags: [])
             sent += 1
             self.settle(0.1)
         }
     }
 
-    /// Whether `element`'s centre lies inside `clip`, the scroll view whose
-    /// visible part holds it.
-    static func isShown(_ element: XCUIElement, in clip: XCUIElement) -> Bool {
-        clip.frame.contains(CGPoint(x: element.frame.midX, y: element.frame.midY))
+    /// Whether `element`'s centre lies inside the visible part of `clip`.
+    /// The floating NowPlayingStrip covers the sidebar's bottom edge, so the
+    /// raw clip frame can report a covered row as shown.
+    private func isShown(_ element: XCUIElement, in clip: XCUIElement) -> Bool {
+        let frame = clip.frame
+        let strip = self.app.buttons["nowPlayingStrip.playPause"]
+        let bottom = strip.exists ? min(frame.maxY, strip.frame.minY - 40) : frame.maxY
+        let point = CGPoint(x: element.frame.midX, y: element.frame.midY)
+        return frame.contains(point) && point.y <= bottom
     }
 
     /// Scrolls `container` from its centre until `element` is hittable. See
