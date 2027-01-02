@@ -178,7 +178,7 @@ final class BrowseSurfaceTests: XCTestCase {
 
         var outcomes: [String] = []
         for title in [E2ESession.fixtureTitle, "E2E Tone Two"] {
-            app.staticTexts[title].rightClick()
+            app.cells["Title: \(title)"].rightClick()
             let opened = app.menuItems["Re-scan File"].waitForExistence(timeout: 3)
             outcomes.append("\(title): \(opened ? "menu" : "NOTHING")")
             if opened {
