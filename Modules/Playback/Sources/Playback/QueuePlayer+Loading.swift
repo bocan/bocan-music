@@ -8,12 +8,19 @@ import Persistence
 extension QueuePlayer {
     // MARK: Load + play
 
-    func loadCurrentItem() async throws {
+    func loadCurrentItem(requestToken: UInt64) async throws {
+        try self.requireCurrentPlayRequest(requestToken)
         guard let item = await queue.currentItem else { return }
-        try await self.loadAndPlay(item: item, autoPlay: false)
+        try self.requireCurrentPlayRequest(requestToken)
+        try await self.loadAndPlay(item: item, requestToken: requestToken, autoPlay: false)
     }
 
-    func loadAndPlay(item: QueueItem, autoPlay: Bool = true) async throws {
+    func loadAndPlay(
+        item: QueueItem,
+        requestToken: UInt64,
+        autoPlay: Bool = true
+    ) async throws {
+        try self.requireCurrentPlayRequest(requestToken)
         // A manual load always starts fresh; the engine's load drops any
         // armed crossfade.
         self.armedBoundary = nil
@@ -27,37 +34,76 @@ extension QueuePlayer {
         // Resolve a playable URL (priority order in `resolvePlayableURL`).
         var resolved = try await self.resolvePlayableURL(for: item)
         let url = resolved.url
+        let track: Track?
+        do {
+            try self.requireCurrentPlayRequest(requestToken)
 
-        // Fetch track metadata (for NowPlaying).
-        let track = await self.nowPlayingTrack(for: item)
-        self.emitCurrentTrack(track)
+            // Fetch track metadata (for NowPlaying).
+            let loadedTrack = await self.nowPlayingTrack(for: item)
+            try self.requireCurrentPlayRequest(requestToken)
+            self.emitCurrentTrack(loadedTrack)
 
-        await self.loadMarkers(for: item)
+            await self.loadMarkers(for: item)
+            try self.requireCurrentPlayRequest(requestToken)
 
-        try await self.engine.load(url, replayGain: self.replayGain(for: item, track: track))
-        // Release whichever scope was started — AVAudioFile already holds an open
-        // file descriptor so the scope is no longer needed.
+            let replayGain = await self.replayGain(for: item, track: loadedTrack)
+            try self.requireCurrentPlayRequest(requestToken)
+            try await self.engine.load(url, replayGain: replayGain)
+            track = loadedTrack
+        } catch {
+            self.releaseResolvedURL(&resolved)
+            throw error
+        }
+        // Release the security scope once the decoder has opened the file;
+        // AVAudioFile already holds an open file descriptor.
+        self.releaseResolvedURL(&resolved)
+        try self.requireCurrentPlayRequest(requestToken)
+        try await self.finishLoadAndPlay(
+            item: item,
+            track: track,
+            requestToken: requestToken,
+            autoPlay: autoPlay
+        )
+    }
+
+    /// Releases the security scopes acquired while resolving `resolved`.
+    private func releaseResolvedURL(_ resolved: inout ResolvedPlaybackURL) {
         if resolved.resolvedFromPerFileBookmark {
-            url.stopAccessingSecurityScopedResource()
+            resolved.url.stopAccessingSecurityScopedResource()
         }
         // Drop the RAII handle so the root scope is released here rather than
         // waiting for the function to return (matches the pre-RAII timing).
         withExtendedLifetime(resolved.rootScope) {}
         resolved.rootScope = nil
+    }
 
+    /// Applies podcast resume, updates Now Playing and history, and starts
+    /// playback once the engine has loaded the item.
+    private func finishLoadAndPlay(
+        item: QueueItem,
+        track: Track?,
+        requestToken: UInt64,
+        autoPlay: Bool
+    ) async throws {
         // Per-episode podcast resume: seek to the saved position for this
         // episode before playback begins. This is authoritative for a podcast
         // item; the global last-position restore path skips podcast items so
         // the two resume mechanisms never fight.
-        await self.applyPodcastResumeIfNeeded(for: item)
+        try self.requireCurrentPlayRequest(requestToken)
+        await self.applyPodcastResumeIfNeeded(for: item, requestToken: requestToken)
+        try self.requireCurrentPlayRequest(requestToken)
 
-        await self.updateNowPlaying(for: item, track: track)
+        await self.updateNowPlaying(for: item, track: track, requestToken: requestToken)
+        try self.requireCurrentPlayRequest(requestToken)
 
         await self.notifyHistoryStart(for: item)
+        try self.requireCurrentPlayRequest(requestToken)
 
         if autoPlay {
             try await self.engine.play()
+            try self.requireCurrentPlayRequest(requestToken)
             await self.nowPlayingCentre?.setPlaying(true)
+            try self.requireCurrentPlayRequest(requestToken)
         }
 
         self.log.debug("queueplayer.loaded", ["trackID": item.trackID])
@@ -89,7 +135,12 @@ extension QueuePlayer {
 
     /// Points Now Playing at the item that has just loaded: podcast mode,
     /// stream mode for radio, or the track row with its cover art.
-    private func updateNowPlaying(for item: QueueItem, track: Track?) async {
+    private func updateNowPlaying(
+        for item: QueueItem,
+        track: Track?,
+        requestToken: UInt64
+    ) async {
+        guard self.isCurrentPlayRequest(requestToken) else { return }
         if case .podcast = item.playableSource {
             // A podcast has no local `tracks` row; drive Now Playing from the
             // QueueItem snapshot (episode title, show name) in podcast mode.
@@ -110,6 +161,7 @@ extension QueuePlayer {
         } else if let track {
             let capturedEngine = self.engine
             let coverPath = await self.resolveCoverArtPath(for: track)
+            guard self.isCurrentPlayRequest(requestToken) else { return }
             await self.nowPlayingCentre?.update(
                 track: track,
                 duration: item.duration,

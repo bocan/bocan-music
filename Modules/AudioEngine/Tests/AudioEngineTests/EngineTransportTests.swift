@@ -10,6 +10,35 @@ private func audioOutputAvailable() -> Bool {
     DeviceRouter.defaultOutputDevice() != nil
 }
 
+/// Holds the first `performLoad` at its test seam until the test releases it.
+private actor LoadTestGate {
+    private(set) var calls = 0
+    private var startWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+    func enter() async {
+        self.calls += 1
+        guard self.calls == 1 else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            self.releaseWaiter = continuation
+            self.startWaiter?.resume()
+            self.startWaiter = nil
+        }
+    }
+
+    func waitForFirstEntry() async {
+        if self.calls > 0 { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            self.startWaiter = continuation
+        }
+    }
+
+    func releaseFirst() {
+        self.releaseWaiter?.resume()
+        self.releaseWaiter = nil
+    }
+}
+
 // MARK: - EngineTransportTests
 
 @Suite("AudioEngine transport")
@@ -259,6 +288,32 @@ struct EngineTransportTests {
         #expect(pump != nil, "A live pump must remain (not stranded) after concurrent play/seek")
 
         await engine.stop() // returns promptly only if the gate did not deadlock
+    }
+
+    @Test("concurrent load calls serialize through the transport gate")
+    func concurrentLoadsSerialize() async throws {
+        let engine = AudioEngine()
+        let firstURL = try fixtureURL("sine-1s-44100-16-stereo.wav")
+        let secondURL = try fixtureURL("sample-alac.m4a")
+        let gate = LoadTestGate()
+        await engine.setLoadTestHookForTesting { await gate.enter() }
+
+        let first = Task { try await engine.load(firstURL) }
+        await gate.waitForFirstEntry()
+        let second = Task { try await engine.load(secondURL) }
+        try await Task.sleep(for: .milliseconds(100))
+        let callsWhileBlocked = await gate.calls
+        #expect(callsWhileBlocked == 1, "the second load must wait for the transport gate")
+
+        await gate.releaseFirst()
+        try await first.value
+        try await second.value
+        await engine.setLoadTestHookForTesting(nil)
+
+        let totalCalls = await gate.calls
+        let duration = await engine.duration
+        #expect(totalCalls == 2)
+        #expect(duration > 2.0, "the second load must install its decoder last")
     }
 
     /// Seeking while paused stops and nils the pump but leaves the state at

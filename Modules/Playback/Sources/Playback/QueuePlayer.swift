@@ -139,6 +139,15 @@ public actor QueuePlayer: Transport {
     /// and — in the worst case — two pumps running simultaneously.
     var activeReplaceCount = 0
 
+    /// Serializes queue-replacing play work. Actor isolation alone does not
+    /// stop two play calls from interleaving at the awaits inside URL resolution
+    /// and decoder loading. The helpers live in `QueuePlayer+PlayGate.swift`.
+    var playGateBusy = false
+    var playGateWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Monotonic token for the newest play request. Older requests check it
+    /// after each await and stop before mutating the engine or Now Playing.
+    var playGeneration: UInt64 = 0
+
     // MARK: - Armed boundary state
 
     /// The next item and how the engine prepared the boundary into it
@@ -301,20 +310,33 @@ public actor QueuePlayer: Transport {
     }
 
     public func play() async throws {
-        // If the engine hasn't loaded anything yet (idle or stopped state), try to
-        // load the current queue item first so the play button always does something.
-        if self.lastEmittedState == .idle || self.lastEmittedState == .stopped {
-            // If the queue was exhausted (currentIndex became nil after reaching the
-            // end) but still has items, restart from the beginning.
-            if await self.queue.currentItem == nil, await !(self.queue.items.isEmpty) {
-                await self.queue.seekToIndex(0)
+        try await self.withPlayRequest { token in
+            // If the engine hasn't loaded anything yet (idle or stopped state), try to
+            // load the current queue item first so the play button always does something.
+            if self.lastEmittedState == .idle || self.lastEmittedState == .stopped {
+                let current = await self.queue.currentItem
+                try self.requireCurrentPlayRequest(token)
+                var hasCurrent = current != nil
+                if current == nil {
+                    // If the queue was exhausted (currentIndex became nil after reaching the
+                    // end) but still has items, restart from the beginning.
+                    let items = await self.queue.items
+                    try self.requireCurrentPlayRequest(token)
+                    if !items.isEmpty {
+                        await self.queue.seekToIndex(0)
+                        try self.requireCurrentPlayRequest(token)
+                        hasCurrent = true
+                    }
+                }
+                if hasCurrent {
+                    try await self.loadCurrentItem(requestToken: token)
+                    try self.requireCurrentPlayRequest(token)
+                }
             }
-            if await (self.queue.currentItem) != nil {
-                try await self.loadCurrentItem()
-            }
+            try await self.engine.play()
+            try self.requireCurrentPlayRequest(token)
+            await self.nowPlayingCentre?.setPlaying(true)
         }
-        try await self.engine.play()
-        await self.nowPlayingCentre?.setPlaying(true)
     }
 
     public func pause() async {

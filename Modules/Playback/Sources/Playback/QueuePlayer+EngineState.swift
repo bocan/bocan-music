@@ -82,13 +82,19 @@ extension QueuePlayer {
     /// playback starts. Visible to tests, which drive it directly to assert the
     /// resolver is consulted and the seek gate is honoured.
     @discardableResult
-    func applyPodcastResumeIfNeeded(for item: QueueItem) async -> TimeInterval? {
+    func applyPodcastResumeIfNeeded(
+        for item: QueueItem,
+        requestToken: UInt64? = nil
+    ) async -> TimeInterval? {
         guard case let .podcast(feedURL, guid) = item.playableSource,
               let resolver = self.podcastResolver else { return nil }
         let resume = await resolver.resumePosition(feedURL: feedURL, episodeGUID: guid)
+        if let requestToken, !self.isCurrentPlayRequest(requestToken) { return nil }
         guard resume > 1 else { return nil }
         do {
+            if let requestToken, !self.isCurrentPlayRequest(requestToken) { return nil }
             try await self.engine.seek(to: resume)
+            if let requestToken, !self.isCurrentPlayRequest(requestToken) { return nil }
             self.log.debug("queueplayer.podcast.resume", ["position": resume])
         } catch {
             self.log.warning(
@@ -120,8 +126,20 @@ extension QueuePlayer {
             self.log.debug("queueplayer.ended.deferredToPlay", [:])
             return
         }
-        let elapsed = await engine.duration // track played fully
+        do {
+            try await self.withPlayRequest { token in
+                try await self.performTrackEnded(requestToken: token)
+            }
+        } catch {
+            self.log.error("queueplayer.ended.failed", ["error": String(reflecting: error)])
+        }
+    }
+
+    private func performTrackEnded(requestToken: UInt64) async throws {
+        let elapsed = await self.engine.duration // track played fully
+        try self.requireCurrentPlayRequest(requestToken)
         await self.historyRecorder.trackDidEnd(elapsed: elapsed)
+        try self.requireCurrentPlayRequest(requestToken)
 
         // If a gapless transition fired recently the new pump can report a
         // spurious EOF before its first buffer renders; swallow that event so
@@ -139,30 +157,45 @@ extension QueuePlayer {
         // swallow so a spurious post-handoff `.ended` does not mark the freshly
         // started item. Idempotent with the near-end position write in 21-4.
         await self.markPlayedIfPodcast(self.queue.currentItem)
+        try self.requireCurrentPlayRequest(requestToken)
 
         // Stop-after-current wins over repeat modes. Reset the flag then stop.
         if await self.queue.stopAfterCurrent {
+            try self.requireCurrentPlayRequest(requestToken)
             await self.queue.setStopAfterCurrent(false)
-            self.stateContinuation?.yield(.ended)
-            await self.nowPlayingCentre?.setPlaying(false)
-            await self.nowPlayingCentre?.clear()
+            try await self.endQueuePlayback(requestToken: requestToken)
             return
         }
 
-        guard let next = await queue.advance() else {
-            self.stateContinuation?.yield(.ended)
-            await self.nowPlayingCentre?.setPlaying(false)
-            await self.nowPlayingCentre?.clear()
+        guard let next = await self.queue.advance() else {
+            try await self.endQueuePlayback(requestToken: requestToken)
             return
         }
+        try self.requireCurrentPlayRequest(requestToken)
 
         // Normal (non-gapless) load for next item.
         self.stateContinuation?.yield(.loading)
         do {
-            try await self.loadAndPlay(item: next)
+            try await self.loadAndPlay(item: next, requestToken: requestToken)
+        } catch is PlayRequestSuperseded {
+            return
         } catch {
-            await self.skipMissingFileAndContinue(failedItem: next, error: error)
+            try self.requireCurrentPlayRequest(requestToken)
+            try await self.skipMissingFileAndContinue(
+                failedItem: next,
+                error: error,
+                requestToken: requestToken
+            )
         }
+    }
+
+    /// Emits the ended state and clears Now Playing unless a newer request won.
+    private func endQueuePlayback(requestToken: UInt64) async throws {
+        try self.requireCurrentPlayRequest(requestToken)
+        self.stateContinuation?.yield(.ended)
+        await self.nowPlayingCentre?.setPlaying(false)
+        try self.requireCurrentPlayRequest(requestToken)
+        await self.nowPlayingCentre?.clear()
     }
 
     /// Returns `true` when `error` indicates the track's file is missing or
@@ -187,12 +220,17 @@ extension QueuePlayer {
     /// (guards against a library where every file has been deleted).
     ///
     /// Non-missing-file errors fall through immediately as a `.failed` state.
-    private func skipMissingFileAndContinue(failedItem: QueueItem, error: Error) async {
+    private func skipMissingFileAndContinue(
+        failedItem: QueueItem,
+        error: Error,
+        requestToken: UInt64
+    ) async throws {
         var item = failedItem
         var loadError = error
         let maxSkips = 50
 
         for skipped in 1 ... maxSkips {
+            try self.requireCurrentPlayRequest(requestToken)
             guard Self.isMissingFileError(loadError) else {
                 self.log.error("queueplayer.advance.failed", ["error": String(reflecting: loadError)])
                 self.stateContinuation?.yield(.failed(
@@ -208,6 +246,7 @@ extension QueuePlayer {
             // Peek ahead while the queue still contains the failed item, so
             // currentIndex lines up with the item we're about to remove.
             let next = await self.queue.peekNextIgnoringRepeatOne()
+            try self.requireCurrentPlayRequest(requestToken)
 
             // Disable in DB — best effort; a write failure must not stop us,
             // but it does leave the missing track in the library (#494).
@@ -219,25 +258,28 @@ extension QueuePlayer {
                     "error": String(reflecting: error),
                 ])
             }
+            try self.requireCurrentPlayRequest(requestToken)
 
             // Remove from queue. PlaybackQueue.remove advances currentIndex to
             // what was physically next, matching what peekNextIgnoringRepeatOne
             // returned above.
             await self.queue.remove(ids: [item.id])
+            try self.requireCurrentPlayRequest(requestToken)
 
             guard let next else {
-                self.stateContinuation?.yield(.ended)
-                await self.nowPlayingCentre?.setPlaying(false)
-                await self.nowPlayingCentre?.clear()
+                try await self.endQueuePlayback(requestToken: requestToken)
                 return
             }
 
             // Mirror what next() does before loadAndPlay to keep gapless state clean.
             await self.gaplessScheduler.reset()
+            try self.requireCurrentPlayRequest(requestToken)
 
             self.stateContinuation?.yield(.loading)
             do {
-                try await self.loadAndPlay(item: next)
+                try await self.loadAndPlay(item: next, requestToken: requestToken)
+                return
+            } catch is PlayRequestSuperseded {
                 return
             } catch {
                 item = next
@@ -245,6 +287,7 @@ extension QueuePlayer {
             }
         }
 
+        try self.requireCurrentPlayRequest(requestToken)
         // Safety cap reached.
         self.log.error("queueplayer.skip.exhausted", ["skipped": maxSkips])
         self.stateContinuation?.yield(.failed(

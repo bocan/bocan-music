@@ -39,6 +39,17 @@ extension PodcastsViewModel {
             self.log.warning("podcasts.resume.showMissing", ["podcastID": item.podcastID])
             return
         }
+        let key = item.id
+        guard self.continueListeningResumeKey != key else {
+            self.log.debug("podcasts.resume.ignoredWhileLoading", ["podcastID": item.podcastID])
+            return
+        }
+        self.continueListeningResumeKey = key
+        defer {
+            if self.continueListeningResumeKey == key {
+                self.continueListeningResumeKey = nil
+            }
+        }
         // A minimal content row: the play path only reads guid, title, and
         // duration (the resolver keys playback off feed URL + guid).
         let episode = PodcastEpisode(

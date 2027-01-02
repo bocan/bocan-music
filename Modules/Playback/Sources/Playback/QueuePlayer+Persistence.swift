@@ -65,7 +65,27 @@ extension QueuePlayer {
     // MARK: Queue restore
 
     func restoreQueue() async {
-        guard let saved = await persistence.restore() else { return }
+        // Restore is not a user play request. It uses the generation current at
+        // launch (zero) so any play request that starts or is already running
+        // supersedes it, and it skips itself after a user request has begun.
+        guard self.playGeneration == 0, self.activeReplaceCount == 0 else { return }
+        let token = self.playGeneration
+        await self.acquirePlayGate()
+        defer { self.releasePlayGate() }
+        guard self.isCurrentPlayRequest(token), self.activeReplaceCount == 0 else { return }
+        do {
+            try await self.restoreQueueState(requestToken: token)
+        } catch is PlayRequestSuperseded {
+            return
+        } catch {
+            self.log.warning("queueplayer.restore.failed", ["error": String(reflecting: error)])
+        }
+    }
+
+    /// Installs the persisted queue, then restores the saved playback position.
+    private func restoreQueueState(requestToken: UInt64) async throws {
+        guard let saved = await self.persistence.restore() else { return }
+        try self.requireCurrentPlayRequest(requestToken)
         if let warning = saved.schemaWarning {
             self.log.warning("queueplayer.queue.schema_warning", ["message": warning])
             self.schemaWarningContinuation?.yield(warning)
@@ -73,21 +93,30 @@ extension QueuePlayer {
             return
         }
         await self.queue.replace(with: saved.items, startAt: saved.currentIndex ?? 0)
+        try self.requireCurrentPlayRequest(requestToken)
         await self.queue.setRepeatMode(saved.repeatMode)
         if case let .on(seed) = saved.shuffleState {
             await self.queue.setShuffle(true, seed: seed)
         }
+        try self.requireCurrentPlayRequest(requestToken)
         self.log.debug("queueplayer.queue.restored", ["count": saved.items.count])
 
         // Identify items whose backing files have been moved or deleted while
         // the app was closed so the UI can render them as disabled rows.
         await self.recomputeUnavailableItems(items: saved.items)
+        try self.requireCurrentPlayRequest(requestToken)
+        try await self.restoreSavedPosition(requestToken: requestToken)
+    }
 
+    private func restoreSavedPosition(requestToken: UInt64) async throws {
         // If a resume position was saved on last quit, pre-load the current item
         // and seek to it (without playing) so the user can resume where they left off.
         let savedPosition = UserDefaults.standard.double(forKey: "playback.resumePosition")
         guard savedPosition > 0 else { return }
         UserDefaults.standard.removeObject(forKey: "playback.resumePosition")
+
+        let current = await self.queue.currentItem
+        try self.requireCurrentPlayRequest(requestToken)
 
         // Live radio cannot resume: there is no position to return to, and a
         // seek on a live ICY stream degrades into FFmpeg reading the stream
@@ -95,8 +124,7 @@ extension QueuePlayer {
         // every subsequent play (launch hang: restoreQueue -> seek ->
         // SSL_read). Restore the queue rows only; pressing play cold-starts
         // the station fresh.
-        if let current = await self.queue.currentItem,
-           case .internetRadio = current.playableSource {
+        if let current, case .internetRadio = current.playableSource {
             self.log.debug("queueplayer.position.restore.skippedLiveStream", [:])
             return
         }
@@ -105,22 +133,26 @@ extension QueuePlayer {
         // inside `loadAndPlay`. The global last-position must not double-seek it
         // (gotcha: the two resume paths must not fight). Pre-load so the
         // per-episode seek runs, but skip the global seek for a podcast item.
-        let currentIsPodcast = if let current = await self.queue.currentItem,
-                                  case .podcast = current.playableSource {
+        let currentIsPodcast = if let current, case .podcast = current.playableSource {
             true
         } else {
             false
         }
 
         do {
-            try await self.loadCurrentItem()
+            try await self.loadCurrentItem(requestToken: requestToken)
+            try self.requireCurrentPlayRequest(requestToken)
             if currentIsPodcast {
                 self.log.debug("queueplayer.position.restore.podcastPerEpisode", [:])
             } else {
                 try await self.engine.seek(to: savedPosition)
+                try self.requireCurrentPlayRequest(requestToken)
                 self.log.debug("queueplayer.position.restored", ["position": savedPosition])
             }
+        } catch is PlayRequestSuperseded {
+            return
         } catch {
+            try self.requireCurrentPlayRequest(requestToken)
             self.log.warning("queueplayer.position.restore.failed", ["error": String(reflecting: error)])
         }
     }
