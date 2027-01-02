@@ -34,7 +34,7 @@ let package = Package(
         .package(path: "../Jellyfin"),
         .package(
             url: "https://github.com/MathieuDubart/swiftsonic.git",
-            from: "0.10.0"
+            from: "0.11.0"
         ),
         .package(
             url: "https://github.com/pointfreeco/swift-snapshot-testing",
