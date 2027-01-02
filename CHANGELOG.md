@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.27.0](https://github.com/bocan/bocan-music/compare/v2.26.0...v2.27.0) (2027-01-02)
+
 - You can now show what you are listening to in Discord via Settings, General. Bòcan sends the track, artist, album, and playback state to the local Discord desktop app on your Mac. If you turn on Show album art, Bòcan sends artist, album, and title to MusicBrainz and iTunes Search to find a cover URL.
 
 - Browsing songs, albums, and streaming libraries now uses much less memory, fixing retained table data when switching views and capping artwork caches.
@@ -42,6 +44,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Closing the Lyrics or Visualizer pane with its close button no longer prevents it from reopening from the toolbar or the View menu. Before, the pane would not open again until playback moved to another song.
 
 - Long song titles in the Mini Player now stay inside their column instead of overlapping the playback buttons, square Mini Player artwork no longer pushes the controls off the edge of the window, and the visualizer side pane's controls now sit along the bottom clear of the track title.
+
+### For developers
+
+**Added**
+- ui: add option to hide sidebar sections ([#760](https://github.com/bocan/bocan-music/pull/760))
+- ui: add Up Next side pane and toolbar toggle ([#761](https://github.com/bocan/bocan-music/pull/761))
+- ui: refresh interface for macOS Liquid Glass ([#764](https://github.com/bocan/bocan-music/pull/764))
+- ui: add local Discord Rich Presence integration ([#765](https://github.com/bocan/bocan-music/pull/765))
+
+**Fixed**
+- audio: log playback gaps and keep the refill off shared queues ([#745](https://github.com/bocan/bocan-music/pull/745))
+- ui: read and write pane visibility via View AppStorage ([#762](https://github.com/bocan/bocan-music/pull/762))
+- ui: prevent Mini Player text, square artwork, and visualizer overlay overlaps ([#763](https://github.com/bocan/bocan-music/pull/763))
+- ui: avoid flashing album art placeholder when reloading songs table rows ([#771](https://github.com/bocan/bocan-music/pull/771))
+- ui: keep now-playing row title readable when selected ([#790](https://github.com/bocan/bocan-music/pull/790))
+- ui: keep album grid scroll position on return ([#791](https://github.com/bocan/bocan-music/pull/791))
+- playback: serialize play requests and engine loads ([#792](https://github.com/bocan/bocan-music/pull/792))
+
+**Changed**
+- vectorize EBUR128, DSP kernels, and O(N) SmartShuffle ([#766](https://github.com/bocan/bocan-music/pull/766))
+- zero-regex parsers and cached formatters ([#767](https://github.com/bocan/bocan-music/pull/767))
+- persistence: cache REGEXP, batch import, single-pass stats, and O(N+M) resolver ([#768](https://github.com/bocan/bocan-music/pull/768))
+- sync: bulk-load manifest inputs and optimize formatting, gzip, and HTTP parsing ([#769](https://github.com/bocan/bocan-music/pull/769))
+- ui: Schwartzian sort, ASCII filter, cached lookups, and arena dedup ([#770](https://github.com/bocan/bocan-music/pull/770))
+- persistence: compact Track layout, stream scans, and bound SQLite caches ([#772](https://github.com/bocan/bocan-music/pull/772))
+- playback: persist queue cursor separately and stream audio analysis buffers ([#773](https://github.com/bocan/bocan-music/pull/773))
+- sync: stream gzip compression and trim service memory ([#774](https://github.com/bocan/bocan-music/pull/774))
+- ui: fix table and observer retain cycles, compact row indices, and bound artwork caches ([#775](https://github.com/bocan/bocan-music/pull/775))
+- ui: use FP16 half precision and MTLBinaryArchive caching in Metal visualizers ([#776](https://github.com/bocan/bocan-music/pull/776))
 
 ## [2.26.0](https://github.com/bocan/bocan-music/compare/v2.25.0...v2.26.0) (2026-11-26)
 
