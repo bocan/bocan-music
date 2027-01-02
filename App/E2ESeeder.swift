@@ -35,6 +35,12 @@ enum E2ESeeder {
             "lyrics.paneVisible", "visualizer.paneVisible", "ui.immersive.visible",
             "playback.rate", "podcast.playback.rate",
             "playback.sleepTimer.expiresAt", "playback.sleepTimer.fadeOut",
+            // Sidebar section visibility also lives in standard defaults. A
+            // developer who hid Sources (or a prior run that did) must not make
+            // the Jellyfin and Subsonic journeys start without their sidebar row.
+            "ui.sidebar.show.localLibrary", "ui.sidebar.show.sources",
+            "ui.sidebar.show.recents", "ui.sidebar.show.queue",
+            "ui.sidebar.show.playlists",
         ] {
             UserDefaults.standard.removeObject(forKey: key)
         }
