@@ -80,7 +80,9 @@ public struct LogConsoleRow: View {
         var lastSecOfMin = 0
     }
 
-    private static let localTimeCache = Mutex(LocalTimeCacheState())
+    /// `Mutex` state is thread-safe. `nonisolated` lets the timezone observer,
+    /// a `@Sendable` closure, reset it from any thread.
+    private nonisolated static let localTimeCache = Mutex(LocalTimeCacheState())
 
     /// Clears the cached UTC offset when the system timezone changes. The cache
     /// is keyed by 15-minute buckets, so without this reset the current bucket
